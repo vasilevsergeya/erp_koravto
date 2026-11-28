@@ -529,3 +529,34 @@ class CustomerOneCLink(Base):
     excluded: Mapped[bool] = mapped_column(Boolean, default=False)
     snapshot: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     next_check: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ShopifyCheckout(Base):
+    __tablename__ = "shopify_checkouts"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    customer_id: Mapped[str | None] = mapped_column(ForeignKey("customers.id"), index=True)
+    shopify_customer_id: Mapped[str] = mapped_column(Text)
+    name: Mapped[str] = mapped_column(Text)
+    buyer: Mapped[str] = mapped_column(Text)
+    email: Mapped[str] = mapped_column(Text)
+    phone: Mapped[str] = mapped_column(Text)
+    country: Mapped[str] = mapped_column(String(2))
+    match_state: Mapped[str] = mapped_column(String(20))
+    total: Mapped[str] = mapped_column(Text)
+    currency: Mapped[str] = mapped_column(Text)
+    items: Mapped[list] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ShopifySync(Base):
+    __tablename__ = "shopify_checkout_sync"
+    shop: Mapped[str] = mapped_column(Text, primary_key=True)
+    phase: Mapped[str] = mapped_column(String(8))
+    cursor: Mapped[str | None] = mapped_column(Text)
+    window_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    synced_through: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_run: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text)

@@ -36,6 +36,7 @@ from app.services.message_actions import process_action, recover_actions
 from app.services.onec_customers import refresh_customers_loop
 from app.services.outbox import deliver_message, status_forward
 from app.services.response_state import acknowledge_reply, refresh_unanswered
+from app.services.shopify_checkouts import sync_loop as shopify_checkout_loop
 from app.services.storage import download_attachment, save_file
 from app.services.tasks import overdue_reminders
 from app.services.webhook_queue import MAX_ATTEMPTS, error_code, pending_condition
@@ -379,12 +380,16 @@ async def startup(ctx):
     ctx["link_task"] = asyncio.create_task(refresh_links_loop())
     ctx["avatar_task"] = asyncio.create_task(refresh_avatars_loop())
     ctx["onec_task"] = asyncio.create_task(refresh_customers_loop())
+    ctx["shopify_task"] = asyncio.create_task(shopify_checkout_loop())
     ctx["mail_phone_tasks"] = [
         asyncio.create_task(phone_lookup_loop(ctx["redis"])) for _ in range(2)
     ]
 
 
 async def shutdown(ctx):
+    ctx["shopify_task"].cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await ctx["shopify_task"]
     for task in ctx["mail_phone_tasks"]:
         task.cancel()
     await asyncio.gather(*ctx["mail_phone_tasks"], return_exceptions=True)

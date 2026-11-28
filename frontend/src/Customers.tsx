@@ -35,6 +35,7 @@ import { OneCCandidates, OneCCustomerDetails, type OneCClient } from "./OneCCust
 type CustomerDetail = CustomerLite & {
   redirected_from?: string | null;
   emails?: string[];
+  shopify_emails?: string[];
   conversations: {
     id: string;
     name: string;
@@ -375,6 +376,9 @@ function CustomerView({
               <dt>{t("lastContact")}</dt>
               <dd>{time(c.last_contact)}</dd>
             </dl>
+            {!!c.shopify_emails?.length && (
+              <><h4>Email · Shopify</h4>{c.shopify_emails.map((v) => <p key={v}>{v}</p>)}</>
+            )}
             <h4>Email для сопоставления с 1С</h4>
             {c.emails?.map((address) => (
               <p key={address}>

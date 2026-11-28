@@ -25,6 +25,7 @@ from app.models import (
     CustomerNumber,
     CustomerOneCLink,
     CustomerProfileNote,
+    ShopifyCheckout,
     Task,
     User,
     now,
@@ -173,6 +174,12 @@ def detail(db, customer):
     chats = related(db, customer)
     result = summary(db, customer, chats)
     result["emails"] = sorted(confirmed_emails(db, customer.id))
+    result["shopify_emails"] = list(db.scalars(
+        select(CustomerIdentity.value).where(
+            CustomerIdentity.customer_id == customer.id, CustomerIdentity.type == "email",
+            CustomerIdentity.source == "shopify", ~CustomerIdentity.verified,
+        ).order_by(CustomerIdentity.value)
+    ))
     notes = db.scalars(
         select(CustomerNote)
         .where(CustomerNote.customer_id == customer.id)
@@ -248,8 +255,10 @@ def customer_query(q, segment, tag, country, has_open):
         q = q.strip()
         digits = "".join(c for c in q if c.isascii() and c.isdigit())
         identities = select(CustomerIdentity.customer_id).where(
-            CustomerIdentity.type == "phone",
-            CustomerIdentity.value.contains(digits or q, autoescape=True),
+            or_(
+                (CustomerIdentity.type == "phone") & CustomerIdentity.value.contains(digits or q, autoescape=True),
+                (CustomerIdentity.type == "email") & CustomerIdentity.value.icontains(q, autoescape=True),
+            ),
         )
         chats = select(Conversation.customer_id).where(
             or_(
@@ -529,6 +538,7 @@ def merge_customer(
         .where(CustomerNumber.customer_id == source.id)
         .values(customer_id=target.id)
     )
+    db.execute(update(ShopifyCheckout).where(ShopifyCheckout.customer_id == source.id).values(customer_id=target.id))
     for link in db.scalars(
         select(CustomerOneCLink).where(CustomerOneCLink.customer_id == source.id)
     ):
@@ -890,6 +900,8 @@ def set_confirmed_email(
         raise HTTPException(409, "Email уже принадлежит другому клиенту")
     if body.remove and entry:
         db.delete(entry)
+    elif not body.remove and entry and not entry.verified:
+        entry.verified = True
     elif not body.remove and not entry:
         db.add(
             CustomerIdentity(

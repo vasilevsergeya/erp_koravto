@@ -21,6 +21,7 @@ import {
 import { useTranslation } from "react-i18next";
 import {
   MessageSquare,
+  ShoppingCart,
   Mail,
   LayoutDashboard,
   Settings,
@@ -40,6 +41,7 @@ import {
 import "@mantine/core/styles.css";
 import "./i18n";
 import "./style.css";
+import { ShopifyCheckouts } from "./ShopifyCheckouts";
 import { GmailSettings } from "./GmailSettings";
 import { MailPage } from "./Mail";
 import { Inbox } from "./Inbox";
@@ -494,6 +496,11 @@ function SettingsPage() {
         </div>
       </section>
       <GmailSettings />
+      <section className="surface settings-card">
+        <h3>Shopify · Fuelparts</h3>
+        {settings.data?.filter((s) => s.key === "shopify.fuelparts_token")
+          .map((s) => <SettingField key={s.key} item={s} onSaved={refresh} />)}
+      </section>
       <section className="surface settings-card" id="parts-pricing">
         <h3>{t("partsPricing")}</h3>
         <p className="muted">{t("partsPricingHint")}</p>
@@ -627,6 +634,7 @@ function ProfileSettings({
 }
 
 function workspacePage() {
+  if (location.pathname === "/abandoned-checkouts") return "shopifyCheckouts";
   if (location.pathname === "/mail") return "mail";
   if (location.pathname === "/settings/gmail") return "settings";
   if (location.pathname.startsWith("/customers")) return "customers";
@@ -830,6 +838,7 @@ function Workspace({
   const pages = [
     { id: "inbox", icon: MessageSquare },
     { id: "mail", icon: Mail },
+    { id: "shopifyCheckouts", icon: ShoppingCart },
     { id: "boards", icon: LayoutDashboard },
     { id: "customers", icon: Users },
     { id: "preferences", icon: Bell },
@@ -901,7 +910,7 @@ function Workspace({
                 history.pushState(
                   {},
                   "",
-                  p.id === "mail"
+                  p.id === "shopifyCheckouts" ? "/abandoned-checkouts" : p.id === "mail"
                     ? "/mail"
                     : p.id === "customers"
                       ? "/customers"
@@ -1009,6 +1018,8 @@ function Workspace({
                 setPage("settings");
               }}
             />
+          ) : page === "shopifyCheckouts" ? (
+            <ShopifyCheckouts />
           ) : page === "boards" ? (
             <TasksPage user={user} />
           ) : page === "customers" ? (
