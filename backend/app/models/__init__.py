@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 
 from sqlalchemy import (
     BigInteger,
@@ -533,6 +534,8 @@ class CustomerOneCLink(Base):
 
 class ShopifyCheckout(Base):
     __tablename__ = "shopify_checkouts"
+    project: Mapped[str] = mapped_column(String(20), primary_key=True, default="fuelparts", server_default="fuelparts")
+    source_hidden: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     customer_id: Mapped[str | None] = mapped_column(ForeignKey("customers.id"), index=True)
     shopify_customer_id: Mapped[str] = mapped_column(Text)
@@ -542,7 +545,7 @@ class ShopifyCheckout(Base):
     phone: Mapped[str] = mapped_column(Text)
     country: Mapped[str] = mapped_column(String(2))
     match_state: Mapped[str] = mapped_column(String(20))
-    total: Mapped[str] = mapped_column(Text)
+    total: Mapped[Decimal | None] = mapped_column(Numeric)
     currency: Mapped[str] = mapped_column(Text)
     items: Mapped[list] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

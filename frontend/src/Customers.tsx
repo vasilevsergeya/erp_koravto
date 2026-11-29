@@ -36,6 +36,7 @@ type CustomerDetail = CustomerLite & {
   redirected_from?: string | null;
   emails?: string[];
   shopify_emails?: string[];
+  korean_parts_emails?: string[];
   conversations: {
     id: string;
     name: string;
@@ -378,6 +379,9 @@ function CustomerView({
             </dl>
             {!!c.shopify_emails?.length && (
               <><h4>Email · Shopify</h4>{c.shopify_emails.map((v) => <p key={v}>{v}</p>)}</>
+            )}
+            {!!c.korean_parts_emails?.length && (
+              <><h4>Email · Korean Parts</h4>{c.korean_parts_emails.map((v) => <p key={v}>{v}</p>)}</>
             )}
             <h4>Email для сопоставления с 1С</h4>
             {c.emails?.map((address) => (

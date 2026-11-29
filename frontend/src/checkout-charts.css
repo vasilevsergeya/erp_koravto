@@ -1,0 +1,61 @@
+.checkout-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px 14px;
+  margin: 12px 0;
+}
+.checkout-toolbar input[type="date"] {
+  min-height: 36px;
+  border: 1px solid #ced4da;
+  border-radius: 4px;
+  padding: 4px 8px;
+  font: inherit;
+  background: white;
+  color: inherit;
+}
+.checkout-toolbar label.date-filter {
+  display: grid;
+  gap: 3px;
+  font-size: 0.86rem;
+  font-weight: 500;
+}
+.checkout-charts {
+  border-block: 1px solid #dce3eb;
+  padding: 16px 0;
+  margin: 16px 0;
+}
+.checkout-charts h3 {
+  margin: 0;
+}
+.checkout-plots {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
+  gap: 16px;
+}
+.checkout-plot {
+  margin: 0;
+  background: #fafbfd;
+  border: 1px solid #dce3eb;
+  border-radius: 6px;
+  padding: 10px;
+  min-width: 0;
+}
+.checkout-plot figcaption {
+  display: grid;
+  gap: 3px;
+}
+.checkout-plot figcaption span,
+.checkout-plot text {
+  color: #536374;
+  fill: #536374;
+  font-size: 12px;
+}
+.checkout-plot svg {
+  width: 100%;
+  display: block;
+}
+.checkout-day td {
+  background: #edf2f6;
+  font-weight: 600;
+}

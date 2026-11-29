@@ -180,6 +180,12 @@ def detail(db, customer):
             CustomerIdentity.source == "shopify", ~CustomerIdentity.verified,
         ).order_by(CustomerIdentity.value)
     ))
+    result["korean_parts_emails"] = list(db.scalars(
+        select(CustomerIdentity.value).where(
+            CustomerIdentity.customer_id == customer.id, CustomerIdentity.type == "email",
+            CustomerIdentity.source == "korean_parts", ~CustomerIdentity.verified,
+        ).order_by(CustomerIdentity.value)
+    ))
     notes = db.scalars(
         select(CustomerNote)
         .where(CustomerNote.customer_id == customer.id)

@@ -78,13 +78,13 @@ class CheckoutTests(unittest.TestCase):
             save_checkouts(db, rows)
             self.assertEqual(db.scalar(select(func.count()).select_from(Customer)), before + 4)
             for key in [101, 102, 104]:
-                self.assertEqual(db.get(ShopifyCheckout, key).customer_id, first.id)
-            self.assertEqual(db.get(ShopifyCheckout, 103).match_state, "conflict")
-            self.assertIsNone(db.get(ShopifyCheckout, 103).customer_id)
+                self.assertEqual(db.get(ShopifyCheckout, ("fuelparts", key)).customer_id, first.id)
+            self.assertEqual(db.get(ShopifyCheckout, ("fuelparts", 103)).match_state, "conflict")
+            self.assertIsNone(db.get(ShopifyCheckout, ("fuelparts", 103)).customer_id)
             self.assertEqual(
-                db.get(ShopifyCheckout, 106).customer_id, db.get(ShopifyCheckout, 107).customer_id
+                db.get(ShopifyCheckout, ("fuelparts", 106)).customer_id, db.get(ShopifyCheckout, ("fuelparts", 107)).customer_id
             )
-            self.assertEqual(db.get(ShopifyCheckout, 108).match_state, "no_contact")
+            self.assertEqual(db.get(ShopifyCheckout, ("fuelparts", 108)).match_state, "no_contact")
             save_checkouts(
                 db, [sample(101, "new@example.test", completed_at="2026-11-01T09:00:00Z")]
             )

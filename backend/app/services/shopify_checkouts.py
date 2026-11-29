@@ -80,6 +80,7 @@ def onec_contacts(db):
 
 
 def link_buyer(db, cart, snapshot):
+    source = "shopify" if cart.project == "fuelparts" else "korean_parts"
     keys = []
     if (
         cart.email
@@ -90,13 +91,14 @@ def link_buyer(db, cart, snapshot):
     phone = phone_key(cart.phone, cart.country)
     if phone:
         keys.append(("phone", phone))
-    if cart.shopify_customer_id:
+    if cart.project == "fuelparts" and cart.shopify_customer_id:
         keys.append(("shopify_customer", SHOP + "/" + cart.shopify_customer_id))
     if not keys:
         if not any([cart.buyer, cart.email, cart.phone]):
             cart.match_state = "linked" if cart.customer_id else "no_contact"
             return
-        keys.append(("shopify_checkout", SHOP + "/" + str(cart.id)))
+        domain = SHOP if cart.project == "fuelparts" else "korean.parts"
+        keys.append((source + "_checkout", domain + "/" + str(cart.id)))
 
     found = db.scalars(
         select(CustomerIdentity).where(
@@ -117,7 +119,7 @@ def link_buyer(db, cart, snapshot):
         )
         db.add(customer)
         db.flush()
-        event(db, customer, None, "created", {"source": "shopify"})
+        event(db, customer, None, "created", {"source": source})
     existing = {(row.type, row.value) for row in found}
     for kind, value in keys:
         if (kind, value) not in existing:
@@ -126,7 +128,7 @@ def link_buyer(db, cart, snapshot):
                     customer_id=customer.id,
                     type=kind,
                     value=value,
-                    source="shopify",
+                    source=source,
                     verified=kind == "phone",
                 )
             )
@@ -142,10 +144,10 @@ def save_checkouts(db, rows, revisit=False):
     snapshot = onec_contacts(db)
     for row in rows:
         checkout_id = int(row["id"])
-        cart = db.get(ShopifyCheckout, checkout_id)
+        cart = db.get(ShopifyCheckout, ("fuelparts", checkout_id))
         values = checkout_values(row)
         if cart is None:
-            cart = ShopifyCheckout(id=checkout_id, match_state="pending")
+            cart = ShopifyCheckout(project="fuelparts", id=checkout_id, match_state="pending")
             db.add(cart)
         elif cart.updated_at > values["updated_at"]:
             continue

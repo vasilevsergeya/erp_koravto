@@ -1,0 +1,14 @@
+[Unit]
+Description=Sync Korean Parts abandoned checkouts to ERP
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+ExecStart=/usr/bin/python3 /opt/erp-checkout-export/export_checkouts.py
+LoadCredential=erp-token:/etc/erp-checkout-export/token
+NoNewPrivileges=true
+ProtectSystem=strict
+PrivateTmp=true
+TimeoutStartSec=15min
