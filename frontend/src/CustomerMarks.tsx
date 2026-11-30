@@ -5,7 +5,6 @@ import { Menu, Popover } from "@mantine/core";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, type Conversation } from "./api";
 
-const onecCustomerLogo = new URL("./assets/onec-customer.svg", import.meta.url).href;
 export const kinds = { retail: "Розничный", partner: "Партнёр (B2B)", cart: "Брошенные корзины" };
 export function orders(count: number) {
   const word = new Intl.PluralRules("ru").select(count);
@@ -28,7 +27,7 @@ export function CustomerMarks({
     <>
       {c.is_onec_customer && (
         <span className="crm-onec-mark" role="img" title="Клиент 1С" aria-label="Клиент 1С">
-          <img src={onecCustomerLogo} alt="" width={compact ? 25 : 30} height={compact ? 15 : 18} />
+          1С
         </span>
       )}
       {!!c.linked_dialogs?.length && <ChannelLink links={c.linked_dialogs} />}
