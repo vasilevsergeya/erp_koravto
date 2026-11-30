@@ -178,11 +178,15 @@ def channel_links(db, dialogs, fingerprint):
         select(Message.id).where(Message.conversation_id == wa.id, Message.direction.in_(("in","out")),
                                  ~Message.is_private_note).exists())
     direct = pair.select_from(mail).join(wa, mail.customer_id == wa.customer_id)
+    email_identity = aliased(CustomerIdentity)
+    verified_email = select(email_identity.id).where(
+        email_identity.id == mail.customer_identity_id, email_identity.verified).exists()
     indirect = (pair.select_from(mail)
                 .join(MailPhoneMatch, MailPhoneMatch.conversation_id == mail.id)
                 .join(CustomerIdentity, CustomerIdentity.value == MailPhoneMatch.phone)
                 .join(wa, wa.customer_id == CustomerIdentity.customer_id)
-                .where(CustomerIdentity.type == "phone", MailPhoneMatch.config == fingerprint))
+                .where(CustomerIdentity.type == "phone", MailPhoneMatch.config == fingerprint,
+                       ~verified_email))
     ids = {d.id for d in dialogs}
     result = {}
     for mid, wid, email, name, phone in db.execute(direct.union(indirect)):

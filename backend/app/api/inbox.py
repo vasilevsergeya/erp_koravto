@@ -358,7 +358,14 @@ def conversations(
         query = query.where(Conversation.needs_human.is_(True))
     number = parse_customer_number(q)
     if number is not None:
-        query = query.where(Conversation.customer_id.in_(matching_numbers(q)))
+        partial_ids = query.with_only_columns(Conversation.id).where(
+            Conversation.customer_id.in_(matching_numbers(q))
+        ).correlate(None)
+        # Explicit customer numbers also locate closed or filtered-out conversations.
+        query = select(Conversation).where(medium_filter(db, medium), or_(
+            Conversation.customer_id.in_(select(CustomerNumber.customer_id).where(CustomerNumber.number == number)),
+            Conversation.id.in_(partial_ids),
+        ))
     elif q.strip():
         q = q.strip()
         fulltext = select(Message.conversation_id).where(
