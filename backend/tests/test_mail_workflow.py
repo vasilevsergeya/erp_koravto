@@ -1,5 +1,6 @@
 import os
 import unittest
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from sqlalchemy import select
@@ -8,7 +9,7 @@ from app.api.inbox import MessageInput, enqueue
 from app.core.db import SessionLocal
 from app.integrations.mail_delivery import reply_message, rfc_message_id
 from app.integrations.mail_import import imap_batch
-from app.models import Conversation, CustomerIdentity, Message, User, uid
+from app.models import Conversation, MailSync, Message, User, uid
 from app.services.customers import structure_lock
 from app.services.mail_dialogs import channel_for, channel_links, import_letter
 from app.services.outbox import deliver_message
@@ -39,6 +40,29 @@ class MailReplyTests(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv("CRM_INTEGRATION_TEST") == "1", "Needs isolated Postgres and Redis")
 class MailWorkflowTests(unittest.IsolatedAsyncioTestCase):
+    async def test_first_page_commits_checkpoint_with_first_message(self):
+        from app.services.mail_dialogs import sync_page
+
+        box, buyer = uid() + "@example.test", uid() + "@example.test"
+        gmail = AsyncMock()
+        gmail.address.return_value = box
+
+        @asynccontextmanager
+        async def mailbox(_):
+            yield gmail
+
+        letter = dict(contacts=[{"email": buyer}], provider_id="first", at=1710000000000,
+                      text="First letter", outgoing=False, unread=False)
+        with (patch("app.api.mail.mailbox", mailbox),
+              patch("app.services.mail_dialogs.direct_secret", return_value="synthetic"),
+              patch("app.integrations.mail_import.read_page", new_callable=AsyncMock,
+                    return_value=([letter], {"older": 3}))):
+            self.assertTrue(await sync_page(True))
+        with SessionLocal() as db:
+            sync = db.get(MailSync, channel_for(box))
+            self.assertEqual(sync.checkpoint["older"], 3)
+            self.assertIsNotNone(db.scalar(select(Message.id).where(Message.channel_id == sync.channel_id)))
+
     async def test_import_reply_idempotency_and_sent_echo(self):
         buyer, mailbox = uid() + "@example.test", "mailbox@example.test"
         channel, token = channel_for(mailbox), uid()

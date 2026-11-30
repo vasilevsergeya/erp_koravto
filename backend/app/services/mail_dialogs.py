@@ -125,7 +125,7 @@ async def sync_page(recent):
         if (record.checkpoint if record else {}) != original:
             return False
         if not record:
-            record = MailSync(channel_id=channel, mailbox=address)
+            record = MailSync(channel_id=channel, mailbox=address, checkpoint={})
             db.add(record)
         for letter in sorted(letters, key=lambda m: (m["at"], m["provider_id"])):
             import_letter(db, channel, address, letter, recent and letter["at"] / 1000 >= start)
