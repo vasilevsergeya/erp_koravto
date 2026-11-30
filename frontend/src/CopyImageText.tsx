@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Copy } from "lucide-react";
+import type { ImageRegion } from "./ImageSelection";
 
 type OcrResult = { text: string; uncertain: boolean };
 
@@ -7,13 +8,24 @@ function recognize(
   image: HTMLImageElement,
   angle: number,
   signal: AbortSignal,
+  region: ImageRegion | null,
 ) {
   const canvas = document.createElement("canvas");
-  const { naturalWidth: w, naturalHeight: h } = image;
+  const {
+    x,
+    y,
+    width: w,
+    height: h,
+  } = region ?? {
+    x: 0,
+    y: 0,
+    width: image.naturalWidth,
+    height: image.naturalHeight,
+  };
   const sideways = angle % 180 !== 0;
-  // Keep the whole photo, including content beyond the zoomed viewport.
+  // Crop in source pixels so zoom and scrolling never reduce OCR resolution.
   const scale = Math.min(
-    1,
+    region ? Math.min(3, Math.max(1, 1200 / Math.max(w, h))) : 1,
     Math.sqrt(16_000_000 / (w * h)),
     16384 / Math.max(w, h),
   );
@@ -26,7 +38,7 @@ function recognize(
   ctx.translate(canvas.width / 2, canvas.height / 2);
   ctx.rotate((angle * Math.PI) / 180);
   ctx.scale(scale, scale);
-  ctx.drawImage(image, -w / 2, -h / 2);
+  ctx.drawImage(image, x, y, w, h, -w / 2, -h / 2, w, h);
 
   const worker = new Worker(new URL("./imageOcr.worker.ts", import.meta.url), {
     type: "module",
@@ -62,10 +74,14 @@ export function CopyImageText({
   image,
   angle,
   disabled,
+  region,
+  selecting,
 }: {
   image: RefObject<HTMLImageElement>;
   angle: number;
   disabled: boolean;
+  region: ImageRegion | null;
+  selecting: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -85,7 +101,7 @@ export function CopyImageText({
     try {
       const result = cached.current
         ? Promise.resolve(cached.current)
-        : recognize(image.current, angle, signal);
+        : recognize(image.current, angle, signal, region);
       // Start the clipboard operation inside the click handler, also on Safari.
       let writing: Promise<boolean> | undefined;
       if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
@@ -110,7 +126,11 @@ export function CopyImageText({
       const { text } = recognized;
       if (signal.aborted) return;
       if (!text) {
-        setNotice("На изображении не найден текст.");
+        setNotice(
+          region
+            ? "В выделенной области не найден текст."
+            : "На изображении не найден текст.",
+        );
         return;
       }
       cached.current = recognized;
@@ -148,14 +168,19 @@ export function CopyImageText({
       <button
         type="button"
         className="gallery-copy"
-        disabled={disabled || busy}
+        disabled={disabled || busy || selecting}
         onClick={() => void copy()}
-        title="Скопировать текст с изображения"
+        title={
+          region
+            ? "Распознать и скопировать текст внутри рамки"
+            : "Распознать и скопировать текст с изображения"
+        }
       >
-        <Copy aria-hidden="true" /> Скопировать текст
+        <Copy aria-hidden="true" />{" "}
+        {region ? "Распознать выделенное" : "Скопировать текст"}
       </button>
       <span role="status" className="gallery-ocr-status">
-        {notice}
+        {selecting ? "Обведите нужный текст на фото." : notice}
       </span>
       {manual && (
         <textarea

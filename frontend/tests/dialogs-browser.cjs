@@ -256,6 +256,61 @@ const { chromium } = require("playwright"),
       .waitFor({ timeout: 60_000 });
     const copied = await page.evaluate(() => navigator.clipboard.readText());
     assert.match(copied, /Артикул 12345\s+PART 67890/);
+    if (width === 390) {
+      await viewer.getByRole("button", { name: "Повернуть вправо" }).click();
+    }
+    await viewer.getByRole("button", { name: "Увеличить" }).click();
+    const layer = viewer.locator(".gallery-selection-layer");
+    await viewer.locator(".gallery-viewport").evaluate((el) => {
+      el.scrollLeft = 0;
+    });
+    const bounds = await layer.boundingBox();
+    const point = (x, y) => ({
+      x: bounds.x + x * bounds.width,
+      y: bounds.y + y * bounds.height,
+    });
+    // The two lines share the same left margin. Select only the second line.
+    const start = point(0.36, 0.4);
+    const end = point(0.035, 0.29);
+    if (width === 390) {
+      await viewer.getByRole("button", { name: "Выделить область" }).click();
+      const touch = await page.context().newCDPSession(page);
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [start],
+      });
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [end],
+      });
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+      await touch.detach();
+    } else {
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(end.x, end.y, { steps: 4 });
+      await page.mouse.up();
+    }
+    const selection = viewer.locator(".gallery-selected-region");
+    await selection.waitFor();
+    await viewer.getByRole("button", { name: "По размеру окна" }).click();
+    // The selected source pixels must stay the same after another rotation.
+    await viewer.getByRole("button", { name: "Повернуть влево" }).click();
+    await viewer.getByRole("button", { name: "Повернуть вправо" }).click();
+    await viewer.getByRole("button", { name: "Распознать выделенное" }).click();
+    await viewer
+      .getByRole("status")
+      .filter({ hasText: "Текст скопирован" })
+      .waitFor({ timeout: 60_000 });
+    const selected = await page.evaluate(() => navigator.clipboard.readText());
+    assert.match(selected, /PART\s*67890/i);
+    assert.doesNotMatch(selected, /12345/);
+    await viewer.getByRole("button", { name: "Снять выделение" }).click();
+    assert.equal(await selection.count(), 0);
+
     assert.ok(
       await viewer
         .getByRole("button", { name: "Следующее изображение" })
@@ -276,7 +331,7 @@ const { chromium } = require("playwright"),
       .waitFor({ timeout: 60_000 });
     assert.equal(
       await page.evaluate(() => navigator.clipboard.readText()),
-      copied,
+      selected,
     );
     const photo = viewer.locator(".gallery-frame img");
     await page.waitForFunction(

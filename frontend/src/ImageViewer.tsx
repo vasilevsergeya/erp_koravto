@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   ChevronLeft,
   ChevronRight,
+  Scan,
   RotateCcw,
   RotateCw,
   X,
@@ -11,6 +12,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { CopyImageText } from "./CopyImageText";
+import { ImageSelection, type ImageRegion } from "./ImageSelection";
 import { api } from "./api";
 import "./image-viewer.css";
 
@@ -23,6 +25,8 @@ function ImageCanvas({ image }: { image: DialogImage }) {
   const { ref, width, height } = useElementSize();
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [angle, setAngle] = useState(0);
+  const [region, setRegion] = useState<ImageRegion | null>(null);
+  const [selecting, setSelecting] = useState(false);
   const [zoom, setZoom] = useState(fitIndex);
   const [failedUrl, setFailedUrl] = useState("");
   const sideways = angle % 180 !== 0;
@@ -73,6 +77,19 @@ function ImageCanvas({ image }: { image: DialogImage }) {
               }
               onError={() => setFailedUrl(image.url)}
             />
+            {scale > 0 && (
+              <ImageSelection
+                size={size}
+                angle={angle}
+                scale={scale}
+                selecting={selecting}
+                region={region}
+                onSelect={(value) => {
+                  setRegion(value);
+                  setSelecting(false);
+                }}
+              />
+            )}
           </div>
         )}
       </div>
@@ -119,8 +136,27 @@ function ImageCanvas({ image }: { image: DialogImage }) {
         >
           <ZoomIn />
         </button>
+        <button
+          className="gallery-copy"
+          type="button"
+          aria-pressed={selecting || !!region}
+          disabled={!scale || failedUrl === image.url}
+          onClick={() => {
+            if (region) setRegion(null);
+            setSelecting(!region && !selecting);
+          }}
+        >
+          <Scan aria-hidden="true" />
+          {region
+            ? "Снять выделение"
+            : selecting
+              ? "Отменить выделение"
+              : "Выделить область"}
+        </button>
         <CopyImageText
-          key={angle}
+          key={JSON.stringify([angle, region, selecting])}
+          region={region}
+          selecting={selecting}
           image={imageRef}
           angle={angle}
           disabled={!size.w || failedUrl === image.url}
