@@ -773,6 +773,7 @@
 .crm-row-marks {position:absolute; left:4px; bottom:3px; display:flex; }
 .crm-mark { color:#256297; background:#e5eff7; border:0; border-radius:3px; cursor:help; font-size:10px; line-height:15px; padding:0 3px; flex-shrink:0; }
 .crm-mark.neutral {color:#687681; background:#edf0f2;}
+.crm-onec-mark {display:inline-flex; align-self:center; flex:none; cursor:help;}
 .crm-detail-row select { max-width:65%; border:1px solid #dce1e5; border-radius:4px; background:white; font:inherit; }
 .crm-dialog {position:relative; padding-left:52px;}
 .crm-avatar {display:inline-flex; flex:none; align-items:center; justify-content:center; border-radius:50%; overflow:hidden; background:#e5eaed; color:#53616a; font:600 12px/1 sans-serif;}

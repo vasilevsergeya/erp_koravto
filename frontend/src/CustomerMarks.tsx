@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { Mail, MessageCircle, UserRoundCheck } from "lucide-react";
+import { Mail, MessageCircle } from "lucide-react";
 import { openConversation } from "./customer-api";
 import { Menu, Popover } from "@mantine/core";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, type Conversation } from "./api";
 
+const onecCustomerLogo = new URL("./assets/onec-customer.svg", import.meta.url).href;
 export const kinds = { retail: "Розничный", partner: "Партнёр (B2B)", cart: "Брошенные корзины" };
 export function orders(count: number) {
   const word = new Intl.PluralRules("ru").select(count);
@@ -25,7 +26,11 @@ export function CustomerMarks({
   const partner = c.customer_type === "partner";
   return (
     <>
-      {c.is_onec_customer && <span className="crm-mark" title="Клиент 1С" aria-label="Клиент 1С"><UserRoundCheck size={14} /></span>}
+      {c.is_onec_customer && (
+        <span className="crm-onec-mark" role="img" title="Клиент 1С" aria-label="Клиент 1С">
+          <img src={onecCustomerLogo} alt="" width={compact ? 25 : 30} height={compact ? 15 : 18} />
+        </span>
+      )}
       {!!c.linked_dialogs?.length && <ChannelLink links={c.linked_dialogs} />}
       {n != null && n >= 2 && !(compact && partner) && (
         <Mark label="★" tip={"Постоянный клиент: " + orders(n)} />
