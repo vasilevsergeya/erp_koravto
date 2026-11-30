@@ -64,7 +64,7 @@ export function GmailSettings() {
         </span>
         <div>
           <h3>Почта Gmail</h3>
-          <p>Чтение входящих и отправленных писем через IMAP.</p>
+          <p>Получение писем и отправка ответов из подключённого ящика Gmail.</p>
         </div>
       </div>
       {connection.data?.mode && (

@@ -133,9 +133,13 @@ const time = (value: string) =>
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
-export function Inbox({ user }: { user: User }) {
+export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
   const { t } = useTranslation("inbox");
   const query = useQueryClient();
+  const mailState = useQuery({
+    queryKey: ["mail-sync-status"], enabled: mail, refetchInterval: 15000,
+    queryFn: () => api<{configured: boolean; mailbox: string | null; updated_at: string | null; importing: boolean}>("/api/mail/status"),
+  });
   const personalLanguage = useQuery({
     queryKey: ["manager-language"],
     queryFn: () => api<{ language: string }>("/api/me/language"),
@@ -147,8 +151,11 @@ export function Inbox({ user }: { user: User }) {
       ? null
       : sessionStorage.getItem("crm-open-conversation") ||
         new URLSearchParams(location.search).get("conversation") ||
-        sessionStorage.getItem(`crm-active-conversation:${user.id}`),
+        sessionStorage.getItem(`crm-active-${mail ? "mail" : "conversation"}:${user.id}`),
   );
+  useEffect(() => {
+    if (selected) sessionStorage.setItem(`crm-active-${mail ? "mail" : "conversation"}:${user.id}`, selected);
+  }, [selected, mail, user.id]);
   const narrow = useMediaQuery("(max-width:1099px)");
   const mobile = useMediaQuery("(max-width:699px)");
   const [noteOpened, setNoteOpened] = useState(0);
@@ -311,6 +318,7 @@ export function Inbox({ user }: { user: User }) {
     return () => clearTimeout(timer);
   }, [search]);
   const params = new URLSearchParams({
+    medium: mail ? "email" : "chat",
     q: searchQuery,
     sort,
     group,
@@ -401,9 +409,9 @@ export function Inbox({ user }: { user: User }) {
     conversations.data,
   ]);
   const counters = useQuery({
-    queryKey: ["conversation-counts", user.id, group],
+    queryKey: ["conversation-counts", user.id, group, mail],
     queryFn: () =>
-      api<Record<string, number>>("/api/conversations/counts?group=" + group),
+      api<Record<string, number>>("/api/conversations/counts?group=" + group + "&medium=" + (mail ? "email" : "chat")),
     refetchInterval: 5000,
   });
   const current = useQuery({
@@ -412,6 +420,16 @@ export function Inbox({ user }: { user: User }) {
     enabled: !!selected,
     refetchInterval: 5000,
   });
+  useEffect(() => {
+    if (current.data && (current.data.chat_type === "email") !== mail) {
+      const prefix = current.data.chat_type === "email" ? "/mail" : "/";
+      location.replace(prefix + "?conversation=" + encodeURIComponent(current.data.id));
+    }
+  }, [current.data, mail]);
+  const outgoingPreference = current.data?.translation?.translate_outgoing;
+  useEffect(() => {
+    if (outgoingPreference === false) setSendLanguage(null);
+  }, [selected, outgoingPreference]);
   const messages = useQuery({
     queryKey: ["messages", selected],
     queryFn: () =>
@@ -449,6 +467,7 @@ export function Inbox({ user }: { user: User }) {
   }
   const channels = useQuery({
     queryKey: ["channels"],
+    enabled: !mail,
     queryFn: () => api<Channel[]>("/api/channels"),
     staleTime: 300000,
     retry: false,
@@ -545,11 +564,12 @@ export function Inbox({ user }: { user: User }) {
   );
   useEffect(() => {
     sessionStorage.removeItem("crm-open-conversation");
-    const show = (event: Event) =>
-      choose((event as CustomEvent<string>).detail);
+    const show = (event: Event) => {
+      if ((location.pathname === "/mail") === mail) choose((event as CustomEvent<string>).detail);
+    };
     window.addEventListener("crm:conversation", show);
     return () => window.removeEventListener("crm:conversation", show);
-  }, [choose]);
+  }, [choose, mail]);
   const clientLink = useRef(new URLSearchParams(location.search).get("client"));
   useEffect(() => {
     const target = clientLink.current;
@@ -588,9 +608,7 @@ export function Inbox({ user }: { user: User }) {
       }
       const language =
         sendLanguage ||
-        (editingDraft
-          ? current.data?.translation?.translation_client_language || ""
-          : current.data?.translation?.translate_outgoing
+        (current.data?.translation?.translate_outgoing
             ? current.data.translation.translation_client_language
             : "original");
       if (!note && !language)
@@ -680,7 +698,7 @@ export function Inbox({ user }: { user: User }) {
   async function retry(m: Message) {
     let confirm = false;
     if (m.status === "uncertain") {
-      confirm = window.confirm(t("retryWarning"));
+      confirm = window.confirm(mail ? "Проверьте папку «Отправленные» в Gmail. Повторить отправку?" : t("retryWarning"));
       if (!confirm) return;
     }
     try {
@@ -750,6 +768,7 @@ export function Inbox({ user }: { user: User }) {
       a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
   );
   const c = current.data;
+  const replyParent = quoted || [...allMessages].reverse().find(m => m.mail && !m.is_private_note && !m.deleted);
   const onec = customer.data;
   const displayName = c?.display_name || c?.name || c?.phone;
   function openCard() {
@@ -787,6 +806,7 @@ export function Inbox({ user }: { user: User }) {
           customerId={c.customer_id}
           canWrite={canWrite}
           original={!!originals[c.id]}
+          onOutgoingOff={() => setSendLanguage(null)}
           onOriginal={(value) => setOriginals((p) => ({ ...p, [c.id]: value }))}
         />
       )}
@@ -825,8 +845,8 @@ export function Inbox({ user }: { user: User }) {
         />
       </DetailField>
       <div className="crm-detail-row">
-        <span>Телефон:</span>
-        <a href={"tel:" + c?.phone}>{c?.phone || "—"}</a>
+        <span>{mail ? "Email" : "Телефон"}</span>
+        {mail ? <b>{c?.email}</b> : <a href={"tel:" + c?.phone}>{c?.phone || "—"}</a>}
       </div>
       {onec?.clients.length === 1 && onec.clients[0].email?.trim() && (
         <div className="crm-detail-row">
@@ -836,13 +856,13 @@ export function Inbox({ user }: { user: User }) {
           </b>
         </div>
       )}
-      <div
+      {!mail && <div
         className="crm-detail-row"
         title="Регион телефонного номера, не место проживания клиента"
       >
         <span>Страна номера:</span>
         <b>{regionName(onec?.phone_country)}</b>
-      </div>
+      </div>}
       {c && <CustomerFields c={c} />}
       <DetailField
         label={t("assignee")}
@@ -1038,6 +1058,11 @@ export function Inbox({ user }: { user: User }) {
     >
       <aside className="crm-dialogs">
         {columns.handle("list")}
+        {mail && mailState.data && <div className="crm-mail-account">
+          {!mailState.data.configured ? <>Подключите Gmail. {user.role === "admin" && <a href="/settings/gmail">Настройки Gmail</a>}</>
+           : <>{mailState.data.mailbox || "Подключаем Gmail…"} {mailState.data.importing && <small> · загружается история</small>}
+            {mailState.data.updated_at && Date.now() - Date.parse(mailState.data.updated_at) > 120000 && <small role="status"> · синхронизация задерживается</small>}</>}
+        </div>}
         <div className="crm-toolbar">
           <TextInput
             aria-label={t("search")}
@@ -1097,7 +1122,9 @@ export function Inbox({ user }: { user: User }) {
               {Object.entries({
                 all: "Все",
                 regular: "Постоянные",
+                retail: "Розничные",
                 partners: "Партнёры (B2B)",
+                cart: "Брошенные корзины",
               }).map(([value, label]) => (
                 <Menu.Item
                   key={value}
@@ -1116,7 +1143,7 @@ export function Inbox({ user }: { user: User }) {
               ))}
             </Menu.Dropdown>
           </Menu>
-          {canWrite && (
+          {canWrite && !mail && (
             <ActionIcon
               title={t("newDialog")}
               aria-label={t("newDialog")}
@@ -1245,7 +1272,7 @@ export function Inbox({ user }: { user: User }) {
               {c && <CustomerAvatar c={c} />}
               <div>
                 <b title={displayName}>{displayName || t("loading")}</b>
-                <small>{c?.phone}</small>
+                <small>{c?.email || c?.phone}</small>
                 <CustomerNumber value={c?.client_number} />
               </div>
               {c && <CustomerMarks c={c} />}
@@ -1376,6 +1403,16 @@ export function Inbox({ user }: { user: User }) {
                     dir="auto"
                     key={m.id}
                   >
+                    {m.mail && <div className="crm-mail-head">
+                      <b>{m.mail.subject || "Без темы"}</b>
+                      {m.mail.sender && <small>{m.mail.sender.email} → {m.mail.recipients?.map(r => r.email).join(", ")}</small>}
+                    </div>}
+                    {!m.attachment_url && m.mail?.provider_id && m.mail.attachments?.map((name, i) => {
+                      const url = `/api/mail/messages/${m.id}/attachments/${i}`;
+                      return /\.(?:jpe?g|png|webp|gif)$/i.test(name)
+                        ? <button type="button" key={i} className="crm-image-thumbnail" aria-label={name} onClick={() => setOpenedImage({id: m.id + ":" + i, name, url})}><img src={url} loading="lazy" alt={name} /></button>
+                        : <a className="crm-mail-file" key={i} href={url} download={name}><Paperclip size={13}/>{name}</a>;
+                    })}
                     {m.quoted_text && (
                       <blockquote dir="auto">
                         <LinkedText text={m.quoted_text} />
@@ -1564,6 +1601,7 @@ export function Inbox({ user }: { user: User }) {
                         )}
                       {canWrite && (
                         <MessageActions
+                          mail={mail}
                           message={m}
                           user={user}
                           onChanged={refresh}
@@ -1584,13 +1622,14 @@ export function Inbox({ user }: { user: User }) {
                 canWrite={canWrite}
                 isAdmin={user.role === "admin"}
                 managerLanguage={ownLanguage}
+                translateOutgoing={!!c?.translation?.translate_outgoing}
                 clientLanguage={c?.translation?.translation_client_language}
                 onEdit={(id, text, source, target) => {
                   if (selectedRef.current !== selected) return;
                   setEditingDraft(id);
                   setMessage(text);
                   setSourceLanguage(source);
-                  setSendLanguage(target);
+                  setSendLanguage(c?.translation?.translate_outgoing ? target : null);
                   setNote(false);
                   setSendId(crypto.randomUUID());
                   requestAnimationFrame(() =>
@@ -1613,6 +1652,9 @@ export function Inbox({ user }: { user: User }) {
             </div>
             {canWrite ? (
               <div className={"crm-composer " + (note ? "is-note" : "")}>
+                {mail && !note && <small className="crm-mail-recipient">
+                  Кому: {replyParent?.mail?.reply_to || c?.email} · {replyParent?.mail?.subject || "Без темы"}
+                </small>}
                 {editingDraft && (
                   <div className="crm-file-preview">
                     <span>
@@ -1784,7 +1826,6 @@ export function Inbox({ user }: { user: User }) {
                         {note ? t("saveNote") : t("send")}
                         {!note &&
                         (sendLanguage ||
-                          editingDraft ||
                           c?.translation?.translate_outgoing)
                           ? " · " +
                             languageName(
@@ -1804,7 +1845,7 @@ export function Inbox({ user }: { user: User }) {
                         onChange={setSendLanguage}
                         managerLanguage={sourceLanguage}
                         clientLanguage={
-                          editingDraft || c?.translation?.translate_outgoing
+                          c?.translation?.translate_outgoing
                             ? c?.translation?.translation_client_language
                             : sourceLanguage
                         }

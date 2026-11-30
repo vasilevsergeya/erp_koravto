@@ -388,7 +388,7 @@ async def _send_draft(draft_id, body, user, db):
     target = (
         reading_language
         if body.target_language == "original"
-        else body.target_language or client_language(profile, row.language)
+        else body.target_language or (client_language(profile, row.language) if profile and profile.translate_outgoing else reading_language)
     )
     if not target:
         raise HTTPException(409, "Выберите язык отправки")

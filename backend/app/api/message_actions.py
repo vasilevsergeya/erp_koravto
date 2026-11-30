@@ -115,6 +115,8 @@ def change_message(
         return {"state": "done", "message": describe_message(msg, db, user.id)}
     if msg.external_id.startswith("local:") or msg.status not in ("sent", "delivered", "read"):
         raise HTTPException(409, "Сообщение ещё не доставлено провайдеру")
+    if c.chat_type == "email":
+        raise HTTPException(409, "Gmail уже принял письмо. Доступно скрытие в ERP.")
     age = now() - (msg.sent_at or msg.created_at)
     if c.chat_type == "whatsapp" and age > (
         timedelta(minutes=15) if body.action == "edit" else timedelta(hours=24)

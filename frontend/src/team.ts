@@ -12,6 +12,9 @@ export function memberOptions(members?: Member[]) {
 export function invalidateTeamQueries(query: QueryClient) {
   const keys = [
     "team",
+    "conversation",
+    "conversations",
+    "employee-assignments",
     "admin-users",
     "conversation-counts",
     "tasks",

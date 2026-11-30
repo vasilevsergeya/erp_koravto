@@ -103,6 +103,16 @@ export function TeamAdmin({ user }: { user: User }) {
     [error, setError] = useState(""),
     [link, setLink] = useState<Link | null>(null);
   const [edit, setEdit] = useState<Member | null>(null);
+  const [deleted, setDeleted] = useState(false);
+  const [transfer, setTransfer] = useState<string | null>(null);
+  const retiring = !!edit && !edit.active && !!data.data?.find(m => m.id === edit.id)?.active;
+  const work = useQuery({
+    queryKey: ["employee-assignments", edit?.id],
+    enabled: retiring,
+    queryFn: () => api<{dialogs: number; tasks: number}>("/api/admin/users/" + edit!.id + "/assignments"),
+    staleTime: 0,
+  });
+  const mustTransfer = !!(work.data?.dialogs || work.data?.tasks);
   const roles = ["admin", "manager", "staff"].map((value) => ({
     value,
     label: t(value),
@@ -120,6 +130,7 @@ export function TeamAdmin({ user }: { user: User }) {
       return true;
     } catch (e) {
       setError(fail(e));
+      void query.invalidateQueries({queryKey: ["employee-assignments"]});
       return false;
     } finally {
       setBusy(false);
@@ -185,7 +196,10 @@ export function TeamAdmin({ user }: { user: User }) {
       </section>
       <section className="surface settings-card">
         <h3>{t("employees")}</h3>
-        {data.data?.map((m) => (
+        <Button variant="subtle" onClick={() => setDeleted(!deleted)}>
+          {deleted ? "Показать действующих" : "Удалённые сотрудники"}
+        </Button>
+        {data.data?.filter(m => m.active !== deleted).map((m) => (
           <div className="setting-row" key={m.id}>
             <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
               <b>{m.display_name || t("unnamedEmployee")}</b>
@@ -200,9 +214,9 @@ export function TeamAdmin({ user }: { user: User }) {
             <Button
               variant="light"
               disabled={busy}
-              onClick={() => setEdit({ ...m })}
+              onClick={() => { setTransfer(null); setError(""); setEdit({ ...m, active: deleted || m.active }); }}
             >
-              {t("edit")}
+              {deleted ? "Восстановить" : t("edit")}
             </Button>
           </div>
         ))}
@@ -234,27 +248,33 @@ export function TeamAdmin({ user }: { user: User }) {
             <Checkbox
               mt="md"
               disabled={edit.id === user.id}
-              label={t("active")}
+              label="Действующий сотрудник" description={edit.active ? "Снимите отметку, чтобы перенести в удалённые" : "Установите отметку для восстановления"}
               checked={edit.active}
               onChange={(e) =>
                 setEdit({ ...edit, active: e.currentTarget.checked })
               }
             />
+            {retiring && work.isError && <Alert color="red">{fail(work.error)}</Alert>}
+            {retiring && mustTransfer && <Select required label={`Кому передать диалоги (${work.data!.dialogs}) и задачи (${work.data!.tasks})`}
+              data={(data.data || []).filter(m => m.id !== edit.id && m.active && (!work.data?.dialogs || m.role !== "staff"))
+                .map(m => ({value: m.id, label: m.display_name || m.email}))}
+              value={transfer} onChange={setTransfer} />}
             {edit.id !== user.id && <p>{t("accessHint")}</p>}
             <Button
               mt="md"
-              disabled={edit.display_name !== null && !edit.display_name.trim()}
+              disabled={(edit.display_name !== null && !edit.display_name.trim()) || (retiring && (!work.data || (mustTransfer && !transfer)))}
               loading={busy}
               onClick={() =>
                 void act("/api/admin/users/" + edit.id, "PATCH", {
                   display_name: edit.display_name?.trim(),
                   role: edit.role,
                   active: edit.active,
+                  transfer_to: retiring ? transfer : null,
                   version: edit.access_version,
                 })
               }
             >
-              {t("save")}
+              {retiring ? "Перенести в удалённые" : deleted && edit.active ? "Восстановить" : t("save")}
             </Button>
             <Button
               mt="md"

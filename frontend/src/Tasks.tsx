@@ -66,6 +66,7 @@ type Task = {
   assignee_name: string;
   due_at: string | null;
   due_date_only: boolean;
+  conversation_medium?: string;
   conversation_id: string | null;
   customer_name: string;
   customer_id: string | null;
@@ -572,6 +573,7 @@ export function TaskDialogs({ user }: { user: User }) {
     refresh(query);
   }
   async function addComment() {
+    if (busy || !comment.trim()) return;
     setBusy(true);
     setError("");
     try {
@@ -717,11 +719,8 @@ export function TaskDialogs({ user }: { user: User }) {
                   variant="subtle"
                   onClick={() => {
                     const id = task.conversation_id;
-                    sessionStorage.setItem("crm-open-conversation", id!);
                     close();
-                    window.dispatchEvent(
-                      new CustomEvent("crm:conversation", { detail: id }),
-                    );
+                    openConversation(id!, task.conversation_medium);
                   }}
                 >
                   {t("chat")} · {task.customer_name}
@@ -746,6 +745,12 @@ export function TaskDialogs({ user }: { user: User }) {
               <Textarea
                 label={t("comment")}
                 value={comment}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    if (!e.repeat) void addComment();
+                  }
+                }}
                 onChange={(e) => setComment(e.currentTarget.value)}
                 autosize
                 minRows={3}

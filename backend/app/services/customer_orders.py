@@ -7,9 +7,9 @@ from datetime import timedelta
 from sqlalchemy import select
 
 from app.core.db import SessionLocal
-from app.integrations.onec import OneCAdapter, OneCError, exact_phone, phone_digits
+from app.integrations.onec import OneCAdapter, OneCError
 from app.models import Conversation, Customer, CustomerOneCLink, now
-from app.services.onec_customers import connection_settings
+from app.services.onec_customers import connection_settings, lookup_phone
 
 log = logging.getLogger("crm")
 
@@ -51,17 +51,16 @@ def recalculate(db, customer_id):
         .order_by(Conversation.onec_checked_at.asc().nullsfirst(), Conversation.id)
     ):
         manual.update(c.order_numbers)
-        phone = exact_phone(c.phone)
         if (
             not all(settings)
             or c.onec_config != fingerprint
             or not c.onec_checked_at
             or len(c.onec_clients) != 1
-            or c.onec_phone != phone_digits(c.phone)
+            or c.onec_phone != lookup_phone(c)
         ):
             continue
         account = c.onec_clients[0]
-        key = account.get("counterparty_id") or (phone, 0)
+        key = account.get("counterparty_id") or (lookup_phone(c), 0)
         accounts[key] = account
     incomplete = False
     for link in db.scalars(

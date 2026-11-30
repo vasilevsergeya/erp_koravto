@@ -1,9 +1,11 @@
 import { useState } from "react";
-import { Popover } from "@mantine/core";
+import { Mail, MessageCircle, UserRoundCheck } from "lucide-react";
+import { openConversation } from "./customer-api";
+import { Menu, Popover } from "@mantine/core";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, type Conversation } from "./api";
 
-export const kinds = { retail: "Розничный", partner: "Партнёр (B2B)" };
+export const kinds = { retail: "Розничный", partner: "Партнёр (B2B)", cart: "Брошенные корзины" };
 export function orders(count: number) {
   const word = new Intl.PluralRules("ru").select(count);
   return (
@@ -23,6 +25,8 @@ export function CustomerMarks({
   const partner = c.customer_type === "partner";
   return (
     <>
+      {c.is_onec_customer && <span className="crm-mark" title="Клиент 1С" aria-label="Клиент 1С"><UserRoundCheck size={14} /></span>}
+      {!!c.linked_dialogs?.length && <ChannelLink links={c.linked_dialogs} />}
       {n != null && n >= 2 && !(compact && partner) && (
         <Mark label="★" tip={"Постоянный клиент: " + orders(n)} />
       )}
@@ -33,6 +37,16 @@ export function CustomerMarks({
     </>
   );
 }
+function ChannelLink({links}: {links: NonNullable<Conversation["linked_dialogs"]>}) {
+  const email = links[0].channel === "email";
+  const label = email ? "Диалог в почте" : "Диалог в WhatsApp";
+  const icon = email ? <Mail size={15} /> : <MessageCircle size={15} />;
+  if (links.length === 1) return <button className="crm-mark" title={label + " · " + links[0].label}
+    aria-label={label} onClick={() => openConversation(links[0].id, links[0].channel)}>{icon}</button>;
+  return <Menu withinPortal><Menu.Target><button className="crm-mark" title={label} aria-label={label}>{icon}</button></Menu.Target>
+    <Menu.Dropdown>{links.map(item => <Menu.Item key={item.id} onClick={() => openConversation(item.id, item.channel)}>{item.label}</Menu.Item>)}</Menu.Dropdown></Menu>;
+}
+
 function Mark({ label, tip }: { label: string; tip: string }) {
   const [open, setOpen] = useState(false);
   return (
@@ -84,7 +98,7 @@ export function CustomerFields({ c }: { c: Conversation }) {
             value={c.customer_type || "retail"}
             onChange={async (e) => {
               try {
-                const res = await api<{ customer_type: "retail" | "partner" }>(
+                const res = await api<{ customer_type: keyof typeof kinds }>(
                   "/api/customers/" + c.customer_id + "/type",
                   "PUT",
                   { customer_type: e.target.value },

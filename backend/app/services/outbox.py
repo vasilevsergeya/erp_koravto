@@ -16,6 +16,11 @@ from app.integrations.channels.wazzup import IntegrationError, WazzupAdapter
 from app.models import Conversation, DeliveryReceipt, Message, now, uid
 
 ERRORS = {
+    "gmail_auth": "Проверьте подключение Gmail и право отправки.",
+    "gmail_rejected": "Gmail отклонил отправку письма.",
+    "gmail_unknown": "Ответ Gmail не получен. Проверьте папку «Отправленные» перед повтором.",
+    "gmail_unavailable": "Не удалось подключиться к Gmail.",
+
     "change_unknown": "Результат изменения не подтверждён. Проверьте сообщение в WhatsApp перед повтором.",
     "message_changed": "Сообщение уже изменилось. Обновите диалог.",
     "MESSAGES_EDITING_TIME_EXPIRED": "Истёк срок редактирования сообщения.",
@@ -134,7 +139,15 @@ async def deliver_message(ctx, message_id):
             conversation = db.get(Conversation, msg.conversation_id)
             if not conversation:
                 return
-            key = get_setting(db, "wazzup.api_key", "")
+            mail = conversation.chat_type == "email"
+            key = get_setting(db, "gmail.credentials" if mail else "wazzup.api_key", "")
+            parent = msg.mail_meta or {}
+            file_info = None
+            if mail and msg.attachment_id:
+                from app.models import Attachment
+                attached = db.get(Attachment, msg.attachment_id)
+                file_info = attached.filename, attached.mime, attached.storage_key, attached.backend
+            delivery_body = msg.delivery_body if msg.delivery_body is not None else msg.body
             payload = {
                 "channelId": msg.channel_id,
                 "chatId": conversation.chat_id,
@@ -158,7 +171,12 @@ async def deliver_message(ctx, message_id):
             db.commit()
             conversation_id = msg.conversation_id
         try:
-            result = await WazzupAdapter(key).send_message(payload)
+            if mail:
+                from app.services.mail_dialogs import deliver_mail
+                result = await deliver_mail(key, payload["channelId"], payload["chatId"], message_id,
+                                            parent, delivery_body, file_info)
+            else:
+                result = await WazzupAdapter(key).send_message(payload)
             failure = None
         except IntegrationError as error:
             result, failure = None, error
@@ -174,6 +192,8 @@ async def deliver_message(ctx, message_id):
             msg = db.scalar(select(Message).where(Message.id == message_id).with_for_update())
             if not msg:
                 return
+            if mail and msg.status == "sent" and msg.external_id.startswith("mail:"):
+                return  # The Gmail Sent copy arrived while the submit call was finishing.
             if result:
                 external_id = result["messageId"]
                 echo = db.scalar(
@@ -202,6 +222,12 @@ async def deliver_message(ctx, message_id):
                     msg.status = status_forward(msg.status, receipt.status)
                 msg.external_id = external_id
                 msg.sent_at = now()
+                if mail:
+                    from app.integrations.mail_delivery import rfc_message_id
+                    msg.mail_meta = {**parent, "rfc_id": rfc_message_id(msg.id),
+                                     "references": " ".join(filter(None, [parent.get("references"), parent.get("rfc_id")])),
+                                     "recipient": parent.get("reply_to") or payload["chatId"],
+                                     "reply_to": None}
                 msg.error_code = receipt.error_code if receipt and msg.status == "error" else None
                 msg.next_attempt_at = None
                 if conversation and conversation.updated_at <= msg.created_at:
@@ -211,6 +237,8 @@ async def deliver_message(ctx, message_id):
                 if code == "REPEATED_CRM_MESSAGE_ID":
                     msg.status, msg.error_code = "accepted", code
                     msg.sent_at, msg.next_attempt_at = now(), None
+                elif mail and failure.ambiguous:
+                    msg.status, msg.error_code, msg.next_attempt_at = "uncertain", "gmail_unknown", None
                 elif failure.ambiguous:
                     elapsed = (now() - (msg.send_started_at or now())).total_seconds()
                     delay = [2, 8, 30][min(msg.send_attempts - 1, 2)]

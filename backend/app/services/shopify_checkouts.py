@@ -115,7 +115,7 @@ def link_buyer(db, cart, snapshot):
     customer = db.get(Customer, customer_id) if customer_id else None
     if customer is None:
         customer = Customer(
-            name=(cart.buyer or cart.email or cart.phone)[:200], country=cart.country
+            name=(cart.buyer or cart.email or cart.phone)[:200], country=cart.country, customer_type="cart"
         )
         db.add(customer)
         db.flush()

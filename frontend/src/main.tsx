@@ -43,7 +43,7 @@ import "./i18n";
 import "./style.css";
 import { ShopifyCheckouts } from "./ShopifyCheckouts";
 import { GmailSettings } from "./GmailSettings";
-import { MailPage } from "./Mail";
+
 import { Inbox } from "./Inbox";
 import "./inbox-i18n";
 import { TasksPage, TaskDialogs, NotificationBell } from "./Tasks";
@@ -673,8 +673,14 @@ function Workspace({
     queryFn: () => api<Record<string, number>>("/api/conversations/counts"),
     refetchInterval: 15000,
   });
+  const mailCounts = useQuery({
+    queryKey: ["conversation-counts", "mail-nav", user.id],
+    queryFn: () => api<Record<string, number>>("/api/conversations/counts?medium=email"),
+    refetchInterval: 15000,
+  });
   const navCounts: Record<string, number | undefined> = {
     inbox: counters.data?.unanswered,
+    mail: mailCounts.data?.unanswered,
     boards: counters.data?.open_tasks,
   };
   const health = useQuery({
@@ -817,7 +823,7 @@ function Workspace({
     };
   }, []);
   useEffect(() => {
-    const show = () => setPage("inbox");
+    const show = () => setPage(location.pathname === "/mail" ? "mail" : "inbox");
     const customer = () => setPage("customers");
     const pop = () => setPage(workspacePage());
     window.addEventListener("crm:conversation", show);
@@ -1008,16 +1014,8 @@ function Workspace({
               <h1>{t(page)}</h1>
             </div>
           )}
-          {page === "inbox" ? (
-            <Inbox user={user} />
-          ) : page === "mail" ? (
-            <MailPage
-              admin={user.role === "admin"}
-              openSettings={() => {
-                history.pushState({}, "", "/settings/gmail");
-                setPage("settings");
-              }}
-            />
+          {page === "inbox" || page === "mail" ? (
+            <Inbox key={page} user={user} mail={page === "mail"} />
           ) : page === "shopifyCheckouts" ? (
             <ShopifyCheckouts />
           ) : page === "boards" ? (

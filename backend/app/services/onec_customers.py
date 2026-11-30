@@ -8,12 +8,12 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from functools import partial
 
-from sqlalchemy import or_, select, text, update
+from sqlalchemy import delete, or_, select, text, update
 
 from app.core.db import SessionLocal
 from app.core.settings import get_setting
 from app.integrations.onec import OneCAdapter, OneCError, phone_country, phone_digits
-from app.models import Conversation, CustomerIdentity, now
+from app.models import Conversation, CustomerIdentity, MailPhoneMatch, now
 
 log = logging.getLogger("crm")
 TTL = timedelta(minutes=15)
@@ -31,6 +31,8 @@ def connection_settings(db):
 
 
 def lookup_phone(c):
+    if c.chat_type == "email":
+        return c.chat_id.casefold()
     return phone_digits(c.phone) if c.chat_type == "whatsapp" else ""
 
 
@@ -124,8 +126,16 @@ async def _refresh_customer(conversation_id: str, *, force: bool = False):
         c.onec_phone, c.onec_config, c.onec_attempted_at = phone, fingerprint, now()
         try:
             adapter = OneCAdapter(*values)
-            accounts = await adapter.customers(phone)
-            emails = confirmed_emails(db, c.customer_id)
+            if c.chat_type == "email":
+                accounts = await adapter.customers_by_email(phone)
+                from app.services.mail_matches import returned_phones
+                db.execute(delete(MailPhoneMatch).where(MailPhoneMatch.conversation_id == c.id))
+                db.add_all([MailPhoneMatch(conversation_id=c.id, phone=p, config=fingerprint)
+                            for p in returned_phones(accounts)])
+                emails = set()
+            else:
+                accounts = await adapter.customers(phone)
+                emails = confirmed_emails(db, c.customer_id)
             for email in emails:
                 if any(a.get("matched_email", "").lower() == email for a in accounts):
                     continue
@@ -164,8 +174,8 @@ async def refresh_customers_loop():
                     target = db.scalar(
                         select(Conversation.id)
                         .where(
-                            Conversation.chat_type == "whatsapp",
-                            Conversation.phone != "",
+                            or_((Conversation.chat_type == "whatsapp") & (Conversation.phone != ""),
+                                Conversation.chat_type == "email"),
                             or_(
                                 Conversation.onec_next_at.is_(None),
                                 Conversation.onec_config != fingerprint,

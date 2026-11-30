@@ -28,7 +28,7 @@ from app.integrations.gmail import (
 from app.integrations.mail_text import visible_mail_text
 
 _POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="gmail-imap")
-HEADERS = "HEADER.FIELDS (FROM TO CC BCC SUBJECT)"
+HEADERS = "HEADER.FIELDS (FROM TO CC BCC SUBJECT MESSAGE-ID REFERENCES REPLY-TO)"
 FIELDS = ["X-GM-THRID", "X-GM-LABELS", "INTERNALDATE", "FLAGS", f"BODY.PEEK[{HEADERS}]"]
 PAGE = 15
 MAX_TEXT = 12 * 1024 * 1024

@@ -24,8 +24,11 @@ export type TranslationPreferences = {
   translation_manager_language: string;
 };
 export type Conversation = {
+  email?: string | null;
+  is_onec_customer?: boolean;
+  linked_dialogs?: {id: string; label: string; channel: string}[];
   client_number?: string | null;
-  customer_type?: "retail" | "partner";
+  customer_type?: "retail" | "partner" | "cart";
   order_count?: number | null;
   avatar_url?: string | null;
   phone_country?: string;
@@ -55,6 +58,8 @@ export type Conversation = {
   has_ai_draft?: boolean;
 };
 export type Message = {
+  mail?: {subject?: string; sender?: {email: string}; recipients?: {email: string}[];
+          attachments?: string[]; provider_id?: string; reply_to?: string} | null;
   version: number;
   author_id: string | null;
   task_id: string | null;

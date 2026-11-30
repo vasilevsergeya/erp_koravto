@@ -42,6 +42,7 @@ type CustomerDetail = CustomerLite & {
     name: string;
     phone: string;
     channel_id: string;
+    chat_type?: string;
     state: string;
     updated_at: string;
     phone_verified: boolean;
@@ -512,7 +513,7 @@ function CustomerView({
               <button
                 className="customer-chat"
                 key={chat.id}
-                onClick={() => openConversation(chat.id)}
+                onClick={() => openConversation(chat.id, chat.chat_type)}
               >
                 <span>
                   <b dir="auto">{chat.name}</b>

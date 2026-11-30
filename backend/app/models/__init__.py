@@ -118,7 +118,7 @@ class Conversation(Base):
     customer_id: Mapped[str | None] = mapped_column(ForeignKey("customers.id"), index=True)
     customer_identity_id: Mapped[str | None] = mapped_column(ForeignKey("customer_identities.id"))
     channel_id: Mapped[str] = mapped_column(String(100))
-    chat_id: Mapped[str] = mapped_column(String(200))
+    chat_id: Mapped[str] = mapped_column(String(254))
     chat_type: Mapped[str] = mapped_column(String(40), default="whatsapp")
     name: Mapped[str] = mapped_column(String(200), default="")
     phone: Mapped[str] = mapped_column(String(100), default="")
@@ -128,7 +128,7 @@ class Conversation(Base):
     ai_mode: Mapped[str] = mapped_column(String(20), default="default")
     order_numbers: Mapped[list] = mapped_column(JSONB, default=list)
     onec_clients: Mapped[list] = mapped_column(JSONB, default=list)
-    onec_phone: Mapped[str] = mapped_column(String(100), default="")
+    onec_phone: Mapped[str] = mapped_column(String(254), default="")
     onec_config: Mapped[str] = mapped_column(String(64), default="")
     onec_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     onec_attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -142,6 +142,21 @@ class Conversation(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
 
 
+class MailSync(Base):
+    __tablename__ = "mail_sync"
+    channel_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    mailbox: Mapped[str] = mapped_column(String(254))
+    checkpoint: Mapped[dict] = mapped_column(JSONB)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class MailPhoneMatch(Base):
+    __tablename__ = "mail_phone_matches"
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    phone: Mapped[str] = mapped_column(String(24), primary_key=True)
+    config: Mapped[str] = mapped_column(String(64))
+
+
 class Message(Base):
     __tablename__ = "messages"
     __table_args__ = (
@@ -152,6 +167,7 @@ class Message(Base):
         ForeignKey("conversations.id", ondelete="CASCADE"), index=True
     )
     channel_id: Mapped[str] = mapped_column(String(100))
+    mail_meta: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     external_id: Mapped[str] = mapped_column(String(100), index=True)
     direction: Mapped[str] = mapped_column(String(8))
     author_type: Mapped[str] = mapped_column(String(40))

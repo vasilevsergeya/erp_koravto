@@ -125,7 +125,7 @@ def state(board, status_id):
 
 def member(db, value):
     if value:
-        user = db.get(User, value)
+        user = db.get(User, value, with_for_update={"read": True}, populate_existing=True)
         if not user or not user.active:
             raise HTTPException(400, "Выберите действующего сотрудника")
 
@@ -192,6 +192,7 @@ def describe(task, db):
         "author_id": task.author_id,
         "author_name": person(db, task.author_id),
         "assignee_name": person(db, task.assignee_id),
+        "conversation_medium": conversation.chat_type if conversation else None,
         "board_name": board.name,
         "status": state(board, task.status_id),
         "type_name": kind.name,

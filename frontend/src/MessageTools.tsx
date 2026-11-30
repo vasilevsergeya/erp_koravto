@@ -162,7 +162,9 @@ export function TranslationPreferences({
   canWrite,
   original,
   onOriginal,
+  onOutgoingOff,
 }: {
+  onOutgoingOff: () => void;
   customerId: string;
   canWrite: boolean;
   original: boolean;
@@ -200,6 +202,7 @@ export function TranslationPreferences({
         "PATCH",
         { ...fields, version: value.version },
       );
+      if (fields.translate_outgoing === false) onOutgoingOff();
       query.setQueryData(["customer", customerId], updated);
       for (const key of [
         "conversation",
@@ -330,11 +333,13 @@ export function SendLanguageMenu({
 
 export function MessageActions({
   message: m,
+  mail = false,
   user,
   onChanged,
   onReply,
 }: {
   message: Message;
+  mail?: boolean;
   user: User;
   onChanged: () => void;
   onReply: () => void;
@@ -353,7 +358,7 @@ export function MessageActions({
     ["queued", "processing", "uncertain"].includes(m.action.state);
   const unsent = ["queued", "translating"].includes(m.status);
   const writable =
-    owned &&
+    owned && (!mail || m.is_private_note || !m.external) &&
     m.direction === "out" &&
     m.author_type !== "system" &&
     !m.deleted &&

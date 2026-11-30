@@ -412,3 +412,8 @@
   text-decoration: underline;
   overflow-wrap: anywhere;
 }
+
+.crm-mail-account { font-size: 12px; padding: 5px 10px; overflow-wrap: anywhere; }
+.crm-mail-file { display: inline-flex; gap: 4px; align-items: center; margin: 3px; }
+.crm-mail-head { display: grid; gap: 2px; margin-bottom: 4px; overflow-wrap: anywhere; }
+.crm-mail-head small { opacity: .75; }

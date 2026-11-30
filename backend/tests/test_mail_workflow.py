@@ -1,0 +1,127 @@
+import os
+import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from sqlalchemy import select
+
+from app.api.inbox import MessageInput, enqueue
+from app.core.db import SessionLocal
+from app.integrations.mail_delivery import reply_message, rfc_message_id
+from app.integrations.mail_import import imap_batch
+from app.models import Conversation, CustomerIdentity, Message, User, uid
+from app.services.customers import structure_lock
+from app.services.mail_dialogs import channel_for, channel_links, import_letter
+from app.services.outbox import deliver_message
+
+
+class MailReplyTests(unittest.TestCase):
+    def test_mime_reply_has_one_recipient_and_one_attachment(self):
+        letter = reply_message("manager@example.test", "buyer@example.test", "<123@example.test>",
+                               {"subject": "Re: Order", "rfc_id": "<parent@x>", "references": "<root@x>"},
+                               "Текст ответа", ("прайс.pdf", "application/pdf", b"synthetic"))
+        self.assertEqual(letter["Subject"], "Re: Order")
+        self.assertEqual(letter["References"], "<root@x> <parent@x>")
+        self.assertEqual(letter["In-Reply-To"], "<parent@x>")
+        self.assertIsNone(letter["Cc"])
+        self.assertEqual(letter.get_body().get_content().strip(), "Текст ответа")
+        self.assertEqual(next(letter.iter_attachments()).get_filename(), "прайс.pdf")
+
+    def test_sync_picks_up_new_mail_after_initial_scan(self):
+        client = MagicMock()
+        client.search.return_value = []
+        info = {b"UIDVALIDITY": 1, b"UIDNEXT": 551}
+        _, state = imap_batch(client, info, "test@example.test", {}, True)
+        self.assertEqual((state["high"], state["older"]), (550, 294))
+        _, new = imap_batch(client, {**info, b"UIDNEXT": 558}, "", state, True)
+        self.assertEqual(new["high"], 557)
+        self.assertIn("551:557", client.search.call_args.args[0])
+
+
+@unittest.skipUnless(os.getenv("CRM_INTEGRATION_TEST") == "1", "Needs isolated Postgres and Redis")
+class MailWorkflowTests(unittest.IsolatedAsyncioTestCase):
+    async def test_import_reply_idempotency_and_sent_echo(self):
+        buyer, mailbox = uid() + "@example.test", "mailbox@example.test"
+        channel, token = channel_for(mailbox), uid()
+        letter = dict(contacts=[{"email": buyer, "name": "Buyer"}], provider_id="a1", at=1794840000000,
+                      subject="Order", rfc_id="<parent@example.test>", thread_id="abcd", text="Question",
+                      unread=True, outgoing=False, attachments=[], sender={"email": buyer}, recipients=[])
+        with SessionLocal() as db:
+            structure_lock(db)
+            import_letter(db, channel, mailbox, letter, False)
+            import_letter(db, channel, mailbox, letter, False)
+            dialog = db.scalar(select(Conversation).where(Conversation.chat_id == buyer))
+            self.assertEqual(dialog.unread_count, 1)
+            received = db.scalar(select(Message).where(Message.conversation_id == dialog.id))
+            user = User(email=uid()+"@example.test", password_hash="unused", role="admin")
+            db.add(user)
+            db.flush()
+            wa = Conversation(chat_type="whatsapp", customer_id=dialog.customer_id, channel_id="test",
+                              chat_id=uid(), phone="+12025550123")
+            db.add(wa)
+            db.flush()
+            db.add(Message(conversation_id=wa.id, channel_id="test", external_id=uid(), direction="in", author_type="client"))
+            db.flush()
+            with patch("app.services.mail_dialogs.connected_channel", return_value=channel):
+                links = channel_links(db, [wa, dialog], "0")
+                self.assertEqual(links[dialog.id][0]["id"], wa.id)
+                self.assertEqual(links[wa.id][0]["id"], dialog.id)
+            body = MessageInput(client_id=token, text="Reply", quoted_message_id=received.id)
+            self.assertEqual(enqueue(db, dialog, body, user).id, enqueue(db, dialog, body, user).id)
+            db.commit()
+            dialog_id = dialog.id
+        ctx = {"redis": AsyncMock()}
+        with patch("app.services.mail_dialogs.deliver_mail", new_callable=AsyncMock,
+                   return_value={"messageId": "submitted:" + token}) as submit, patch("app.services.outbox.asyncio.sleep", new_callable=AsyncMock):
+            await deliver_message(ctx, token)
+            await deliver_message(ctx, token)
+            submit.assert_awaited_once()
+            self.assertEqual(submit.call_args.args[4]["rfc_id"], "<parent@example.test>")
+        with SessionLocal() as db:
+            structure_lock(db)
+            import_letter(db, channel, mailbox, {**letter, "provider_id": "a2", "outgoing": True,
+                          "rfc_id": rfc_message_id(token), "text": "Reply", "at": letter["at"] + 1000}, True)
+            db.commit()
+            all_messages = db.scalars(select(Message).where(Message.conversation_id == dialog_id)).all()
+            self.assertEqual(len(all_messages), 2)
+            self.assertEqual(db.get(Message, token).status, "sent")
+            self.assertEqual(db.get(Conversation, dialog_id).unread_count, 0)
+
+
+@unittest.skipUnless(os.getenv("CRM_INTEGRATION_TEST") == "1", "Needs isolated Postgres")
+class EmployeeTransferTests(unittest.TestCase):
+    def test_requires_replacement_and_preserves_closed_work_on_restore(self):
+        from fastapi import HTTPException
+        from app.api.team_admin import Access, access, assignments
+        from app.models import Board, Task, TaskType, now
+
+        with SessionLocal() as db:
+            admin, leaving, target = [
+                User(email=uid()+"@example.test", role=role, password_hash="unused")
+                for role in ("admin", "manager", "manager")
+            ]
+            board, kind = Board(name=uid(), position=0, statuses=[]), TaskType(name=uid())
+            db.add_all([admin, leaving, target, board, kind])
+            db.flush()
+            dialogs = [Conversation(channel_id=uid(), chat_id=uid(), assignee_id=leaving.id, state=state)
+                       for state in ("waiting_us","closed")]
+            tasks = [Task(client_id=uid(), title="Demo", board_id=board.id, status_id=uid(),
+                          type_id=kind.id, author_id=admin.id, assignee_id=leaving.id, completed_at=done)
+                     for done in (None, now())]
+            db.add_all([*dialogs, *tasks])
+            db.commit()
+            self.assertEqual(assignments(leaving.id, admin, db), {"dialogs": 1, "tasks": 1})
+            body = Access(active=False, role=leaving.role, version=leaving.access_version)
+            with self.assertRaises(HTTPException):
+                access(leaving.id, body, admin, db)
+            db.rollback()
+            self.assertTrue(leaving.active)
+            with self.assertRaises(HTTPException):
+                access(leaving.id, body.model_copy(update={"transfer_to":leaving.id}), admin, db)
+            db.rollback()
+            result = access(leaving.id, body.model_copy(update={"transfer_to":target.id}), admin, db)
+            self.assertFalse(result["active"])
+            for collection in [tasks, dialogs]:
+                self.assertEqual([obj.assignee_id for obj in collection],[target.id, leaving.id])
+            result = access(leaving.id, Access(active=True,role=leaving.role,version=result["access_version"]),admin,db)
+            self.assertTrue(result["active"])
+            self.assertEqual(tasks[0].assignee_id,target.id)

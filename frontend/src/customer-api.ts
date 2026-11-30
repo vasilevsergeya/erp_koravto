@@ -29,9 +29,9 @@ export const openCustomer = (id: string) => {
   history.pushState({}, "", `/customers/${id}`);
   window.dispatchEvent(new CustomEvent("crm:customer", { detail: id }));
 };
-export const openConversation = (id: string) => {
+export const openConversation = (id: string, medium?: string) => {
   sessionStorage.setItem("crm-open-conversation", id);
-  history.pushState({}, "", "/");
+  history.pushState({}, "", (medium === "email" ? "/mail" : "/") + "?conversation=" + encodeURIComponent(id));
   window.dispatchEvent(new CustomEvent("crm:conversation", { detail: id }));
 };
 export const newCustomerChat = (phone: string, name: string) => {

@@ -40,7 +40,7 @@ from app.services.customer_orders import recalculate
 from app.services.customers import (
     attach_conversation,
     latest_profile_note,
-    numbered_customer,
+    matching_numbers,
     parse_customer_number,
     structure_lock,
 )
@@ -50,6 +50,7 @@ from app.services.dialog_languages import (
     manager_language,
     outgoing_language,
 )
+from app.services.mail_dialogs import channel_links, connected_channel
 from app.services.message_content import rich_content
 from app.services.onec_customers import connection_settings, customer_snapshot, refresh_customer
 from app.services.outbox import emit, error_text
@@ -122,9 +123,11 @@ def visible_to_user(user_id):
     )
 
 
-def describe_conversation(c, db, user_id=None, *, cards=None, onec_settings=None):
+def describe_conversation(c, db, user_id=None, *, cards=None, onec_settings=None, links=None):
     onec_settings = onec_settings or connection_settings(db)
     onec = customer_snapshot(c, db, settings=onec_settings)
+    if links is None:
+        links = channel_links(db, [c], onec_settings[1])
     customer_name = onec["clients"][0]["name"] if len(onec["clients"]) == 1 else ""
     if cards is None:
         cards = customer_cards(db, [c.customer_id]) if c.customer_id else {}
@@ -146,7 +149,13 @@ def describe_conversation(c, db, user_id=None, *, cards=None, onec_settings=None
         "avatar_url": f"/api/customers/{c.customer_id}/avatar?v={int(photo_at.timestamp())}"
         if photo_at
         else None,
-        "phone_country": onec["phone_country"],
+        "phone_country": onec["phone_country"] or (profile.country if profile else ""),
+        "linked_dialogs": sorted(links.get(c.id, []), key=lambda row: (row["label"], row["id"])),
+        "is_onec_customer": bool(onec["clients"] or onec["candidates"]) or (
+            c.chat_type == "email" and bool(db.scalar(select(CustomerIdentity.id).where(
+                CustomerIdentity.type == "email", CustomerIdentity.value == c.chat_id, CustomerIdentity.verified)))
+        ),
+        "email": c.chat_id if c.chat_type == "email" else None,
         "id": c.id,
         "name": c.name,
         "display_name": customer_name or (profile.name if profile else "") or c.name or c.phone,
@@ -264,6 +273,7 @@ def describe_message(m, db, user_id=None):
         }
         if pair
         else None,
+        "mail": m.mail_meta if not m.is_private_note else None,
         "reading_translation": reading,
         "delivery_language": m.delivery_target_language,
         "source_language": m.delivery_source_language,
@@ -291,11 +301,17 @@ def describe_message(m, db, user_id=None):
     }
 
 
+def medium_filter(db, medium):
+    if medium == "email":
+        return and_(Conversation.chat_type == "email", Conversation.channel_id == connected_channel(db))
+    return Conversation.chat_type != "email"
+
+
 def client_filter(query, group, db):
-    if group == "partners":
+    if group in ("partners", "retail", "cart"):
         return query.where(
             Conversation.customer_id.in_(
-                select(Customer.id).where(Customer.customer_type == "partner")
+                select(Customer.id).where(Customer.customer_type == ("partner" if group == "partners" else group))
             )
         )
     if group == "regular":
@@ -323,12 +339,13 @@ def conversations(
     state: str = "",
     assignee: str = "",
     channel: str = "",
+    medium: Literal["chat", "email"] = "chat",
     needs_human: bool = False,
     ai_draft: bool = False,
-    group: Literal["all", "regular", "partners"] = "all",
+    group: Literal["all", "regular", "partners", "retail", "cart"] = "all",
     sort: Literal["newest", "oldest"] = "newest",
 ):
-    query = client_filter(select(Conversation), group, db)
+    query = client_filter(select(Conversation), group, db).where(medium_filter(db, medium))
     if ai_draft:
         query = query.where(pending_draft())
     if state:
@@ -341,16 +358,18 @@ def conversations(
         query = query.where(Conversation.needs_human.is_(True))
     number = parse_customer_number(q)
     if number is not None:
-        query = select(Conversation).where(Conversation.customer_id.in_(numbered_customer(number)))
+        query = query.where(Conversation.customer_id.in_(matching_numbers(q)))
     elif q.strip():
         q = q.strip()
         fulltext = select(Message.conversation_id).where(
-            func.to_tsvector(text("'simple'"), Message.body).op("@@")(
+            or_(func.to_tsvector(text("'simple'"), Message.body).op("@@")(
                 func.plainto_tsquery(text("'simple'"), q)
-            )
+            ), Message.mail_meta["subject"].astext.icontains(q, autoescape=True))
         )
         digits = "".join(ch for ch in q if ch.isascii() and ch.isdigit())
         conditions = [
+            Conversation.customer_id.in_(matching_numbers(q)),
+            Conversation.chat_id.icontains(q, autoescape=True),
             Conversation.customer_id.in_(
                 select(Customer.id).where(Customer.name.icontains(q, autoescape=True))
             ),
@@ -363,8 +382,10 @@ def conversations(
             conditions.append(
                 and_(
                     Conversation.onec_config == fingerprint,
-                    Conversation.onec_phone
-                    == func.regexp_replace(Conversation.phone, "[^0-9]", "", "g"),
+                    or_(
+                        (Conversation.chat_type == "email") & (Conversation.onec_phone == Conversation.chat_id),
+                        (Conversation.chat_type != "email") & (Conversation.onec_phone == func.regexp_replace(Conversation.phone, "[^0-9]", "", "g")),
+                    ),
                     cast(Conversation.onec_clients, Text).icontains(q, autoescape=True),
                 )
             )
@@ -402,16 +423,18 @@ def conversations(
     dialogs = rows.all()
     cards = customer_cards(db, {c.customer_id for c in dialogs if c.customer_id})
     settings = connection_settings(db)
+    links = channel_links(db, dialogs, settings[1])
     return [
-        describe_conversation(c, db, user.id, cards=cards, onec_settings=settings) for c in dialogs
+        describe_conversation(c, db, user.id, cards=cards, onec_settings=settings, links=links) for c in dialogs
     ]
 
 
 @router.get("/conversations/counts")
 def counts(
+    medium: Literal["chat", "email"] = "chat",
     user=Depends(current_user),
     db: Session = Depends(get_db),
-    group: Literal["all", "regular", "partners"] = "all",
+    group: Literal["all", "regular", "partners", "retail", "cart"] = "all",
 ):
     query = select(
         func.count().label("all"),
@@ -427,7 +450,7 @@ def counts(
         .scalar_subquery()
         .label("open_tasks"),
     ).select_from(Conversation)
-    return dict(db.execute(client_filter(query, group, db)).mappings().one())
+    return dict(db.execute(client_filter(query, group, db).where(medium_filter(db, medium))).mappings().one())
 
 
 @router.get("/conversations/{conversation_id}")
@@ -464,7 +487,7 @@ def conversation_images(
     conversation_id: str, user=Depends(current_user), db: Session = Depends(get_db)
 ):
     rows = db.execute(
-        select(Message.id, Attachment.id, Attachment.filename)
+        select(Message.id, Attachment.id, Attachment.filename, Message.timeline_at)
         .join(Attachment, Message.attachment_id == Attachment.id)
         .where(
             Message.conversation_id == conversation_id,
@@ -476,10 +499,16 @@ def conversation_images(
         .order_by(Message.timeline_at, Message.id)
     )
     signer = file_signer()
-    return [
-        {"id": message_id, "name": name, "url": "/api/files/" + signer.dumps(attachment_id)}
-        for message_id, attachment_id, name in rows
-    ]
+    gallery = [(at, {"id": mid, "name": name, "url": "/api/files/" + signer.dumps(aid)})
+               for mid, aid, name, at in rows]
+    for mid, meta, at in db.execute(select(Message.id, Message.mail_meta, Message.timeline_at).where(
+            Message.conversation_id == conversation_id, visible_to_user(user.id), ~Message.deleted,
+            Message.mail_meta["provider_id"].astext.is_not(None), Message.attachment_id.is_(None))):
+        for i, filename in enumerate(meta.get("attachments") or []):
+            if mimetypes.guess_type(filename)[0] in ("image/jpeg", "image/png", "image/gif", "image/webp"):
+                gallery.append((at, {"id": f"{mid}:{i}", "name": filename,
+                                     "url": f"/api/mail/messages/{mid}/attachments/{i}"}))
+    return [item for _, item in sorted(gallery, key=lambda row: (row[0], row[1]["id"]))]
 
 
 @router.get("/conversations/{conversation_id}/messages")
@@ -541,6 +570,7 @@ class NewConversation(MessageInput):
 
 
 def enqueue(db, conversation, body, user, *, prepared=None):
+    mail = conversation.chat_type == "email"
     message_id = str(body.client_id)
     # A stable client UUID makes HTTP retries idempotent even after losing the response.
     existing = db.get(Message, message_id)
@@ -548,7 +578,7 @@ def enqueue(db, conversation, body, user, *, prepared=None):
         if existing.conversation_id != conversation.id or existing.author_id != user.id:
             raise HTTPException(409, "Идентификатор отправки уже используется")
         original_text = existing.body
-        if existing.attachment_id and not existing.is_private_note:
+        if existing.attachment_id and not existing.is_private_note and not mail:
             caption = db.get(Message, str(uuid.uuid5(body.client_id, "caption")))
             original_text = caption.body if caption else ""
         if (
@@ -600,7 +630,7 @@ def enqueue(db, conversation, body, user, *, prepared=None):
         direction="out",
         author_type="user",
         author_id=user.id,
-        body=body.text if not attachment or body.is_private_note else "",
+        body=body.text if mail or not attachment or body.is_private_note else "",
         attachment_id=body.attachment_id,
         kind="document" if attachment else "text",
         status="note" if body.is_private_note else "queued",
@@ -616,6 +646,14 @@ def enqueue(db, conversation, body, user, *, prepared=None):
         next_attempt_at=None if body.is_private_note else timestamp,
     )
 
+    if mail and not body.is_private_note:
+        parent = quoted or db.scalar(select(Message).where(
+            Message.conversation_id == conversation.id, ~Message.is_private_note,
+            Message.mail_meta.is_not(None), Message.direction.in_(("in", "out"))
+        ).order_by(Message.timeline_at.desc(), Message.id.desc()).limit(1))
+        metadata = (parent.mail_meta or {}) if parent else {}
+        msg.mail_meta = {k: metadata.get(k) for k in ("subject", "thread_id", "references", "rfc_id", "reply_to")}
+
     def prepare(message):
         if prepared is None:
             from app.services.translations import prepare_outgoing
@@ -630,7 +668,7 @@ def enqueue(db, conversation, body, user, *, prepared=None):
         prepare(msg)
         supersede(db, conversation.id, "manual_reply")
     db.add(msg)
-    if attachment and body.text.strip() and not body.is_private_note:
+    if attachment and body.text.strip() and not body.is_private_note and not mail:
         caption_id = str(uuid.uuid5(body.client_id, "caption"))
         caption = Message(
             id=caption_id,
@@ -800,10 +838,12 @@ def change_conversation(
     user=Depends(writer),
     db: Session = Depends(get_db),
 ):
+    if body.assignee_id:
+        structure_lock(db)
     c = locked_conversation(db, conversation_id)
     values = body.model_dump(exclude_unset=True)
     if values.get("assignee_id"):
-        assignee = db.get(User, values["assignee_id"])
+        assignee = db.get(User, values["assignee_id"], with_for_update={"read": True}, populate_existing=True)
         if not assignee or not assignee.active or assignee.role not in ("manager", "admin"):
             raise HTTPException(400, "Выберите действующего менеджера")
     if any(v is None and k != "assignee_id" for k, v in values.items()):
@@ -898,7 +938,7 @@ def retry(message_id: str, body: RetryInput, user=Depends(writer), db: Session =
         raise HTTPException(409, "Это сообщение нельзя отправить повторно")
     if msg.status == "uncertain" and not body.confirm_duplicate_risk:
         raise HTTPException(
-            409, "Проверьте WhatsApp: сообщение могло дойти. Повтор может создать дубль."
+            409, "Сначала проверьте переписку: сообщение могло дойти. Повтор может создать дубль."
         )
     if msg.send_started_at and now() - msg.send_started_at < timedelta(seconds=65):
         raise HTTPException(409, "Подождите минуту после предыдущей попытки")

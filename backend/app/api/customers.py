@@ -37,7 +37,7 @@ from app.services.customers import (
     display_number,
     event,
     latest_profile_note,
-    numbered_customer,
+    matching_numbers,
     parse_customer_number,
     phone_identity,
     publish_customers,
@@ -217,6 +217,7 @@ def detail(db, customer):
                     "name": c.name or c.phone,
                     "phone": c.phone,
                     "channel_id": c.channel_id,
+                    "chat_type": c.chat_type,
                     "state": c.state,
                     "updated_at": c.updated_at,
                     "identity_id": c.customer_identity_id,
@@ -256,7 +257,7 @@ def customer_query(q, segment, tag, country, has_open):
     query = select(Customer).where(Customer.merged_into_id.is_(None))
     number = parse_customer_number(q)
     if number is not None:
-        query = query.where(Customer.id.in_(numbered_customer(number)))
+        query = query.where(Customer.id.in_(matching_numbers(q)))
     elif q.strip():
         q = q.strip()
         digits = "".join(c for c in q if c.isascii() and c.isdigit())
@@ -277,6 +278,7 @@ def customer_query(q, segment, tag, country, has_open):
             or_(
                 Customer.name.icontains(q, autoescape=True),
                 Customer.id.in_(identities),
+                Customer.id.in_(matching_numbers(q)),
                 Customer.id.in_(chats),
                 Customer.order_numbers.contains([q]),
             )
@@ -738,7 +740,7 @@ def profile_note_history(
 
 
 class CustomerTypeInput(Input):
-    customer_type: Literal["retail", "partner"]
+    customer_type: Literal["retail", "partner", "cart"]
 
 
 @router.put("/customers/{customer_id}/type")

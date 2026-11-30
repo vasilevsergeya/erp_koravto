@@ -162,3 +162,44 @@ async def customer(
         raise HTTPException(502, "Не удалось получить данные клиента из 1С.") from None
     await remember_email_lookup(fingerprint, email, clients)
     return {"status": "ok", "clients": clients}
+
+
+@router.get("/status")
+def sync_status(db: Session = Depends(get_db)):
+    from app.models import MailSync
+    from app.services.mail_dialogs import connected_channel
+    channel = connected_channel(db)
+    record = db.get(MailSync, channel) if channel else None
+    return {"configured": bool(direct_secret(db, "gmail.credentials")),
+            "mailbox": record.mailbox if record else None,
+            "updated_at": record.updated_at if record else None,
+            "importing": bool(record and record.checkpoint.get("older"))}
+
+
+@router.get("/messages/{message_id}/attachments/{index}")
+async def download_mail_attachment(message_id: str, index: int = Path(ge=0),
+                                   db: Session = Depends(get_db), user=Depends(current_user),
+                                   value: str = Depends(gmail_setting)):
+    import mimetypes
+    from urllib.parse import quote
+    from fastapi import Response
+    from app.models import Message, MessageHidden
+    from app.services.mail_dialogs import connected_channel
+    from app.integrations.mail_import import attachment_data
+    msg = db.get(Message, message_id)
+    if not msg or msg.deleted or msg.channel_id != connected_channel(db) or db.get(MessageHidden, (user.id, msg.id)):
+        raise HTTPException(404, "Письмо не найдено")
+    meta = msg.mail_meta or {}
+    names = meta.get("attachments") or []
+    if index >= len(names) or not meta.get("provider_id"):
+        raise HTTPException(404, "Вложение не найдено")
+    name, provider_id = names[index], meta["provider_id"]
+    db.rollback()
+    async with mailbox(value) as gmail:
+        data = await attachment_data(gmail, provider_id, name, names[:index].count(name))
+    mime = mimetypes.guess_type(name)[0]
+    inline = mime in {"image/jpeg", "image/png", "image/webp", "image/gif"}
+    return Response(data, media_type=mime if inline else "application/octet-stream", headers={
+        "Content-Disposition": ("inline" if inline else "attachment") + "; filename*=UTF-8''" + quote(name, safe=""),
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox"})

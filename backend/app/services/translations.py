@@ -103,6 +103,8 @@ def view_translation(db, message, customer, user):
             return None
         source, original = client_language(customer, "auto"), message.body
     else:
+        if customer and not customer.translate_outgoing:
+            return None
         if message.delivery_source_language == target:
             return {
                 "state": "ready",

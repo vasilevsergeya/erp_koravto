@@ -44,7 +44,6 @@ export function saveDraft(
       key(user, conversation),
       JSON.stringify({ ...value, file: null }),
     );
-    sessionStorage.setItem(`crm-active-conversation:${user}`, conversation);
   } catch {
     /* Do not lose the editor when browser storage is full. */
   }

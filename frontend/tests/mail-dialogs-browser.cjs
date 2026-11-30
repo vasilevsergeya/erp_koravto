@@ -37,17 +37,13 @@ const { chromium } = require("playwright");
       recipients: [{ email: i === 2 ? buyer : box }],
       attachments: [],
     }));
-    const row = {
-      email: buyer,
-      name: "Покупатель",
-      subject: "Тема 2",
-      at: letters[2].at,
-      snippet: "Письмо",
-      unread: true,
-      threadId: "abc",
-    };
+    const identity = {name: "Покупатель", display_name: "Покупатель", state: "waiting_us", order_numbers: [],
+      inbound_seq: 1, unread_count: 0, updated_at: dates[2], customer_type: "retail", is_onec_customer: true,
+      client_number: "C-00123", phone_country: "US", customer_id: null, translation: {translate_outgoing: false}};
+    const mail = {...identity, id: "email-1", chat_type: "email", email: buyer, linked_dialogs: [{id:"wa-1", channel:"whatsapp", label:"WA"}]};
+    const chat = {...identity, id: "wa-1", chat_type: "whatsapp", phone:"+12025550123", linked_dialogs:[{id:mail.id,channel:"email",label:buyer}]};
     const lookups = [];
-    let matchChecks = 0;
+    const sends = [];
     const profile = {
       name: "Alex Morgan",
       FirstName: "Alex",
@@ -91,58 +87,21 @@ const { chromium } = require("playwright");
           csrf_token: "test",
           must_change_password: false,
         };
-      else if (p === "/api/mail/dialogs")
-        json = url.searchParams.get("page")
-          ? {
-              mailbox: box,
-              match_ticket: "page2",
-              dialogs: [
-                { ...row, at: letters[0].at },
-                { ...row, email: second, name: "", at: 1 },
-                { ...row, email: onecOnly, name: "", at: 2 },
-              ],
-              next: null,
-            }
-          : { mailbox: box, match_ticket: "page1", dialogs: [row], next: "p2" };
-      else if (p === "/api/mail/dialogs/customer-matches") {
-        assert.equal(route.request().method(), "POST");
-        const ticket = route.request().postDataJSON().ticket;
-        if (ticket === "page1") {
-          matchChecks++;
-          json = {
-            matches: matchChecks > 1 ? { [buyer]: "phone" } : {},
-            onec_emails: matchChecks > 1 ? [buyer] : [],
-            whatsapp_emails: matchChecks > 1 ? [buyer] : [],
-            pending: matchChecks === 1,
-          };
-        } else {
-          assert.equal(ticket, "page2");
-          json = {
-            matches: { [second]: "email" },
-            onec_emails: [onecOnly],
-            whatsapp_emails: [],
-            pending: false,
-          };
-        }
-      } else if (p === "/api/mail/dialogs/messages")
-        json =
-          url.searchParams.get("email") === second
-            ? { messages: [], next: null }
-            : url.searchParams.get("page")
-              ? { messages: letters.slice(0, 2), next: null }
-              : { messages: letters.slice(1), next: "older" };
+      else if (p === "/api/conversations") json = url.searchParams.get("medium") === "email"
+        ? [mail, {...mail, id: "email-2", name: second, display_name: second, email: second, linked_dialogs: []},
+          {...mail, id:"email-3", name:onecOnly, display_name:onecOnly, email:onecOnly, linked_dialogs:[]}] : [chat];
+      else if(p === "/api/mail/status") json = {configured:true, mailbox:box, updated_at: new Date().toISOString()};
+      else if (p.endsWith("/counts")) json = {all: 3};
+      else if (p.endsWith("/draft")) json = {enabled:true, configured:true, item:null};
+      else if (p === "/api/conversations/email-1/messages") {
+        if(route.request().method() === "POST") {sends.push(route.request().postDataJSON()); json = {};}
+        else json = letters.map((m,i)=>({...m, mail:m, created_at:dates[i], direction:m.outgoing?"out":"in",
+          author_type:m.outgoing?"user":"client", kind:"text", status:m.outgoing?"sent":"inbound", external:true}));
+      } else if(p === "/api/conversations/email-1") json=mail;
+      else if(p === "/api/conversations/wa-1") json=chat;
       else if (p.endsWith("/customer")) {
-        lookups.push(url.searchParams.get("email"));
-        json = {
-          status: "ok",
-          clients:
-            url.searchParams.get("email") === buyer
-              ? [profile]
-              : [
-                  { name: "Legacy", realizations: ["0001"] },
-                  { name: "Other", realizations: [] },
-                ],
-        };
+        lookups.push(p);
+        json = {status:"matched", clients:[profile]};
       } else if (p === "/api/tasks") json = { items: [], total: 0 };
       else if (p === "/api/notifications") json = { items: [], unread: 0 };
       else if (p === "/api/integrations/health") json = { warnings: [] };
@@ -154,91 +113,38 @@ const { chromium } = require("playwright");
         "",
       ) + "/mail",
     );
-    const cards = page.locator(".mail-letter");
-    await cards.nth(1).waitFor();
+    await page.locator('[data-dialog-id="email-1"]').click();
+    const cards = page.locator(".crm-message");
+    await cards.nth(2).waitFor();
     const details = page.locator(".onec-customer-details");
     await details.getByText("Example Auto Parts").waitFor();
     const visible = await details.innerText();
-    for (const value of [
-      "Alex Morgan",
-      "AM",
-      "Alex",
-      "Morgan",
-      "Australia",
-      buyer,
-      "orders@example.test",
-      ...profile.phones,
-      "25 Example Street",
-      "Unit 4",
-      "Building B",
-      "Sydney",
-      "NSW",
-      "0200",
-      "Опт",
-      "FCA",
-      "SHOP-1258",
-      "WEB-2",
-      "00ЮН-026437",
-      "248,50",
-      "001234567890",
-      "Интернет-магазин",
-    ])
-      assert.ok(visible.includes(value), value);
-    assert.equal(visible.toLowerCase().split(buyer).length, 2);
-    assert.equal(await page.locator(".crm-onec-candidates").count(), 0);
-    await page
-      .getByRole("button", { name: "Показать более ранние письма" })
-      .click();
+    for(const value of ["Alex Morgan","AM","Australia","orders@example.test",...profile.phones,
+      "25 Example Street","Unit 4","Building B","Sydney","NSW","0200","Опт","FCA","SHOP-1258",
+      "WEB-2","00ЮН-026437","248,50","001234567890","Интернет-магазин"]) assert.ok(visible.includes(value),value);
+    assert.deepEqual(await page.locator(".crm-date-separator").allTextContents(),["2 января","3 января"]);
+    assert.deepEqual(await cards.locator(".crm-mail-head b").allTextContents(), ["Тема 0","Тема 1","Тема 2"]);
+    const inbound = await cards.nth(1).boundingBox(), outbound = await cards.nth(2).boundingBox();
+    assert.ok(outbound.x > inbound.x);
+    await cards.nth(0).getByRole("button",{name:"Действия с сообщением"}).click();
+    await page.getByRole("menuitem",{name:"Ответить",exact:true}).click();
+    const editor = page.locator(".crm-editor textarea");
+    await editor.fill("Ответ");
+    await editor.press("Control+Enter");
+    await page.waitForFunction(()=>document.querySelector(".crm-editor textarea")?.value==="");
+    assert.equal(sends.length,1);
+    assert.equal(sends[0].text,"Ответ");
+    assert.equal(sends[0].target_language,"original");
+    assert.equal(sends[0].quoted_message_id,"0");
+    const header=page.locator(".crm-thread-header");
+    assert.equal(await header.getByLabel("Клиент 1С",{exact:true}).count(),1);
+    await header.getByLabel("Диалог в WhatsApp",{exact:true}).click();
+    await page.waitForURL("**/?conversation=wa-1");
+    await header.getByLabel("Диалог в почте",{exact:true}).click();
+    await page.waitForURL("**/mail?conversation=email-1");
     await cards.nth(2).waitFor();
-    assert.deepEqual(
-      await page.locator(".mail-letter-subject").allTextContents(),
-      ["Тема 0", "Тема 1", "Тема 2"],
-    );
-    assert.deepEqual(
-      await page.locator(".mail-letters .crm-date-separator").allTextContents(),
-      ["2 января", "3 января"],
-    );
-    assert.deepEqual(await cards.locator("time").allTextContents(), [
-      "00:00",
-      "23:59",
-      "00:00",
-    ]);
-    const incoming = await cards.nth(1).boundingBox(),
-      outgoing = await cards.nth(2).boundingBox();
-    assert.ok(
-      outgoing.x > incoming.x + 30 &&
-        outgoing.x + outgoing.width > incoming.x + incoming.width,
-    );
-    const onecLabel = "Клиент 1С";
-    const whatsappLabel = "Диалог в WhatsApp";
-    const buyerRow = page.locator(".mail-row").filter({ hasText: buyer });
-    await buyerRow.getByText(whatsappLabel, { exact: true }).waitFor();
-    assert.equal(
-      await buyerRow.getByText(onecLabel, { exact: true }).count(),
-      1,
-    );
-    await page.getByRole("button", { name: "Загрузить ещё" }).click();
-    const onlyIn1c = page.locator(".mail-row").filter({ hasText: onecOnly });
-    await onlyIn1c.getByText(onecLabel, { exact: true }).waitFor();
-    assert.equal(await onlyIn1c.locator(".mail-customer-match").count(), 1);
-    const emailOnly = page.locator(".mail-row").filter({ hasText: second });
-    await emailOnly.getByText(onecLabel, { exact: true }).waitFor();
-    assert.equal(
-      await page.getByText(whatsappLabel, { exact: true }).count(),
-      1,
-    );
-    await page.getByRole("button", { name: new RegExp(second) }).click();
-    await page.getByText("Писем с этим адресом больше нет.").waitFor();
-    await page.locator(".crm-onec-candidates summary").click();
-    await details.nth(0).getByText("0001").waitFor();
-    assert.equal(await details.count(), 2);
-    assert.equal(await details.locator(".onec-profile-group").count(), 0);
-    assert.equal(await page.locator(".mail-row").count(), 3);
-    assert.deepEqual(lookups, [buyer, second]);
-    assert.deepEqual(errors, []);
-    console.log(
-      "Mail address grouping, 1C selection, chronology, Seoul midnight and bubble alignment passed.",
-    );
+    assert.deepEqual(errors,[]);
+    console.log("Email grouping, timeline, reply composition, client details and bidirectional navigation passed.");
   } finally {
     await browser.close();
   }

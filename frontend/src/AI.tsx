@@ -143,6 +143,7 @@ export function DraftPanel({
   isAdmin = false,
   managerLanguage,
   clientLanguage,
+  translateOutgoing,
   onEdit,
 }: {
   conversationId: string;
@@ -150,6 +151,7 @@ export function DraftPanel({
   isAdmin?: boolean;
   managerLanguage: string;
   clientLanguage?: string;
+  translateOutgoing: boolean;
   onEdit: (
     id: string,
     text: string,
@@ -200,10 +202,11 @@ export function DraftPanel({
   const d = data.data?.item,
     pending = d?.decision === "pending";
   const readable = !!d?.manager_text && d.manager_language === managerLanguage;
+  useEffect(() => { if (!translateOutgoing) setSendLanguage(null); }, [translateOutgoing]);
   const target =
     sendLanguage === "original"
       ? managerLanguage
-      : sendLanguage || clientLanguage || d?.language || "";
+      : sendLanguage || (translateOutgoing ? clientLanguage || d?.language || "" : managerLanguage);
   const state = data.isLoading
     ? "Загрузка…"
     : !pending

@@ -10,7 +10,7 @@ import re
 
 import phonenumbers
 from fastapi import HTTPException
-from sqlalchemy import func, select, text
+from sqlalchemy import Text, cast, func, select, text
 
 from app.core.settings import redis_client
 from app.models import (
@@ -147,8 +147,13 @@ def parse_customer_number(value):
     return number if number <= 9223372036854775807 else 0
 
 
-def numbered_customer(number):
-    return select(CustomerNumber.customer_id).where(CustomerNumber.number == number)
+def matching_numbers(value):
+    match = re.fullmatch(r"(?:[cс]-?)?([0-9]+)", value.strip(), re.IGNORECASE)
+    if not match:
+        return select(CustomerNumber.customer_id).where(False)
+    raw = cast(CustomerNumber.number, Text)
+    display = func.lpad(raw, func.greatest(5, func.length(raw)), "0")
+    return select(CustomerNumber.customer_id).where(display.contains(match[1]))
 
 
 def display_number(db, customer_id):

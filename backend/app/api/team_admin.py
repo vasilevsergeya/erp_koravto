@@ -7,14 +7,16 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, text, update, func
 from sqlalchemy.orm import Session
 
 from app.api.auth import EmployeeName, admin_user, rate_limit
 from app.core.config import config
 from app.core.db import get_db
 from app.core.security import hash_password, token_hash
-from app.models import AuditEvent, LoginSession, User, UserAccessToken, now, uid
+from app.models import Conversation, Customer, Task, AuditEvent, LoginSession, User, UserAccessToken, now, uid
+from app.services.customers import structure_lock
+from app.services.tasks import history, notify
 from app.services.notifications import DeliveryError, smtp_send, smtp_settings
 from app.services.outbox import emit
 
@@ -62,6 +64,7 @@ class Access(BaseModel):
     display_name: EmployeeName | None = None
     role: Literal["admin", "manager", "staff"]
     active: bool
+    transfer_to: str | None = None
 
 
 class Reset(BaseModel):
@@ -123,9 +126,22 @@ def invite(body: Invite, actor=Depends(admin_user), db: Session = Depends(get_db
     return issue(db, user, actor, body.send_email)
 
 
+def active_work(user_id):
+    return ((Conversation.assignee_id == user_id, Conversation.state != "closed"),
+            (Task.assignee_id == user_id, Task.completed_at.is_(None)))
+
+
+@router.get("/admin/users/{user_id}/assignments")
+def assignments(user_id: str, actor=Depends(admin_user), db: Session = Depends(get_db)):
+    dialogs, tasks = active_work(user_id)
+    return {"dialogs": db.scalar(select(func.count()).select_from(Conversation).where(*dialogs)),
+            "tasks": db.scalar(select(func.count()).select_from(Task).where(*tasks))}
+
+
 @router.patch("/admin/users/{user_id}")
 def access(user_id: str, body: Access, actor=Depends(admin_user), db: Session = Depends(get_db)):
     lock_access(db)
+    structure_lock(db)
     user = db.get(User, user_id, with_for_update=True, populate_existing=True)
     if not user:
         raise HTTPException(404, "Сотрудник не найден")
@@ -146,6 +162,24 @@ def access(user_id: str, body: Access, actor=Depends(admin_user), db: Session = 
     if name_changed:
         user.display_name = body.display_name
         db.add(AuditEvent(user_id=actor.id, action="user.name_changed", target=user.id))
+    if user.active and not body.active:
+        dialogs, tasks = active_work(user_id)
+        has_dialogs = db.scalar(select(Conversation.id).where(*dialogs).limit(1))
+        has_tasks = db.scalar(select(Task.id).where(*tasks).limit(1))
+        recipient = db.get(User, body.transfer_to, with_for_update=True) if body.transfer_to else None
+        if has_tasks or has_dialogs:
+            if not recipient or recipient.id == user.id or not recipient.active:
+                raise HTTPException(409, "Выберите сотрудника для передачи активных диалогов и задач")
+            if has_dialogs and recipient.role not in ("manager", "admin"):
+                raise HTTPException(409, "Диалоги можно передать менеджеру или администратору")
+            db.execute(update(Conversation).where(*dialogs).values(assignee_id=recipient.id))
+            for task in db.scalars(select(Task).where(*tasks).with_for_update()):
+                task.assignee_id, task.updated_at = recipient.id, now()
+                task.version += 1
+                history(db, task, actor.id, {"assignee_id": (user.id, recipient.id)})
+                notify(db, task, [recipient.id], actor.id, "task.assigned", "Вам передана задача")
+        db.execute(update(Customer).where(Customer.default_owner_id == user.id).values(
+            default_owner_id=recipient.id if recipient and recipient.active and recipient.role in ("manager", "admin") else None))
     if access_changed:
         user.role, user.active = body.role, body.active
         db.execute(delete(LoginSession).where(LoginSession.user_id == user.id))
@@ -154,6 +188,9 @@ def access(user_id: str, body: Access, actor=Depends(admin_user), db: Session = 
     user.access_version += 1
     db.commit()
     emit("team.changed", employee_id=user.id)
+    if not body.active:
+        emit("tasks.changed")
+        emit("messages.changed")
     return describe(user)
 
 
