@@ -32,7 +32,7 @@ export function CustomerMarks({
       )}
       {!!c.linked_dialogs?.length && <ChannelLink links={c.linked_dialogs} />}
       {n != null && n >= 2 && !(compact && partner) && (
-        <Mark label="★" tip={"Постоянный клиент: " + orders(n)} />
+        <Mark className="crm-mark-star" label="★" tip={"Постоянный клиент: " + orders(n)} />
       )}
       {partner && <Mark label="B2B" tip="Партнёр (B2B), оптовые заказы" />}
       {!compact && n === 1 && (
@@ -51,7 +51,7 @@ function ChannelLink({links}: {links: NonNullable<Conversation["linked_dialogs"]
     <Menu.Dropdown>{links.map(item => <Menu.Item key={item.id} onClick={() => openConversation(item.id, item.channel)}>{item.label}</Menu.Item>)}</Menu.Dropdown></Menu>;
 }
 
-function Mark({ label, tip }: { label: string; tip: string }) {
+function Mark({ label, tip, className = "" }: { label: string; tip: string; className?: string }) {
   const [open, setOpen] = useState(false);
   return (
     <Popover
@@ -63,7 +63,7 @@ function Mark({ label, tip }: { label: string; tip: string }) {
     >
       <Popover.Target>
         <button
-          className={"crm-mark" + (label === "1 заказ" ? " neutral" : "")}
+          className={["crm-mark", className, label === "1 заказ" && "neutral"].filter(Boolean).join(" ")}
           title={tip}
           aria-label={tip}
           onClick={(e) => {

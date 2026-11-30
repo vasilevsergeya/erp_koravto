@@ -1170,48 +1170,48 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
             <p className="crm-empty">{t("noDialogs")}</p>
           )}
           {dialogRows.map((item) => (
-            <div className="crm-dialog-wrap" key={item.id}>
-              <button
-                disabled={busy}
-                data-dialog-id={item.id}
-                className={`crm-dialog ${item.id === selected ? "selected" : ""} ${item.state}`}
-                onClick={() => choose(item.id)}
-                title={team.data?.find((u) => u.id === item.assignee_id)?.name}
-              >
-                <CustomerAvatar c={item} />
-                <div className="crm-dialog-line">
+            <div
+              key={item.id}
+              data-dialog-id={item.id}
+              className={`crm-dialog-wrap crm-dialog ${item.id === selected ? "selected" : ""} ${item.state}`}
+              onClick={() => { if (!busy) choose(item.id); }}
+              title={team.data?.find((u) => u.id === item.assignee_id)?.name}
+            >
+              <CustomerAvatar c={item} />
+              <div className="crm-dialog-line">
+                <button type="button" className="crm-dialog-name" disabled={busy}>
                   <b>{item.display_name || item.name || item.phone}</b>
-                  {item.last_has_attachment && (
-                    <Paperclip size={12} aria-label={t("attachment")} />
-                  )}
-                  <time title={time(item.updated_at)}>
-                    {shortTime(item.updated_at)}
-                  </time>
-                </div>
-                <div className="crm-dialog-line">
-                  <p>{item.last_message || " "}</p>
-                  {item.has_ai_draft && (
-                    <Badge size="xs" color="violet" title={t("v1:aiDraft")}>
-                      AI
-                    </Badge>
-                  )}
-                  {item.task_updated && (
-                    <Badge
-                      size="xs"
-                      color="orange"
-                      title={taskLabel("taskUpdate")}
-                    >
-                      •
-                    </Badge>
-                  )}
-                  {item.unread_count > 0 && (
-                    <Badge size="xs">{item.unread_count}</Badge>
-                  )}
-                </div>
-              </button>
-              <span className="crm-row-marks">
-                <CustomerMarks c={item} compact />
-              </span>
+                </button>
+                {item.last_has_attachment && (
+                  <Paperclip size={12} aria-label={t("attachment")} />
+                )}
+                <time title={time(item.updated_at)}>
+                  {shortTime(item.updated_at)}
+                </time>
+              </div>
+              <div className="crm-dialog-line">
+                <p>{item.last_message || " "}</p>
+                <span className="crm-row-marks" onClick={(event) => event.stopPropagation()}>
+                  <CustomerMarks c={item} compact />
+                </span>
+                {item.has_ai_draft && (
+                  <Badge size="xs" color="violet" title={t("v1:aiDraft")}>
+                    AI
+                  </Badge>
+                )}
+                {item.task_updated && (
+                  <Badge
+                    size="xs"
+                    color="orange"
+                    title={taskLabel("taskUpdate")}
+                  >
+                    •
+                  </Badge>
+                )}
+                {item.unread_count > 0 && (
+                  <Badge size="xs">{item.unread_count}</Badge>
+                )}
+              </div>
             </div>
           ))}
           {hasNextPage && (
