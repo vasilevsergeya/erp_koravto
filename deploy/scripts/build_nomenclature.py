@@ -23,7 +23,6 @@ def build(catalog: Path, estimates: Path, output: Path):
             for alias, source in [("raw", catalog), ("estimates", estimates)]:
                 db.execute(f"ATTACH DATABASE ? AS {alias}", (source.resolve().as_uri() + "?mode=ro",))
             db.executescript("""
-                BEGIN;
                 CREATE TABLE articles (
                     part_number TEXT PRIMARY KEY COLLATE NOCASE,
                     english_name TEXT, korean_name TEXT, price_krw INTEGER, sale_price_usd REAL,
@@ -39,7 +38,10 @@ def build(catalog: Path, estimates: Path, output: Path):
                     model_id INTEGER REFERENCES models(id),
                     PRIMARY KEY(part_number, model_id)
                 ) WITHOUT ROWID;
-
+            """)
+            db.executescript(Path(__file__).with_name("nomenclature_types.sql").read_text())
+            db.executescript("""
+                BEGIN;
                 INSERT INTO models(brand,model_code,name_en,name_ko,year)
                 SELECT brand,model_code,MAX(NULLIF(TRIM(car_model_EN),'')),
                        MAX(NULLIF(TRIM(car_model),'')),MAX(year)

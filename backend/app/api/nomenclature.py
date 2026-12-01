@@ -19,6 +19,13 @@ def connection():
     return db
 
 
+@router.get("/summary")
+def summary():
+    with closing(connection()) as db:
+        # part_number is the primary key, including for parts shared by several models.
+        return {"unique_articles": db.execute("SELECT COUNT(*) FROM articles").fetchone()[0]}
+
+
 @router.get("")
 def articles(q: str = Query("", max_length=100), after: str = Query("", max_length=100),
              limit: int = Query(50, ge=1, le=100)):

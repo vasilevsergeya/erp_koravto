@@ -42,7 +42,7 @@ import {
 import "@mantine/core/styles.css";
 import "./i18n";
 import "./style.css";
-import { Nomenclature } from "./Nomenclature";
+import { Nomenclature, NomenclatureCount } from "./Nomenclature";
 import { ShopifyCheckouts } from "./ShopifyCheckouts";
 import { GmailSettings } from "./GmailSettings";
 
@@ -1015,7 +1015,7 @@ function Workspace({
         <div className="page-body">
           {page !== "inbox" && page !== "mail" && (
             <div className="page-heading">
-              <h1>{t(page)}</h1>
+              <h1>{t(page)}{page === "nomenclature" && <NomenclatureCount />}</h1>
             </div>
           )}
           {page === "inbox" || page === "mail" ? (

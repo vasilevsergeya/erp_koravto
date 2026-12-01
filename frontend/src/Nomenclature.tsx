@@ -39,6 +39,16 @@ function useLabels() {
   return { copy: en ? labels.en : labels.ru, locale: en ? "en-US" : "ru-RU" };
 }
 
+export function NomenclatureCount() {
+  const { locale } = useLabels();
+  const { data } = useQuery({
+    queryKey: ["nomenclature", "summary"],
+    queryFn: () => api<{ unique_articles: number }>("/api/nomenclature/summary"),
+    staleTime: 30_000,
+  });
+  return data ? ` (${data.unique_articles.toLocaleString(locale)})` : null;
+}
+
 function cells(p: Part, locale: string) {
   function num(v: number | null, digits?: number) {
     return v == null ? "—" : v.toLocaleString(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits ?? 4 });
