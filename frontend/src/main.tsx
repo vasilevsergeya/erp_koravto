@@ -22,6 +22,7 @@ import { useTranslation } from "react-i18next";
 import {
   MessageSquare,
   ShoppingCart,
+  PackageSearch,
   Mail,
   LayoutDashboard,
   Settings,
@@ -41,6 +42,7 @@ import {
 import "@mantine/core/styles.css";
 import "./i18n";
 import "./style.css";
+import { Nomenclature } from "./Nomenclature";
 import { ShopifyCheckouts } from "./ShopifyCheckouts";
 import { GmailSettings } from "./GmailSettings";
 
@@ -634,6 +636,7 @@ function ProfileSettings({
 }
 
 function workspacePage() {
+  if (location.pathname === "/nomenclature") return "nomenclature";
   if (location.pathname === "/abandoned-checkouts") return "shopifyCheckouts";
   if (location.pathname === "/mail") return "mail";
   if (location.pathname === "/settings/gmail") return "settings";
@@ -845,6 +848,7 @@ function Workspace({
     { id: "inbox", icon: MessageSquare },
     { id: "mail", icon: Mail },
     { id: "shopifyCheckouts", icon: ShoppingCart },
+    { id: "nomenclature", icon: PackageSearch },
     { id: "boards", icon: LayoutDashboard },
     { id: "customers", icon: Users },
     { id: "preferences", icon: Bell },
@@ -916,7 +920,7 @@ function Workspace({
                 history.pushState(
                   {},
                   "",
-                  p.id === "shopifyCheckouts" ? "/abandoned-checkouts" : p.id === "mail"
+                  p.id === "nomenclature" ? "/nomenclature" : p.id === "shopifyCheckouts" ? "/abandoned-checkouts" : p.id === "mail"
                     ? "/mail"
                     : p.id === "customers"
                       ? "/customers"
@@ -1016,6 +1020,8 @@ function Workspace({
           )}
           {page === "inbox" || page === "mail" ? (
             <Inbox key={page} user={user} mail={page === "mail"} />
+          ) : page === "nomenclature" ? (
+            <Nomenclature />
           ) : page === "shopifyCheckouts" ? (
             <ShopifyCheckouts />
           ) : page === "boards" ? (

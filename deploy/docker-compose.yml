@@ -48,6 +48,7 @@ services:
       - ../data/files:/data/files
       - ../data/logs/app:/var/log/crm
       - ../data/bootstrap:/run/bootstrap
+      - ../data/nomenclature:/data/nomenclature:ro
     depends_on:
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
