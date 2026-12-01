@@ -1,5 +1,6 @@
 import asyncio
 import mimetypes
+import re
 import uuid
 from collections import Counter
 from datetime import timedelta, timezone
@@ -373,7 +374,6 @@ def conversations(
                 func.plainto_tsquery(text("'simple'"), q)
             ), Message.mail_meta["subject"].astext.icontains(q, autoescape=True))
         )
-        digits = "".join(ch for ch in q if ch.isascii() and ch.isdigit())
         conditions = [
             Conversation.customer_id.in_(matching_numbers(q)),
             Conversation.chat_id.icontains(q, autoescape=True),
@@ -396,7 +396,9 @@ def conversations(
                     cast(Conversation.onec_clients, Text).icontains(q, autoescape=True),
                 )
             )
-        if digits:
+        # A phone fragment may contain formatting, but never letters or an email address.
+        digits = re.sub(r"[\s().-]", "", q).removeprefix("+")
+        if digits.isascii() and digits.isdigit():
             conditions.append(Conversation.phone.contains(digits))
             conditions.append(
                 Conversation.customer_id.in_(
