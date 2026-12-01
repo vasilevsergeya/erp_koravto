@@ -53,6 +53,7 @@ import { CustomersPage } from "./Customers";
 import { InboxReport } from "./InboxReport";
 import { invalidateTeamQueries } from "./team";
 import { TeamAdmin, AccessLink } from "./TeamAdmin";
+import { TemplateAdmin } from "./ReplyTemplates";
 import { QuickReplySettings } from "./QuickReplies";
 import { IntegrationQueue } from "./IntegrationQueue";
 import { AISettings, AIReport } from "./AI";
@@ -636,6 +637,7 @@ function ProfileSettings({
 }
 
 function workspacePage() {
+  if (location.pathname === "/assistant-training") return "assistantTraining";
   if (location.pathname === "/nomenclature") return "nomenclature";
   if (location.pathname === "/abandoned-checkouts") return "shopifyCheckouts";
   if (location.pathname === "/mail") return "mail";
@@ -713,6 +715,7 @@ function Workspace({
               void refreshSession().catch(() => {});
             void invalidateTeamQueries(query);
           }
+          if (payload.type === "quick_replies.changed") void query.invalidateQueries({ queryKey: ["reply-templates"] });
           if (payload.type === "quick_replies.changed")
             void query.invalidateQueries({ queryKey: ["quick-replies"] });
           if (payload.type === "integrations.changed")
@@ -859,6 +862,7 @@ function Workspace({
       ? [
           { id: "employees", icon: Users },
           { id: "aiReport", icon: Sparkles },
+          { id: "assistantTraining", icon: Sparkles },
         ]
       : []),
     { id: "settings", icon: Settings },
@@ -920,7 +924,7 @@ function Workspace({
                 history.pushState(
                   {},
                   "",
-                  p.id === "nomenclature" ? "/nomenclature" : p.id === "shopifyCheckouts" ? "/abandoned-checkouts" : p.id === "mail"
+                  p.id === "assistantTraining" ? "/assistant-training" : p.id === "nomenclature" ? "/nomenclature" : p.id === "shopifyCheckouts" ? "/abandoned-checkouts" : p.id === "mail"
                     ? "/mail"
                     : p.id === "customers"
                       ? "/customers"
@@ -1034,6 +1038,8 @@ function Workspace({
             <InboxReport />
           ) : page === "employees" ? (
             <TeamAdmin user={user} />
+          ) : page === "assistantTraining" ? (
+            user.role === "admin" && <TemplateAdmin />
           ) : page === "aiReport" ? (
             <AIReport />
           ) : (

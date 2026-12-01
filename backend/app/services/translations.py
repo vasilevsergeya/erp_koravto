@@ -13,6 +13,7 @@ from app.core.db import SessionLocal
 from app.core.settings import get_setting
 from app.integrations.openai import AIError, OpenAIAdapter, output_json
 from app.models import Conversation, Customer, Message, MessageTranslation, now, uid
+from app.services.reply_templates import UNFILLED
 from app.services.ai import month_spend, record_usage
 from app.services.ai_config import settings
 from app.services.catalog_quotes import STOCK_LABELS
@@ -360,8 +361,12 @@ async def translate_one():
             and msg.delivery_source_language == source
             and msg.delivery_target_language == target
         ):
-            msg.delivery_body = translated
-            msg.status, msg.next_attempt_at = "queued", now()
+            if UNFILLED.search(translated):
+                row.state, row.error = "error", "unfilled_template"
+                msg.status, msg.error_code, msg.next_attempt_at = "error", "unfilled_template", None
+            else:
+                msg.delivery_body = translated
+                msg.status, msg.next_attempt_at = "queued", now()
         db.commit()
         cid = msg.conversation_id if msg else None
     emit(conversations=[cid] if cid else [])

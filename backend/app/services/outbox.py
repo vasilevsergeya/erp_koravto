@@ -16,6 +16,7 @@ from app.integrations.channels.wazzup import IntegrationError, WazzupAdapter
 from app.models import Conversation, DeliveryReceipt, Message, now, uid
 
 ERRORS = {
+    "unfilled_template": "Заполните все метки шаблона перед отправкой.",
     "gmail_auth": "Проверьте подключение Gmail и право отправки.",
     "gmail_rejected": "Gmail отклонил отправку письма.",
     "gmail_unknown": "Ответ Gmail не получен. Проверьте папку «Отправленные» перед повтором.",
