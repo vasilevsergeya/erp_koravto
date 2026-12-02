@@ -9,9 +9,9 @@ from app.api.inbox import MessageInput, enqueue
 from app.core.db import SessionLocal
 from app.integrations.mail_delivery import reply_message, rfc_message_id
 from app.integrations.mail_import import imap_batch
-from app.models import Conversation, MailSync, Message, User, uid
+from app.models import Conversation, Customer, CustomerIdentity, MailSync, Message, User, now, uid
 from app.services.customers import structure_lock
-from app.services.mail_dialogs import channel_for, channel_links, import_letter
+from app.services.mail_dialogs import channel_for, channel_links, contact_dialog, import_letter
 from app.services.outbox import deliver_message
 
 
@@ -40,6 +40,47 @@ class MailReplyTests(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv("CRM_INTEGRATION_TEST") == "1", "Needs isolated Postgres and Redis")
 class MailWorkflowTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exact_onec_email_links_separate_cards_in_both_directions(self):
+        channel, fingerprint = uid(), uid()
+        buyer = uid() + "@example.test"
+        account = {"email": "primary@example.test", "emails": [" " + buyer.upper() + " "],
+                   "phones": ["0912345678"]}
+        with (SessionLocal() as db,
+              patch("app.services.mail_dialogs.connected_channel", return_value=channel)):
+            mail = contact_dialog(db, channel, {"email": buyer}, now())
+            other_box = contact_dialog(db, uid(), {"email": buyer}, now())
+            card = Customer()
+            db.add(card)
+            db.flush()
+            wa = Conversation(customer_id=card.id, channel_id=uid(), chat_id=uid(),
+                              chat_type="whatsapp", phone="+886912345678",
+                              onec_phone="886912345678", onec_config=fingerprint,
+                              onec_checked_at=now(), onec_clients=[account])
+            db.add(wa)
+            db.flush()
+            self.assertEqual(channel_links(db, [mail], fingerprint), {})
+            db.add(Message(conversation_id=wa.id, channel_id=wa.channel_id, external_id=uid(),
+                           direction="in", author_type="customer"))
+            db.flush()
+            for source, target in [(mail, wa), (wa, mail)]:
+                links = channel_links(db, [source], fingerprint)
+                self.assertEqual([link["id"] for link in links[source.id]], [target.id])
+            self.assertEqual(channel_links(db, [other_box], fingerprint), {})
+            self.assertEqual(channel_links(db, [wa], uid()), {})
+            wa.onec_clients = [account, {"email": buyer}]
+            db.flush()
+            self.assertEqual(channel_links(db, [mail], fingerprint), {})
+            wa.onec_clients = [{"email": buyer.upper()}]
+            wa.onec_phone = "12025550123"
+            db.flush()
+            self.assertEqual(channel_links(db, [mail], fingerprint), {})
+            wa.onec_phone = "886912345678"
+            db.flush()
+            self.assertEqual(channel_links(db, [mail], fingerprint)[mail.id][0]["id"], wa.id)
+            db.get(CustomerIdentity, mail.customer_identity_id).verified = True
+            db.flush()
+            self.assertEqual(channel_links(db, [wa], fingerprint), {})
+
     async def test_first_page_commits_checkpoint_with_first_message(self):
         from app.services.mail_dialogs import sync_page
 
