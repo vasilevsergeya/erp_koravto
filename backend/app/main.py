@@ -28,6 +28,7 @@ from app.api import (
     notifications,
     parts_pricing,
     quick_replies,
+    sales_report,
     settings,
     shopify_checkouts,
     tasks,
@@ -76,6 +77,7 @@ for router in (
     notifications.router,
     team_admin.router,
     inbox_report.router,
+    sales_report.router,
     integration_health.router,
     quick_replies.router,
 ):

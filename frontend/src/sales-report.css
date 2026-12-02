@@ -1,0 +1,180 @@
+.sales-report {
+  display: grid;
+  gap: 18px;
+  max-width: 1280px;
+  min-width: 0;
+}
+.sales-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+.sales-filters select {
+  min-width: 175px;
+}
+.sales-grain,
+.sales-chart-foot,
+.sales-pages {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.sales-grain > span {
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+.sales-card,
+.sales-empty {
+  border: 1px solid #dce3e8;
+  border-radius: 12px;
+  background: white;
+  padding: 22px;
+  min-width: 0;
+}
+.sales-card-head {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.sales-card-head small {
+  display: block;
+  color: #536475;
+}
+.sales-card-head h2 {
+  margin: 4px 0 0;
+  color: #1d3836;
+  font-size: clamp(22px, 3vw, 32px);
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+.sales-card-head h2 span {
+  color: #55736f;
+  font-size: 0.58em;
+}
+.sales-invoices {
+  text-align: right;
+}
+.sales-invoices b {
+  font-size: 19px;
+}
+.sales-plot {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 10px;
+  margin: 26px 0 6px;
+}
+.sales-scale {
+  display: flex;
+  flex-flow: column;
+  justify-content: space-between;
+  height: 172px;
+  text-align: right;
+}
+.sales-scale,
+.sales-column small,
+.sales-chart-foot {
+  color: #5b6d79;
+  font-size: 12px;
+}
+.sales-scroll {
+  overflow-x: auto;
+}
+.sales-bars {
+  display: flex;
+}
+.sales-column {
+  flex: 1 1 0;
+  min-width: 0;
+  text-align: center;
+}
+.sales-column button {
+  border: 0;
+  border-radius: 0;
+  padding: 0 2px;
+  width: 100%;
+  height: 172px;
+  display: flex;
+  align-items: end;
+  justify-content: center;
+  cursor: pointer;
+  background: linear-gradient(
+    to top,
+    #c5d5d9 0 1px,
+    transparent 1px 49.5%,
+    #e0e8e9 49.5% 50%,
+    transparent 50% 99.3%,
+    #e0e8e9 99.3%
+  );
+}
+.sales-column button:focus-visible {
+  outline-offset: -2px;
+}
+.sales-column button span {
+  display: block;
+  width: 70%;
+  max-width: 60px;
+  background: #248b78;
+  border-radius: 3px 3px 0 0;
+}
+.sales-column button.selected span {
+  background: #115c52;
+}
+.sales-column small {
+  white-space: nowrap;
+  display: block;
+  padding: 5px 0 0;
+  min-height: 25px;
+}
+.sales-column:first-child small {
+  text-align: left;
+}
+.sales-column:last-child small {
+  float: right;
+}
+.sales-chart-foot {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  min-height: 28px;
+}
+.sales-pages button {
+  border: 1px solid #d5dfe2;
+  border-radius: 5px;
+  background: #fff;
+  display: inline-flex;
+  cursor: pointer;
+  padding: 4px;
+}
+.sales-pages button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+@media (max-width: 650px) {
+  .sales-card,
+  .sales-empty {
+    padding: 14px;
+  }
+  .sales-filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .sales-filters select {
+    min-width: 0;
+  }
+}
+
+@media (min-width: 761px) {
+  .sidebar nav:has(.sales-nav-trigger) {
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+}
+@media (max-width: 760px) {
+  .sidebar nav:has(.sales-nav-trigger) {
+    min-width: 0;
+    overflow-x: auto;
+  }
+}

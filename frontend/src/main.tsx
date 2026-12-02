@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-query";
 import {
   MantineProvider,
+  Menu,
   TextInput,
   PasswordInput,
   Button,
@@ -20,6 +21,8 @@ import {
 } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 import {
+  ChartColumn,
+  ChevronDown,
   MessageSquare,
   ShoppingCart,
   PackageSearch,
@@ -50,6 +53,7 @@ import { Inbox } from "./Inbox";
 import "./inbox-i18n";
 import { TasksPage, TaskDialogs, NotificationBell } from "./Tasks";
 import { CustomersPage } from "./Customers";
+import { SalesReport } from "./SalesReport";
 import { InboxReport } from "./InboxReport";
 import { invalidateTeamQueries } from "./team";
 import { TeamAdmin, AccessLink } from "./TeamAdmin";
@@ -636,6 +640,7 @@ function ProfileSettings({
 }
 
 function workspacePage() {
+  if (location.pathname === "/reports/sales") return "salesSummary";
   if (location.pathname === "/nomenclature") return "nomenclature";
   if (location.pathname === "/abandoned-checkouts") return "shopifyCheckouts";
   if (location.pathname === "/mail") return "mail";
@@ -655,7 +660,8 @@ function Workspace({
   onUser: (value: User) => void;
 }) {
   const { t } = useTranslation();
-  const [page, setPage] = useState(workspacePage);
+  const [requestedPage, setPage] = useState(workspacePage);
+  const page = requestedPage === "salesSummary" && user.role !== "admin" ? "inbox" : requestedPage;
   const integration = useQuery({
     queryKey: ["integration-health"],
     queryFn: () =>
@@ -938,6 +944,23 @@ function Workspace({
               )}
             </button>
           ))}
+          {user.role === "admin" && (
+            <Menu position="right-start" withinPortal shadow="sm">
+              <Menu.Target>
+                <button type="button" className={"sales-nav-trigger" + (page === "salesSummary" ? " active" : "")}
+                  aria-label={t("reportsMenu")} title={t("reportsMenu")}>
+                  <ChartColumn size={19} /><span className="nav-text">{t("reportsMenu")}</span>
+                  <ChevronDown size={15} />
+                </button>
+              </Menu.Target>
+              <Menu.Dropdown>
+                <Menu.Item leftSection={<ChartColumn size={16} />} onClick={() => {
+                  if (location.pathname !== "/reports/sales") history.pushState({}, "", "/reports/sales");
+                  setPage("salesSummary");
+                }}>{t("salesSummary")}</Menu.Item>
+              </Menu.Dropdown>
+            </Menu>
+          )}
         </nav>
         <div className="sidebar-bottom">
           <div className="user-avatar">
@@ -1030,6 +1053,8 @@ function Workspace({
             <CustomersPage user={user} />
           ) : page === "preferences" ? (
             <PersonalNotifications />
+          ) : page === "salesSummary" && user.role === "admin" ? (
+            <SalesReport />
           ) : page === "inboxReport" ? (
             <InboxReport />
           ) : page === "employees" ? (

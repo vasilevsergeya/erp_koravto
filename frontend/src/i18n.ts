@@ -47,3 +47,22 @@ i18n.addResourceBundle("en", "translation", {
   partsPricingHint: "W is the unit price in KRW. The assistant uses this formula for Hyundai, Kia and Renault. The sale price is rounded to cents.",
   "pricing.mobis_usd_formula": "USD sale price formula",
 }, true, true);
+
+i18n.addResourceBundle("ru", "translation", {
+  reportsMenu: "Отчеты", salesSummary: "Сводные продажи",
+  salesFrom: "С", salesTo: "По", salesChannel: "Канал продаж", salesAll: "Все каналы",
+  salesUnknown: "Без канала", salesCurrencyUnknown: "Валюта не указана",
+  salesGroup: "Разбивка", salesDays: "Дни", salesWeeks: "Недели", salesMonths: "Месяцы",
+  salesRun: "Сформировать", salesInvalidRange: "Укажите даты начала и окончания в хронологическом порядке.",
+  salesEmpty: "За выбранный период и канал продаж нет.", salesTotal: "Продажи за период",
+  salesDocuments: "Накладных", salesPrevious: "Предыдущие столбцы", salesNext: "Следующие столбцы",
+}, true, true);
+i18n.addResourceBundle("en", "translation", {
+  reportsMenu: "Reports", salesSummary: "Sales summary",
+  salesFrom: "From", salesTo: "To", salesChannel: "Sales channel", salesAll: "All channels",
+  salesUnknown: "Unassigned channel", salesCurrencyUnknown: "Unspecified currency",
+  salesGroup: "Group by", salesDays: "Days", salesWeeks: "Weeks", salesMonths: "Months",
+  salesRun: "Run report", salesInvalidRange: "Choose a start date and an end date in chronological order.",
+  salesEmpty: "No sales for the selected period and channel.", salesTotal: "Sales for the period",
+  salesDocuments: "Invoices", salesPrevious: "Previous bars", salesNext: "Next bars",
+}, true, true);
