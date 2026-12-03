@@ -619,7 +619,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
     setAttachment(null);
   }
   async function send() {
-    if (!selected || busy) return;
+    if (!selected || busy || (!message.trim() && !file)) return;
     setBusy(true);
     setError("");
     setSendError(false);
@@ -1760,8 +1760,9 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                     maxRows={7}
                     maxLength={10000}
                     dir="auto"
-                    disabled={busy}
+                    readOnly={busy}
                     onPaste={(event) => {
+                      if (busy) return;
                       const image = Array.from(event.clipboardData.items)
                         .find(
                           (item) =>

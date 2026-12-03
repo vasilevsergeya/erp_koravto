@@ -241,6 +241,26 @@ const { chromium } = require("playwright"),
   );
   await page.goto(process.env.CRM_TEST_BASE_URL || "http://127.0.0.1:5173/");
   await page.locator('[data-dialog-id="dialog-2"]').click();
+  const composer = page.locator(".crm-editor textarea");
+  const outgoing = [];
+  await page.route("**/api/conversations/dialog-2/messages", (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    outgoing.push(route.request().postDataJSON().text);
+    return route.fulfill(outgoing.length === 1
+      ? { status: 422, json: { detail: "Ошибка отправки" } }
+      : { json: {} });
+  });
+  await composer.fill("Первое сообщение");
+  await page.keyboard.press("Control+Enter");
+  await page.getByRole("alert").filter({ hasText: "Ошибка отправки" }).waitFor();
+  assert.equal(await composer.inputValue(), "Первое сообщение");
+  assert.ok(await composer.evaluate((el) => el === document.activeElement));
+  await page.keyboard.press("Meta+Enter");
+  await page.waitForFunction(() => document.querySelector(".crm-editor textarea")?.value === "");
+  await page.keyboard.type("Next message");
+  assert.equal(await composer.inputValue(), "Next message");
+  assert.deepEqual(outgoing, ["Первое сообщение", "Первое сообщение"]);
+  await composer.fill("");
   const viewer = page.getByRole("dialog", { name: "Изображения диалога" });
   const thumbnail = page.getByRole("button", { name: "recent.png" });
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
