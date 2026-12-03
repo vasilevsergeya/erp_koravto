@@ -142,6 +142,11 @@ async def deliver_message(ctx, message_id):
             mail = conversation.chat_type == "email"
             key = get_setting(db, "gmail.credentials" if mail else "wazzup.api_key", "")
             parent = msg.mail_meta or {}
+            if mail and "signature" not in parent and msg.author_id:
+                from app.models import User
+                author = db.get(User, msg.author_id)
+                parent = {**parent, "signature": author.mail_signature if author else ""}
+                msg.mail_meta = parent
             file_info = None
             if mail and msg.attachment_id:
                 from app.models import Attachment

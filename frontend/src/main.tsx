@@ -861,9 +861,9 @@ function Workspace({
   const pages = [
     { id: "inbox", icon: MessageSquare },
     { id: "mail", icon: Mail },
+    { id: "boards", icon: LayoutDashboard },
     { id: "shopifyCheckouts", icon: ShoppingCart },
     { id: "databaseMenu", icon: Database },
-    { id: "boards", icon: LayoutDashboard },
     { id: "customers", icon: Users },
     { id: "preferences", icon: Bell },
     ...(user.role !== "staff"

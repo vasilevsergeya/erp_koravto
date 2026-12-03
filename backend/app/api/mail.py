@@ -212,7 +212,8 @@ def archived_image(channel, provider_id, index, name, section=None):
 
 
 def mail_attachment_info(message_id: str, index: int = Path(ge=0),
-                         db: Session = Depends(get_db), user=Depends(current_user)):
+                         db: Session = Depends(get_db), user=Depends(current_user),
+                         preview: int | None = Query(None, ge=1, le=640)):
     from app.models import Message, MessageHidden
     from app.services.mail_dialogs import connected_channel
     msg = db.get(Message, message_id)
@@ -233,16 +234,24 @@ def mail_attachment_info(message_id: str, index: int = Path(ge=0),
         path = None
     if section and path is None:
         raise HTTPException(503, "Локальная копия изображения временно недоступна")
-    return name, provider_id, occurrence, path
+    if preview and path is None:
+        from app.services.mail_jobs import queue_images
+        queue_images(db, channel, provider_id)
+        db.commit()
+        raise HTTPException(503, "Миниатюра готовится", headers={"Retry-After": "3"})
+    mime = (meta.get("image_mime_types") or {}).get(str(index)) or mimetypes.guess_type(name)[0]
+    return name, provider_id, occurrence, path, preview, mime
 
 
 @router.get("/messages/{message_id}/attachments/{index}")
 async def download_mail_attachment(info=Depends(mail_attachment_info), value: str = Depends(gmail_setting)):
     from app.integrations.mail_import import attachment_data
 
-    name, provider_id, occurrence, path = info
-    mime = mimetypes.guess_type(name)[0]
-    inline = mime in {"image/jpeg", "image/png", "image/webp", "image/gif"}
+    name, provider_id, occurrence, path, preview, mime = info
+    if preview and path:
+        from app.services.mail_images import thumbnail
+        return await asyncio.to_thread(thumbnail, path, preview)
+    inline = mime in {"image/jpeg", "image/png", "image/webp", "image/gif", "image/avif", "image/bmp", "image/x-icon", "image/vnd.microsoft.icon"}
     media_type = mime if inline else "application/octet-stream"
     headers = {
         "Content-Disposition": ("inline" if inline else "attachment") + "; filename*=UTF-8''" + quote(name, safe=""),

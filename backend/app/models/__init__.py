@@ -43,6 +43,7 @@ class User(Base):
     def name(self) -> str:
         return self.display_name or self.email.partition("@")[0]
 
+    mail_signature: Mapped[str] = mapped_column(Text, default="", server_default="")
     password_hash: Mapped[str] = mapped_column(Text)
     role: Mapped[str] = mapped_column(String(20), default="admin")
     active: Mapped[bool] = mapped_column(Boolean, default=True)

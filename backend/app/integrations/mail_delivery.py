@@ -23,7 +23,7 @@ def reply_message(sender, recipient, message_id, parent, body, attachment=None):
     letter["From"] = sender
     letter["To"] = recipient
     subject = clean_header(parent.get("subject"))
-    letter["Subject"] = subject if subject.lower().startswith("re:") else "Re: " + subject
+    letter["Subject"] = subject if parent.get("new_message") or subject.lower().startswith("re:") else "Re: " + subject
     letter["Message-ID"] = message_id
     letter["Date"] = formatdate(usegmt=True)
     previous = clean_header(parent.get("rfc_id"))
@@ -31,7 +31,8 @@ def reply_message(sender, recipient, message_id, parent, body, attachment=None):
         letter["In-Reply-To"] = previous
         refs = re.findall(r"<[^\s<>]+>", clean_header(parent.get("references")))
         letter["References"] = " ".join(dict.fromkeys([*refs[-15:], previous]))
-    letter.set_content(body)
+    signature = parent.get("signature") or ""
+    letter.set_content(body + ("\n\n" + signature if signature else ""))
     if attachment:
         filename, mime, data = attachment
         major, _, minor = mime.partition("/")

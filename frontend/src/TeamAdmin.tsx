@@ -9,6 +9,7 @@ import {
   PasswordInput,
   Select,
   TextInput,
+  Textarea,
 } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 import { api, refreshSession, type User } from "./api";
@@ -23,6 +24,7 @@ type Member = {
   active: boolean;
   must_change_password: boolean;
   access_version: number;
+  mail_signature: string;
 };
 type Link = { url: string; expires_at: string; email_status: string };
 const fail = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -237,6 +239,9 @@ export function TeamAdmin({ user }: { user: User }) {
                 setEdit({ ...edit, display_name: e.currentTarget.value })
               }
             />
+            <Textarea mt="sm" label="Подпись в письмах" autosize minRows={2} maxRows={8}
+              maxLength={4000} value={edit.mail_signature || ""}
+              onChange={(e) => setEdit({ ...edit, mail_signature: e.currentTarget.value })} />
             <Select
               mt="sm"
               disabled={edit.id === user.id}
@@ -268,6 +273,7 @@ export function TeamAdmin({ user }: { user: User }) {
                 void act("/api/admin/users/" + edit.id, "PATCH", {
                   display_name: edit.display_name?.trim(),
                   role: edit.role,
+                  mail_signature: edit.mail_signature,
                   active: edit.active,
                   transfer_to: retiring ? transfer : null,
                   version: edit.access_version,

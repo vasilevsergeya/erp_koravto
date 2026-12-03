@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Alert, Button, Checkbox, TextInput } from "@mantine/core";
+import { Alert, Button, Checkbox, Textarea, TextInput } from "@mantine/core";
 import { api } from "./api";
 import { openConversation } from "./customer-api";
 import "./ai.css";
@@ -97,6 +97,29 @@ function sound() {
   o.start();
   o.stop(ctx.currentTime + 0.12);
   o.onended = () => void ctx.close();
+}
+function MailSignature() {
+  const query = useQueryClient();
+  const data = useQuery({queryKey: ["mail-signature"], queryFn: () => api<{signature: string}>("/api/me/mail-signature")});
+  const [draft, setDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function save() {
+    if (draft === null) return;
+    setBusy(true);
+    try {
+      const result = await api<{signature: string}>("/api/me/mail-signature", "PUT", {signature: draft});
+      query.setQueryData(["mail-signature"], result);
+      setDraft(null);
+      setError("");
+    } catch (e) { setError(fail(e)); } finally { setBusy(false); }
+  }
+  return <section className="surface settings-card">
+    <Textarea label="Моя подпись в письмах" autosize minRows={2} maxRows={8} maxLength={4000}
+      disabled={!data.data || busy} value={draft ?? data.data?.signature ?? ""} onChange={(e) => setDraft(e.currentTarget.value)} />
+    {(error || data.error) && <Alert color="red">{error || fail(data.error)}</Alert>}
+    <Button mt="sm" disabled={draft === null} loading={busy} onClick={() => void save()}>Сохранить подпись</Button>
+  </section>;
 }
 export function PersonalNotifications() {
   const query = useQueryClient();
@@ -254,6 +277,7 @@ export function PersonalNotifications() {
           </div>
         )}
       </section>
+      <MailSignature />
       <DeliveryLog />
     </div>
   );

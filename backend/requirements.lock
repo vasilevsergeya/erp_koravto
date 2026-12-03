@@ -170,3 +170,5 @@ yarl==1.25.1
     # via aiohttp
 
 langdetect==1.0.9
+pillow==13.0.0
+pillow-heif==1.9.0

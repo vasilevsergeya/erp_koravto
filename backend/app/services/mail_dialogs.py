@@ -72,7 +72,8 @@ def import_letter(db, channel, address, letter, live):
         existing = local
         if (existing and existing.conversation_id == dialog.id and existing.send_started_at
                 and existing.author_type in ("user", "ai") and not existing.is_private_note):
-            existing.external_id, existing.mail_meta = ext, meta
+            signature = (existing.mail_meta or {}).get("signature", "")
+            existing.external_id, existing.mail_meta = ext, {**meta, "signature": signature}
             existing.status, existing.provider_at, existing.sent_at = "sent", at, at
             existing.next_attempt_at = existing.error_code = None
             acknowledge_reply(db, dialog, existing)
@@ -130,6 +131,9 @@ async def sync_page(recent):
             db.add(record)
         for letter in sorted(letters, key=lambda m: (m["at"], m["provider_id"])):
             import_letter(db, channel, address, letter, recent and letter["at"] / 1000 >= start)
+            if recent or letter["at"] / 1000 >= start:
+                from app.services.mail_jobs import queue_images
+                queue_images(db, channel, letter["provider_id"])
         record.checkpoint, record.updated_at = result, now()
         db.commit()
     if letters:

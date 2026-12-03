@@ -70,6 +70,7 @@ import { ConversationTasks, createTask, openTask } from "./Tasks";
 import { CustomerSidebar } from "./Customers";
 import { QuickReplyPicker } from "./QuickReplies";
 import { DraftPanel } from "./AI";
+import { MailPreview } from "./MailPreview";
 import { ImageViewer, type DialogImage } from "./ImageViewer";
 import { DialogSummary, useSummaryLanguage } from "./DialogSummary";
 import { loadDraft, saveDraft, removeDraft } from "./inbox-drafts";
@@ -235,6 +236,8 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
   const [hasOlder, setHasOlder] = useState(true);
   const [newOpen, setNewOpen] = useState(false);
   const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
+  const [subject, setSubject] = useState("");
   const [name, setName] = useState("");
   const [country, setCountry] = useState(
     () => localStorage.getItem(`crm-dialog-country:${user.id}`) || "RU",
@@ -665,7 +668,9 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
     setBusy(true);
     setError("");
     try {
-      const c = await api<Conversation>("/api/conversations", "POST", {
+      const c = mail ? await api<Conversation>("/api/mail/conversations", "POST", {
+        client_id: newId, email: email.trim(), subject: subject.trim(), text: firstText,
+      }) : await api<Conversation>("/api/conversations", "POST", {
         client_id: newId,
         phone,
         country,
@@ -675,6 +680,8 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
       });
       setNewOpen(false);
       setPhone("");
+      setEmail("");
+      setSubject("");
       setName("");
       setFirstText("");
       setNewId(crypto.randomUUID());
@@ -1143,7 +1150,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
               ))}
             </Menu.Dropdown>
           </Menu>
-          {canWrite && !mail && (
+          {canWrite && (!mail || mailState.data?.configured) && (
             <ActionIcon
               title={t("newDialog")}
               aria-label={t("newDialog")}
@@ -1409,8 +1416,15 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                     </div>}
                     {!m.attachment_url && m.mail?.provider_id && m.mail.attachments?.map((name, i) => {
                       const url = `/api/mail/messages/${m.id}/attachments/${i}`;
-                      return /\.(?:jpe?g|png|webp|gif)$/i.test(name)
-                        ? <button type="button" key={i} className="crm-image-thumbnail" aria-label={name} onClick={() => setOpenedImage({id: m.id + ":" + i, name, url})}><img src={url} loading="lazy" alt={name} /></button>
+                      const mime = m.mail?.image_mime_types?.[String(i)] || "";
+                      const viewable = /\.(?:jpe?g|jfif|png|webp|gif|bmp|avif|ico)$/i.test(name)
+                        || ["image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp", "image/avif", "image/x-icon", "image/vnd.microsoft.icon"].includes(mime);
+                      const preview = viewable || /\.(?:heic|heif|tiff?)$/i.test(name) || ["image/heic", "image/heif", "image/tiff"].includes(mime);
+                      return preview
+                        ? <MailPreview key={i} url={url} name={name} onOpen={() => {
+                            if (viewable) setOpenedImage({id: m.id + ":" + i, name, url});
+                            else window.open(url, "_blank", "noopener");
+                          }} />
                         : <a className="crm-mail-file" key={i} href={url} download={name}><Paperclip size={13}/>{name}</a>;
                     })}
                     {m.quoted_text && (
@@ -1498,6 +1512,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                             )}
                         </div>
                       )}
+                    {m.direction === "out" && m.mail?.signature && <div className="crm-mail-signature">{m.mail.signature}</div>}
                     {!!m.history?.length && (
                       <details>
                         <summary>{t("v1:previousVersions")}</summary>
@@ -1512,6 +1527,8 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                       <div className="crm-attachment">
                         {m.attachment_mime?.startsWith("image/") &&
                         m.attachment_mime !== "image/svg+xml" ? (
+                          mail ? <MailPreview url={m.attachment_url} name={m.attachment_name || t("attachment")}
+                            onOpen={() => setOpenedImage({id: m.id, name: m.attachment_name || "", url: m.attachment_url!})} /> :
                           <button
                             type="button"
                             className="crm-image-thumbnail"
@@ -1764,7 +1781,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                     onChange={(event) => setNote(event.currentTarget.checked)}
                     disabled={busy}
                   />
-                  {c && c.inbound_seq > 0 && (
+                  {c && (c.inbound_seq > 0 || (mail && allMessages.some(m => m.direction === "in" && m.mail?.provider_id && !m.deleted))) && (
                     <Button
                       size="xs"
                       variant="subtle"
@@ -1909,11 +1926,17 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
             {error}
           </Alert>
         )}
-        {channels.error && (
+        {!mail && channels.error && (
           <Alert color="orange" mb="md">
             {errorText(channels.error)}
           </Alert>
         )}
+        {mail ? <>
+          <TextInput label="Кому" type="email" placeholder="name@example.com" value={email} required
+            maxLength={254} onChange={(e) => setEmail(e.currentTarget.value)} />
+          <TextInput mt="sm" label="Тема" value={subject} required maxLength={250}
+            onChange={(e) => setSubject(e.currentTarget.value)} />
+        </> : <>
         <TextInput
           label={t("phone")}
           placeholder="+7 999 123-45-67"
@@ -1970,6 +1993,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
               disabled: c.state !== "active",
             }))}
         />
+        </>}
         <Textarea
           mt="sm"
           label={t("firstMessage")}
@@ -1983,10 +2007,10 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
           mt="lg"
           fullWidth
           loading={busy}
-          disabled={!phone.trim() || !firstText.trim() || !!channels.error}
+          disabled={!firstText.trim() || (mail ? !email.trim() || !subject.trim() : !phone.trim() || !!channels.error)}
           onClick={() => void create()}
         >
-          {t("startConversation")}
+          {mail ? "Отправить письмо" : t("startConversation")}
         </Button>
       </Modal>
     </div>

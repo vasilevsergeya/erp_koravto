@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, select, text, update, func
 from sqlalchemy.orm import Session
 
-from app.api.auth import EmployeeName, admin_user, rate_limit
+from app.api.auth import EmployeeName, admin_user, current_user, rate_limit
 from app.core.config import config
 from app.core.db import get_db
 from app.core.security import hash_password, token_hash
@@ -40,6 +40,7 @@ def describe(user):
             "must_change_password",
             "created_at",
             "access_version",
+            "mail_signature",
         )
     }
 
@@ -65,6 +66,7 @@ class Access(BaseModel):
     role: Literal["admin", "manager", "staff"]
     active: bool
     transfer_to: str | None = None
+    mail_signature: str | None = Field(None, max_length=4000)
 
 
 class Reset(BaseModel):
@@ -102,6 +104,25 @@ def issue(db, user, actor, send_email):
             delivery = "uncertain" if error.uncertain else str(error)
     emit("team.changed")
     return {"user": describe(user), "url": url, "expires_at": expiry, "email_status": delivery}
+
+
+class MailSignature(BaseModel):
+    signature: str = Field(max_length=4000)
+
+
+@router.get("/me/mail-signature")
+def my_signature(user=Depends(current_user)):
+    return {"signature": user.mail_signature}
+
+
+@router.put("/me/mail-signature")
+def save_my_signature(body: MailSignature, user=Depends(current_user), db: Session = Depends(get_db)):
+    locked = db.get(User, user.id, with_for_update=True, populate_existing=True)
+    locked.mail_signature = body.signature.strip()
+    locked.access_version += 1
+    db.commit()
+    emit("team.changed", employee_id=user.id)
+    return {"signature": locked.mail_signature}
 
 
 @router.get("/admin/users")
@@ -157,8 +178,11 @@ def access(user_id: str, body: Access, actor=Depends(admin_user), db: Session = 
             raise HTTPException(409, "Нужен хотя бы один активный администратор")
     access_changed = (user.role, user.active) != (body.role, body.active)
     name_changed = body.display_name is not None and user.display_name != body.display_name
-    if not (access_changed or name_changed):
+    signature_changed = body.mail_signature is not None and user.mail_signature != body.mail_signature.strip()
+    if not (access_changed or name_changed or signature_changed):
         return describe(user)
+    if signature_changed:
+        user.mail_signature = body.mail_signature.strip()
     if name_changed:
         user.display_name = body.display_name
         db.add(AuditEvent(user_id=actor.id, action="user.name_changed", target=user.id))
