@@ -1,8 +1,14 @@
 import asyncio
-from contextlib import asynccontextmanager
+import mimetypes
+import re
+import sqlite3
+from contextlib import asynccontextmanager, closing
+from pathlib import Path as FilePath
+from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi.responses import FileResponse, Response
 from itsdangerous import BadSignature
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -176,16 +182,39 @@ def sync_status(db: Session = Depends(get_db)):
             "importing": bool(record and record.checkpoint.get("older"))}
 
 
-@router.get("/messages/{message_id}/attachments/{index}")
-async def download_mail_attachment(message_id: str, index: int = Path(ge=0),
-                                   db: Session = Depends(get_db), user=Depends(current_user),
-                                   value: str = Depends(gmail_setting)):
-    import mimetypes
-    from urllib.parse import quote
-    from fastapi import Response
+ARCHIVE_ROOT = FilePath("/data/files/gmail-images-v1")
+
+
+def archived_image(channel, provider_id, index, name, section=None):
+    """Look up a private object only after checking access to its message."""
+    manifest = ARCHIVE_ROOT / "index.sqlite3"
+    if not manifest.is_file():
+        return None
+    with closing(sqlite3.connect(manifest.as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:
+        if section is None:
+            row = conn.execute(
+                "SELECT sha256, bytes FROM image WHERE channel=? AND provider_id=? "
+                "AND file_index=? AND name=?", (channel, provider_id, index, name)
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT sha256, bytes FROM image WHERE channel=? AND provider_id=? "
+                "AND section=? AND file_index IS NULL", (channel, provider_id, section)
+            ).fetchone()
+    if row and re.fullmatch(r"[a-f0-9]{64}", row[0]):
+        path = ARCHIVE_ROOT / "objects" / row[0][:2] / row[0]
+        try:
+            if path.stat().st_size == row[1]:
+                return path
+        except FileNotFoundError:
+            pass
+    return None
+
+
+def mail_attachment_info(message_id: str, index: int = Path(ge=0),
+                         db: Session = Depends(get_db), user=Depends(current_user)):
     from app.models import Message, MessageHidden
     from app.services.mail_dialogs import connected_channel
-    from app.integrations.mail_import import attachment_data
     msg = db.get(Message, message_id)
     if not msg or msg.deleted or msg.channel_id != connected_channel(db) or db.get(MessageHidden, (user.id, msg.id)):
         raise HTTPException(404, "Письмо не найдено")
@@ -193,13 +222,35 @@ async def download_mail_attachment(message_id: str, index: int = Path(ge=0),
     names = meta.get("attachments") or []
     if index >= len(names) or not meta.get("provider_id"):
         raise HTTPException(404, "Вложение не найдено")
-    name, provider_id = names[index], meta["provider_id"]
+    name, provider_id, channel = names[index], meta["provider_id"], msg.channel_id
+    occurrence = names[:index].count(name)
+    section = (meta.get("archived_inline_sections") or {}).get(str(index))
     db.rollback()
-    async with mailbox(value) as gmail:
-        data = await attachment_data(gmail, provider_id, name, names[:index].count(name))
+    # This synchronous dependency runs outside the event loop and releases PostgreSQL before disk I/O.
+    try:
+        path = archived_image(channel, provider_id, index, name, section)
+    except (sqlite3.OperationalError, OSError):
+        path = None
+    if section and path is None:
+        raise HTTPException(503, "Локальная копия изображения временно недоступна")
+    return name, provider_id, occurrence, path
+
+
+@router.get("/messages/{message_id}/attachments/{index}")
+async def download_mail_attachment(info=Depends(mail_attachment_info), value: str = Depends(gmail_setting)):
+    from app.integrations.mail_import import attachment_data
+
+    name, provider_id, occurrence, path = info
     mime = mimetypes.guess_type(name)[0]
     inline = mime in {"image/jpeg", "image/png", "image/webp", "image/gif"}
-    return Response(data, media_type=mime if inline else "application/octet-stream", headers={
+    media_type = mime if inline else "application/octet-stream"
+    headers = {
         "Content-Disposition": ("inline" if inline else "attachment") + "; filename*=UTF-8''" + quote(name, safe=""),
         "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": "default-src 'none'; sandbox"})
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+    }
+    if path:
+        return FileResponse(path, media_type=media_type, headers=headers)
+    async with mailbox(value) as gmail:
+        data = await attachment_data(gmail, provider_id, name, occurrence)
+    return Response(data, media_type=media_type, headers=headers)
