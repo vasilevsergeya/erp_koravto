@@ -282,16 +282,18 @@ export function SendLanguageMenu({
   onChange,
   managerLanguage,
   clientLanguage,
+  dropdownRef,
   disabled = false,
 }: {
   value: string | null;
   onChange: (language: string | null) => void;
   managerLanguage: string;
   clientLanguage?: string;
+  dropdownRef?: React.Ref<HTMLDivElement>;
   disabled?: boolean;
 }) {
   return (
-    <Menu withinPortal={false} position="top-end">
+    <Menu withinPortal position="top-end" middlewares={{ flip: true, shift: true, size: true }}>
       <Menu.Target>
         <ActionIcon
           variant="light"
@@ -302,7 +304,7 @@ export function SendLanguageMenu({
           <ChevronDown size={14} />
         </ActionIcon>
       </Menu.Target>
-      <Menu.Dropdown>
+      <Menu.Dropdown ref={dropdownRef} className="crm-language-menu">
         <Menu.Item
           color={!value ? "teal" : undefined}
           onClick={() => onChange(null)}

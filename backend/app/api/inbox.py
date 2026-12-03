@@ -331,11 +331,9 @@ def client_filter(query, group, db):
     return query
 
 
-@router.get("/conversations")
-def conversations(
+def conversation_listing(
     user=Depends(current_user),
     db: Session = Depends(get_db),
-    offset: int = Query(0, ge=0),
     q: str = Query("", max_length=200),
     state: str = "",
     assignee: str = "",
@@ -424,12 +422,28 @@ def conversations(
             .scalar_subquery()
         )
         activity = func.coalesce(first_unanswered, activity)
-    rows = db.scalars(
-        query.order_by(activity.asc() if sort == "oldest" else activity.desc(), Conversation.id)
-        .offset(offset)
-        .limit(50)
-    )
-    dialogs = rows.all()
+    return query, (activity.asc() if sort == "oldest" else activity.desc(), Conversation.id)
+
+
+@router.get("/conversations/{conversation_id}/position")
+def conversation_position(conversation_id: str, listing=Depends(conversation_listing), db: Session = Depends(get_db)):
+    query, order = listing
+    ranked = query.with_only_columns(
+        Conversation.id, func.row_number().over(order_by=order).label("row_number")
+    ).subquery()
+    position = db.scalar(select(ranked.c.row_number - 1).where(ranked.c.id == conversation_id))
+    return {"position": position}
+
+
+@router.get("/conversations")
+def conversations(
+    offset: int = Query(0, ge=0),
+    listing=Depends(conversation_listing),
+    user=Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    query, order = listing
+    dialogs = db.scalars(query.order_by(*order).offset(offset).limit(50)).all()
     cards = customer_cards(db, {c.customer_id for c in dialogs if c.customer_id})
     settings = connection_settings(db)
     links = channel_links(db, dialogs, settings[1])

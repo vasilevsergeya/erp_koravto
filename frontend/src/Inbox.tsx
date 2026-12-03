@@ -190,6 +190,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
     return saved === null ? window.innerWidth >= 1100 : saved === "true";
   });
   const list = useRef<HTMLDivElement>(null);
+  const listStart = useRef<HTMLDivElement>(null);
   const listEnd = useRef<HTMLDivElement>(null);
   const initialScroll = useRef<string | null>(null);
   const stickToBottom = useRef(true);
@@ -331,32 +332,66 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
   if (filter === "mine") params.set("assignee", "me");
   if (filter === "ai_draft") params.set("ai_draft", "true");
   const listKey = params.toString();
+  const current = useQuery({
+    queryKey: ["conversation", selected],
+    queryFn: () => api<Conversation>("/api/conversations/" + selected),
+    enabled: !!selected,
+    refetchInterval: 5000,
+  });
+  const [jump, setJump] = useState(() => {
+    const id = sessionStorage.getItem("crm-open-conversation") ||
+      new URLSearchParams(location.search).get("conversation");
+    return id ? { id, listKey } : null;
+  });
+  const linkedId = jump?.listKey === listKey ? jump.id : null;
+  useEffect(() => {
+    if (jump && jump.listKey !== listKey) setJump(null);
+  }, [jump, listKey]);
+  const position = useQuery({
+    queryKey: ["conversation-position", listKey, linkedId],
+    queryFn: () => api<{ position: number | null }>(
+      "/api/conversations/" + linkedId + "/position?" + listKey,
+    ),
+    enabled: !!linkedId,
+    staleTime: Infinity,
+    gcTime: 0,
+  });
+  const start = Math.floor((position.data?.position ?? 0) / 50) * 50;
   const conversations = useInfiniteQuery({
-    queryKey: ["conversations", listKey],
-    initialPageParam: 0,
+    queryKey: ["conversations", listKey, start],
+    initialPageParam: start,
+    enabled: !linkedId || !position.isPending,
     queryFn: ({ pageParam }) =>
       api<Conversation[]>(
         "/api/conversations?" + listKey + "&offset=" + pageParam,
       ),
-    getNextPageParam: (last, pages) =>
-      last.length === 50 ? pages.length * 50 : undefined,
+    getNextPageParam: (last, _pages, offset) =>
+      last.length === 50 ? offset + 50 : undefined,
+    getPreviousPageParam: (_first, _pages, offset) =>
+      offset > 0 ? offset - 50 : undefined,
     refetchInterval: 5000,
   });
-  const dialogRows = useMemo(
-    () =>
-      Array.from(
-        new Map(
-          (conversations.data?.pages.flat() || []).map((c) => [c.id, c]),
-        ).values(),
-      ),
-    [conversations.data],
-  );
-  const previousList = useRef({ key: listKey, rows: dialogRows });
+  const dialogRows = useMemo(() => {
+    const rows = new Map((conversations.data?.pages.flat() || []).map((row) => [row.id, row]));
+    // A linked contact can be outside the saved filters. Keep it visible for this visit.
+    if (linkedId && current.data?.id === linkedId && conversations.data && !rows.has(linkedId))
+      return [current.data, ...rows.values()];
+    return [...rows.values()];
+  }, [conversations.data, linkedId, current.data]);
+  const targetRow = useRef<HTMLDivElement>(null);
+  const alignedJump = useRef<typeof jump>(null);
+  const previousList = useRef({ key: listKey, rows: dialogRows, firstOffset: start });
+  const firstOffset = Number(conversations.data?.pageParams[0] ?? start);
   useLayoutEffect(() => {
     const previous = previousList.current;
-    previousList.current = { key: listKey, rows: dialogRows };
+    previousList.current = { key: listKey, rows: dialogRows, firstOffset };
     const el = list.current;
     if (!el) return;
+    if (linkedId && !position.isPending && jump !== alignedJump.current && targetRow.current && el.clientHeight) {
+      el.scrollTop = targetRow.current.offsetTop;
+      alignedJump.current = jump;
+      return;
+    }
     if (previous.key !== listKey) {
       el.scrollTop = 0;
       return;
@@ -365,7 +400,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
     // existing rows in place, even if the user kept scrolling during the fetch.
     const height =
       el.querySelector<HTMLElement>(".crm-dialog-wrap")?.offsetHeight;
-    if (!height || el.scrollTop <= 0) return;
+    if (!height || (!el.scrollTop && firstOffset >= previous.firstOffset)) return;
     const first = Math.floor(el.scrollTop / height);
     if (previous.rows[first]?.id === dialogRows[first]?.id) return;
 
@@ -386,41 +421,30 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
         shift = index - i;
     }
     if (shift) el.scrollTop += shift * height;
-  }, [listKey, dialogRows]);
+  }, [listKey, dialogRows, firstOffset, linkedId, jump, position.isPending, selected, mobile]);
 
-  const { hasNextPage, isFetching, isError, fetchNextPage } = conversations;
+  const { hasNextPage, hasPreviousPage, isFetching, isError, fetchNextPage, fetchPreviousPage } = conversations;
   useEffect(() => {
-    const root = list.current,
-      tail = listEnd.current;
-    if (!root || !tail || !hasNextPage || isFetching || isError) return;
-    // Observing again after a refresh also checks a stationary scrollbar.
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting && root.clientHeight > 0)
-          void fetchNextPage({ cancelRefetch: false });
-      },
-      { root, rootMargin: "0px 0px 520px 0px" },
-    );
-    observer.observe(tail);
+    const root = list.current, head = listStart.current, tail = listEnd.current;
+    if (!root || isFetching || isError || (!head && !tail) || (linkedId && position.isPending)) return;
+    // Re-observing after a fetch also checks a stationary scrollbar.
+    const observer = new IntersectionObserver((entries) => {
+      if (!root.clientHeight) return;
+      const visible = entries.filter((entry) => entry.isIntersecting);
+      if (visible.some((entry) => entry.target === head))
+        void fetchPreviousPage({ cancelRefetch: false });
+      else if (visible.some((entry) => entry.target === tail))
+        void fetchNextPage({ cancelRefetch: false });
+    }, { root, rootMargin: "160px 0px 520px" });
+    if (head) observer.observe(head);
+    if (tail) observer.observe(tail);
     return () => observer.disconnect();
-  }, [
-    listKey,
-    hasNextPage,
-    isFetching,
-    isError,
-    fetchNextPage,
-    conversations.data,
-  ]);
+  }, [listKey, hasNextPage, hasPreviousPage, isFetching, isError, fetchNextPage,
+      fetchPreviousPage, conversations.data, linkedId, position.isPending]);
   const counters = useQuery({
     queryKey: ["conversation-counts", user.id, group, mail],
     queryFn: () =>
       api<Record<string, number>>("/api/conversations/counts?group=" + group + "&medium=" + (mail ? "email" : "chat")),
-    refetchInterval: 5000,
-  });
-  const current = useQuery({
-    queryKey: ["conversation", selected],
-    queryFn: () => api<Conversation>("/api/conversations/" + selected),
-    enabled: !!selected,
     refetchInterval: 5000,
   });
   useEffect(() => {
@@ -568,11 +592,15 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
   useEffect(() => {
     sessionStorage.removeItem("crm-open-conversation");
     const show = (event: Event) => {
-      if ((location.pathname === "/mail") === mail) choose((event as CustomEvent<string>).detail);
+      if ((location.pathname === "/mail") === mail) {
+        const id = (event as CustomEvent<string>).detail;
+        setJump({ id, listKey });
+        choose(id);
+      }
     };
     window.addEventListener("crm:conversation", show);
     return () => window.removeEventListener("crm:conversation", show);
-  }, [choose, mail]);
+  }, [choose, mail, listKey]);
   const clientLink = useRef(new URLSearchParams(location.search).get("client"));
   useEffect(() => {
     const target = clientLink.current;
@@ -1164,7 +1192,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
           )}
         </div>
         {conversations.isLoading && <Loader size="sm" m="md" />}
-        {conversations.error && !conversations.isFetchNextPageError && (
+        {conversations.error && !conversations.isFetchNextPageError && !conversations.isFetchPreviousPageError && (
           <Alert color="red">
             {errorText(conversations.error)}
             <Button size="xs" onClick={() => void conversations.refetch()}>
@@ -1173,6 +1201,12 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
           </Alert>
         )}
         <div className="crm-dialog-list" ref={list}>
+          {hasPreviousPage && <div className="crm-list-start" ref={listStart} aria-hidden="true" />}
+          {conversations.isFetchPreviousPageError && (
+            <Button size="xs" onClick={() => void conversations.fetchPreviousPage()}>
+              {t("retry")}
+            </Button>
+          )}
           {!dialogRows.length && !conversations.isLoading && (
             <p className="crm-empty">{t("noDialogs")}</p>
           )}
@@ -1180,7 +1214,8 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
             <div
               key={item.id}
               data-dialog-id={item.id}
-              className={`crm-dialog-wrap crm-dialog ${item.id === selected ? "selected" : ""} ${item.state}`}
+              ref={item.id === linkedId ? targetRow : undefined}
+              className={`crm-dialog-wrap crm-dialog ${item.id === linkedId ? "crm-link-target" : ""} ${item.id === selected ? "selected" : ""} ${item.state}`}
               onClick={() => { if (!busy) choose(item.id); }}
               title={team.data?.find((u) => u.id === item.assignee_id)?.name}
             >

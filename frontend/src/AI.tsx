@@ -178,11 +178,13 @@ export function DraftPanel({
   const [sendLanguage, setSendLanguage] = useState<string | null>(null),
     [clientExpanded, setClientExpanded] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
+  const languageMenu = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const outside = (event: PointerEvent) => {
       if (
         event.target instanceof Node &&
-        !panelRef.current?.contains(event.target)
+        !panelRef.current?.contains(event.target) &&
+        !languageMenu.current?.contains(event.target)
       )
         setOpened(false);
     };
@@ -190,7 +192,7 @@ export function DraftPanel({
       if (event.altKey && event.code === "KeyA") {
         event.preventDefault();
         setOpened((value) => !value);
-      } else if (event.key === "Escape") setOpened(false);
+      } else if (event.key === "Escape" && !languageMenu.current) setOpened(false);
     };
     document.addEventListener("pointerdown", outside);
     window.addEventListener("keydown", key);
@@ -357,7 +359,8 @@ export function DraftPanel({
                     value={sendLanguage}
                     onChange={setSendLanguage}
                     managerLanguage={managerLanguage}
-                    clientLanguage={clientLanguage || d.language}
+                    clientLanguage={translateOutgoing ? clientLanguage || d.language : managerLanguage}
+                    dropdownRef={languageMenu}
                     disabled={busy}
                   />
                 </div>
