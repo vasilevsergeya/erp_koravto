@@ -22,6 +22,8 @@ import {
 import { useTranslation } from "react-i18next";
 import {
   ChartColumn,
+  CarFront,
+  Database,
   ChevronDown,
   MessageSquare,
   ShoppingCart,
@@ -45,7 +47,7 @@ import {
 import "@mantine/core/styles.css";
 import "./i18n";
 import "./style.css";
-import { Nomenclature, NomenclatureCount } from "./Nomenclature";
+import { CatalogModels, Nomenclature, NomenclatureCount } from "./Nomenclature";
 import { ShopifyCheckouts } from "./ShopifyCheckouts";
 import { GmailSettings } from "./GmailSettings";
 
@@ -639,9 +641,15 @@ function ProfileSettings({
   );
 }
 
+const databasePages = [
+  { id: "nomenclature", path: "/nomenclature", icon: PackageSearch },
+  { id: "catalogModels", path: "/database/models", icon: CarFront },
+] as const;
+
 function workspacePage() {
+  const catalogPage = databasePages.find(item => item.path === location.pathname);
+  if (catalogPage) return catalogPage.id;
   if (location.pathname === "/reports/sales") return "salesSummary";
-  if (location.pathname === "/nomenclature") return "nomenclature";
   if (location.pathname === "/abandoned-checkouts") return "shopifyCheckouts";
   if (location.pathname === "/mail") return "mail";
   if (location.pathname === "/settings/gmail") return "settings";
@@ -854,7 +862,7 @@ function Workspace({
     { id: "inbox", icon: MessageSquare },
     { id: "mail", icon: Mail },
     { id: "shopifyCheckouts", icon: ShoppingCart },
-    { id: "nomenclature", icon: PackageSearch },
+    { id: "databaseMenu", icon: Database },
     { id: "boards", icon: LayoutDashboard },
     { id: "customers", icon: Users },
     { id: "preferences", icon: Bell },
@@ -908,7 +916,26 @@ function Workspace({
         </button>
         <div className="nav-label">{t("workspace")}</div>
         <nav>
-          {pages.map((p) => (
+          {pages.map((p) => p.id === "databaseMenu" ? (
+            <Menu key={p.id} position="right-start" withinPortal shadow="sm">
+              <Menu.Target>
+                <button type="button" className={"sales-nav-trigger" + (databasePages.some(item => item.id === page) ? " active" : "")}
+                  aria-label={t(p.id)} title={t(p.id)}>
+                  <Database size={19} /><span className="nav-text">{t(p.id)}</span><ChevronDown size={15} />
+                </button>
+              </Menu.Target>
+              <Menu.Dropdown>
+                {databasePages.map(item => (
+                  <Menu.Item key={item.id} leftSection={<item.icon size={16} />}
+                    aria-current={page === item.id ? "page" : undefined}
+                    onClick={() => {
+                      if (location.pathname !== item.path) history.pushState({}, "", item.path);
+                      setPage(item.id);
+                    }}>{t(item.id)}</Menu.Item>
+                ))}
+              </Menu.Dropdown>
+            </Menu>
+          ) : (
             <button
               key={p.id}
               title={
@@ -926,7 +953,7 @@ function Workspace({
                 history.pushState(
                   {},
                   "",
-                  p.id === "nomenclature" ? "/nomenclature" : p.id === "shopifyCheckouts" ? "/abandoned-checkouts" : p.id === "mail"
+                  p.id === "shopifyCheckouts" ? "/abandoned-checkouts" : p.id === "mail"
                     ? "/mail"
                     : p.id === "customers"
                       ? "/customers"
@@ -1045,6 +1072,8 @@ function Workspace({
             <Inbox key={page} user={user} mail={page === "mail"} />
           ) : page === "nomenclature" ? (
             <Nomenclature />
+          ) : page === "catalogModels" ? (
+            <CatalogModels />
           ) : page === "shopifyCheckouts" ? (
             <ShopifyCheckouts />
           ) : page === "boards" ? (

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Loader, Modal, TextInput } from "@mantine/core";
+import { Alert, Button, Loader, Modal, NativeSelect, TextInput } from "@mantine/core";
 import { ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api } from "./api";
@@ -21,7 +21,8 @@ const labels = {
     search: "Поиск по артикулу", placeholder: "Артикул целиком или первые символы",
     empty: "Артикулы не найдены", loading: "Загрузка…", error: "Не удалось загрузить каталог",
     retry: "Повторить", prev: "Назад", next: "Далее", page: "Страница", models: "Совместимые модели",
-    brand: "Марка", modelEn: "Модель EN", modelKo: "Модель KO", year: "Год", code: "Код Mobis",
+    brand: "Марка", modelEn: "Модель EN", modelKo: "Модель KO", year: "Год", code: "Код модели",
+    allBrands: "Все марки", modelCount: "Моделей", emptyDirectory: "В справочнике пока нет моделей",
     noModels: "В каталоге нет данных о совместимых моделях", close: "Закрыть",
   },
   en: {
@@ -30,7 +31,8 @@ const labels = {
     search: "Search by part number", placeholder: "Full part number or first characters",
     empty: "No matching parts", loading: "Loading…", error: "Could not load the catalog",
     retry: "Retry", prev: "Previous", next: "Next", page: "Page", models: "Compatible models",
-    brand: "Brand", modelEn: "Model EN", modelKo: "Model KO", year: "Year", code: "Mobis code",
+    brand: "Brand", modelEn: "Model EN", modelKo: "Model KO", year: "Year", code: "Model code",
+    allBrands: "All makes", modelCount: "Models", emptyDirectory: "No models in the directory yet",
     noModels: "No compatible models recorded", close: "Close",
   },
 };
@@ -66,6 +68,40 @@ function ErrorState({ retry }: { retry: () => void }) {
   return <Alert color="red" title={copy.error}><Button variant="light" size="xs" onClick={retry}>{copy.retry}</Button></Alert>;
 }
 
+function ModelTable({ models }: { models: Model[] }) {
+  const { copy } = useLabels();
+  return <table className="nom-table">
+    <thead><tr>{[copy.brand, copy.modelEn, copy.modelKo, copy.year, copy.code].map(h => <th key={h}>{h}</th>)}</tr></thead>
+    <tbody>{models.map(m => <tr key={JSON.stringify([m.brand, m.model_code])}>
+      <td>{m.brand}</td><td>{m.name_en || "—"}</td><td lang="ko">{m.name_ko || "—"}</td><td>{m.year ?? "—"}</td><td>{m.model_code}</td>
+    </tr>)}</tbody>
+  </table>;
+}
+
+export function CatalogModels() {
+  const { copy, locale } = useLabels();
+  const [brand, setBrand] = useState("");
+  const result = useQuery({
+    queryKey: ["nomenclature", "models"],
+    queryFn: () => api<{ items: Model[] }>("/api/nomenclature/models"),
+    staleTime: 30_000,
+  });
+  if (result.isPending) return <Loader size="sm" aria-label={copy.loading} />;
+  if (result.isError) return <ErrorState retry={() => result.refetch()} />;
+  const models = result.data.items;
+  const brands = Array.from(new Set(models.map(model => model.brand)));
+  const visible = brand ? models.filter(model => model.brand === brand) : models;
+  return <section className="surface nom-section">
+    <div className="nom-search nom-directory-tools">
+      <NativeSelect label={copy.brand} value={brand} onChange={event => setBrand(event.currentTarget.value)}
+        data={[{ value: "", label: copy.allBrands }, ...brands.map(value => ({ value, label: value }))]} />
+      <span role="status">{copy.modelCount}: {visible.length.toLocaleString(locale)}</span>
+    </div>
+    {visible.length ? <div className="nom-scroll nom-directory"><ModelTable models={visible} /></div>
+      : <p className="nom-status">{copy.emptyDirectory}</p>}
+  </section>;
+}
+
 function PartCard({ number, close }: { number: string; close: () => void }) {
   const { copy, locale } = useLabels();
   const detail = useQuery({
@@ -80,10 +116,7 @@ function PartCard({ number, close }: { number: string; close: () => void }) {
         <div key={i}><dt>{copy.fields[i + 1]}</dt><dd>{value}</dd></div>)}</dl>
       <h3 className="nom-models-heading">{copy.models} <span>({result.models.length})</span></h3>
       {result.models.length === 0 ? <p>{copy.noModels}</p> : <div className="nom-scroll nom-models">
-        <table className="nom-table"><thead><tr>{[copy.brand, copy.modelEn, copy.modelKo, copy.year, copy.code].map(h => <th key={h}>{h}</th>)}</tr></thead>
-          <tbody>{result.models.map(m => <tr key={m.brand + "/" + m.model_code}>
-            <td>{m.brand}</td><td>{m.name_en || "—"}</td><td lang="ko">{m.name_ko || "—"}</td><td>{m.year ?? "—"}</td><td>{m.model_code}</td>
-          </tr>)}</tbody></table>
+        <ModelTable models={result.models} />
       </div>}
     </>}
   </Modal>;

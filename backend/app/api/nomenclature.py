@@ -26,6 +26,16 @@ def summary():
         return {"unique_articles": db.execute("SELECT COUNT(*) FROM articles").fetchone()[0]}
 
 
+@router.get("/models")
+def catalog_models():
+    with closing(connection()) as db:
+        rows = db.execute("""
+            SELECT id, brand, model_code, name_en, name_ko, year FROM models
+            ORDER BY brand COLLATE NOCASE, name_en COLLATE NOCASE, model_code, id
+        """).fetchall()
+    return {"items": [dict(row) for row in rows]}
+
+
 @router.get("")
 def articles(q: str = Query("", max_length=100), after: str = Query("", max_length=100),
              limit: int = Query(50, ge=1, le=100)):
