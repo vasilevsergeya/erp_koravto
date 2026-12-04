@@ -307,7 +307,8 @@ def test_concurrent_budget_reservation_and_warning():
 
 @isolated
 class TestSyntheticDialog:
-    def test_worker_note_queue_and_source_visibility(self):
+    @pytest.mark.parametrize("case_id", [37, 39, 55, 56, 63])
+    def test_worker_note_queue_and_source_visibility(self, case_id):
         # Create a completely synthetic conversation using the existing authenticated test transport.
         fixture_case = BilingualAcceptance("runTest")
         fixture_case.setUp()
@@ -322,7 +323,7 @@ class TestSyntheticDialog:
                 message.body = "Do you have 97133-L1100?"
                 row.source_hash = ai.source_hash(message)
                 activate(db, "general", 1, None)
-            cfg, ctx, lookup, _ = fixture(CASES[62])
+            cfg, ctx, lookup, _ = fixture(CASES[case_id - 1])
             model = AsyncMock()
             model.response.return_value = output(decision(facts=["price"], templates=["T33"]))
 
@@ -363,6 +364,16 @@ class TestSyntheticDialog:
                     assert describe(row)["catalog_stale"]
                     assert "found" in {f["kind"] for f in basis["facts"]}
                     db.commit()
+                sent = fixture_case.client.post(
+                    "/api/drafts/" + fixture_case.did + "/send",
+                    json={"source_language": "en", "target_language": "original"},
+                )
+                assert sent.status_code in (200, 201)
+                with SessionLocal() as db:
+                    assert (
+                        db.get(Conversation, fixture_case.cid).human_reason
+                        == "запросить поставщиков"
+                    )
                 with patch("app.api.ai.get_setting", return_value="synthetic-key"):
                     refreshed = fixture_case.client.post(
                         "/api/conversations/" + fixture_case.cid + "/draft/regenerate"
