@@ -12,7 +12,13 @@ from sqlalchemy import delete, or_, select, text, update
 
 from app.core.db import SessionLocal
 from app.core.settings import get_setting
-from app.integrations.onec import OneCAdapter, OneCError, phone_country, phone_digits
+from app.integrations.onec import (
+    OneCAdapter,
+    OneCError,
+    phone_country,
+    phone_digits,
+    whatsapp_lookup_id,
+)
 from app.models import Conversation, CustomerIdentity, MailPhoneMatch, now
 
 log = logging.getLogger("crm")
@@ -33,7 +39,9 @@ def connection_settings(db):
 def lookup_phone(c):
     if c.chat_type == "email":
         return c.chat_id.casefold()
-    return phone_digits(c.phone) if c.chat_type == "whatsapp" else ""
+    if c.chat_type == "whatsapp":
+        return phone_digits(c.phone) or whatsapp_lookup_id(c.phone, c.chat_id)
+    return ""
 
 
 def confirmed_emails(db, customer_id):
@@ -134,7 +142,10 @@ async def _refresh_customer(conversation_id: str, *, force: bool = False):
                             for p in returned_phones(accounts)])
                 emails = set()
             else:
-                accounts = await adapter.customers(phone)
+                if phone_digits(c.phone):
+                    accounts = await adapter.customers(phone)
+                else:
+                    accounts = await adapter.customers_by_whatsapp_id(phone)
                 emails = confirmed_emails(db, c.customer_id)
             for email in emails:
                 if any(a.get("matched_email", "").lower() == email for a in accounts):

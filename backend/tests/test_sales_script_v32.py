@@ -34,7 +34,7 @@ from app.services.sales_script import General, Situation, activate, active, save
 from app.services.supplier_facts import outcome
 from app.services.translation_values import changed
 from tests.sales_acceptance import CARDS, CASES, SCRIPT, fixture
-from tests.test_bilingual_dialogs import BilingualAcceptance
+from tests import test_bilingual_dialogs as bilingual
 
 
 def output(data):
@@ -202,6 +202,37 @@ def test_threshold_dotted_number_and_wrong_order():
     assert verified_order({"status": "multiple"}, ["1"])[0] == {}
 
 
+@pytest.mark.parametrize("year", [None, ""])
+def test_empty_local_year_keeps_membership(tmp_path, monkeypatch, year):
+    import sqlite3
+    from app.services import supplier_facts
+
+    catalog = tmp_path / "catalog.sqlite"
+    with sqlite3.connect(catalog) as db:
+        db.execute("CREATE TABLE articles(part_number, nomenclature_type, newest_year)")
+        db.execute("INSERT INTO articles VALUES ('PART1','MOBS',?)", (year,))
+    monkeypatch.setattr(supplier_facts, "CATALOG", catalog)
+    local = supplier_facts.catalog_membership("PART1")
+    assert local == {"found": True, "year": None}
+    assert supplier_facts.catalog_membership("PART2") == {"found": False, "year": None}
+    price = {"state": "ok", "usd": "12.50"}
+    fact = {
+        "mobs_catalog": local,
+        "renault": {"state": "not_found"},
+        "mobis": {"price": price, "stores": {"state": "ok", "available": False}},
+    }
+    assert outcome(fact, 2012, 300) == ("T59", "")
+    price["usd"] = None
+    assert outcome(fact, 2012, 300) == ("T60", "")
+
+
+def test_translation_value_types_and_word_order():
+    assert not changed("Заказ № 401, 25 долларов и 5 процентов.", "5% and $25 for order #401.")
+    assert not changed("USD 9, срок 6 дней.", "6-day lead time, USD 9.")
+    assert not changed("5-digit number", "5-значный номер")
+    assert changed("25 долларов и 5 процентов", "25% and $5")
+
+
 def test_missing_catalog_never_confirms_warehouse():
     cfg, ctx, lookup, _ = fixture(CASES[59])
     model = AsyncMock()
@@ -307,10 +338,98 @@ def test_concurrent_budget_reservation_and_warning():
 
 @isolated
 class TestSyntheticDialog:
+    @pytest.mark.parametrize("channel", ["whatsapp", "email"])
+    def test_manual_card_language_and_reading_failure(self, channel):
+        from app.services import ai
+        from app.models import Customer
+
+        setup = bilingual.BilingualAcceptance("runTest")
+        setup.setUp()
+        try:
+            with SessionLocal.begin() as db:
+                row = db.get(AIDraft, setup.did)
+                row.state = "queued"
+                c = db.get(Conversation, setup.cid)
+                c.chat_type, c.assignee_id = channel, setup.user
+                db.get(Customer, setup.customer).translation_client_language = "de"
+                activate(db, "general", 1, None)
+
+            async def translate(source, language, target):
+                if target == "de":
+                    return "Betrag 25 USD."
+                raise AIError("provider_unavailable")
+
+            async def template(_adapter, _cfg, context, **kwargs):
+                assert context["client_language"] == "de" and context["manager_language"] == "ru"
+                return {
+                    "kind": "template",
+                    "text": "Amount USD 25.",
+                    "language": "en",
+                    "reason": "",
+                    "basis": {"templates": {"T33": 1}},
+                    "client_language": "de",
+                }
+
+            with (
+                patch("app.services.ai.get_setting", return_value="synthetic-key"),
+                patch("app.services.sales_drafts.assemble", new=template),
+                patch("app.services.translations.translate_text", new=translate),
+            ):
+                asyncio.run(ai.process_draft({}, setup.did))
+            with SessionLocal() as db:
+                draft = db.get(AIDraft, setup.did)
+                assert (draft.state, draft.body, draft.language) == (
+                    "ready",
+                    "Betrag 25 USD.",
+                    "de",
+                )
+                assert not draft.manager_versions.get("ru")
+            reply = setup.client.post(
+                "/api/drafts/" + setup.did + "/send-edited",
+                json={
+                    "final_text": "Betrag 35 USD.",
+                    "source_language": "de",
+                    "target_language": "client",
+                },
+            )
+            assert reply.status_code == 422 and reply.json()["detail"]["code"] == "template_values"
+        finally:
+            setup.tearDown()
+
+    @pytest.mark.parametrize("key", ["", "synthetic-key"], ids=["without_key", "with_key"])
+    def test_unapproved_script_does_not_escalate_photo(self, key):
+        from app.services import ai
+
+        setup = bilingual.BilingualAcceptance("runTest")
+        setup.setUp()
+        try:
+            with SessionLocal.begin() as db:
+                activate(db, "general", 1, None, action="disable")
+                row = db.get(AIDraft, setup.did)
+                row.state, row.body = "queued", ""
+                message = db.get(Message, row.inbound_id)
+                message.kind, message.body = "image", ""
+                row.source_hash = ai.source_hash(message)
+                db.get(Conversation, setup.cid).assignee_id = setup.user
+            with (
+                patch("app.services.ai.get_setting", return_value=key),
+                patch("app.services.ai.alert") as alert,
+            ):
+                asyncio.run(ai.process_draft({}, setup.did))
+                alert.assert_not_called()
+            with SessionLocal() as db:
+                row = db.get(AIDraft, setup.did)
+                assert (row.state, row.reason) == ("awaiting_script", "script_not_approved")
+                assert not db.get(Conversation, setup.cid).needs_human
+            panel = setup.client.get("/api/conversations/" + setup.cid + "/draft")
+            assert panel.json()["script_approved"] is False
+        finally:
+            setup.tearDown()
+
     @pytest.mark.parametrize("case_id", [37, 39, 55, 56, 63])
     def test_worker_note_queue_and_source_visibility(self, case_id):
         # Create a completely synthetic conversation using the existing authenticated test transport.
-        fixture_case = BilingualAcceptance("runTest")
+        fixture_case = bilingual.BilingualAcceptance("runTest")
         fixture_case.setUp()
         try:
             from app.services import ai

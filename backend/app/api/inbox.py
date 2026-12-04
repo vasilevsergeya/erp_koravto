@@ -50,6 +50,7 @@ from app.services.dialog_languages import (
     incoming_enabled,
     manager_language,
     outgoing_language,
+    source_for_send,
 )
 from app.services.mail_dialogs import channel_links, connected_channel
 from app.services.message_content import rich_content
@@ -587,7 +588,7 @@ class MessageInput(BaseModel):
     quoted_message_id: str | None = None
     is_private_note: bool = False
     source_language: str | None = Field(None, pattern=r"^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$")
-    target_language: str | None = Field(None, pattern=r"^original$|^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$")
+    target_language: str | None = Field(None, pattern=r"^(?:original|client)$|^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$")
 
 
 class NewConversation(MessageInput):
@@ -611,6 +612,9 @@ def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None):
             original_text = caption.body if caption else ""
         if (
             original_text != body.text
+            or (not body.is_private_note and existing.client_choice_source != (
+                (body.source_language or "") if body.target_language == "client" else None
+            ))
             or (new_subject is not None and (existing.mail_meta or {}).get("subject") != new_subject)
             or existing.attachment_id != body.attachment_id
             or existing.quoted_message_id != body.quoted_message_id
@@ -618,11 +622,13 @@ def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None):
             or (
                 body.source_language
                 and not body.is_private_note
+                and body.target_language != "client"
                 and existing.delivery_source_language != body.source_language
             )
             or (
                 body.target_language
                 and not body.is_private_note
+                and body.target_language != "client"
                 and existing.delivery_target_language
                 != (
                     body.source_language
@@ -660,6 +666,7 @@ def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None):
     timestamp = now()
     msg = Message(
         id=message_id,
+        client_choice_source=(body.source_language or "") if body.target_language == "client" and not body.is_private_note else None,
         conversation_id=conversation.id,
         channel_id=conversation.channel_id,
         external_id="local:" + message_id,
@@ -766,7 +773,7 @@ async def send(
 
 async def _send(conversation_id, body, user, db):
     prepared = None
-    if body.source_language and not body.is_private_note:
+    if (body.source_language or body.target_language == "client") and not body.is_private_note:
         conversation = db.get(Conversation, conversation_id)
         if not conversation:
             raise HTTPException(404, "Диалог не найден")
@@ -774,8 +781,9 @@ async def _send(conversation_id, body, user, db):
             msg = enqueue(db, locked_conversation(db, conversation_id), body, user)
             return describe_message(msg, db, user.id)
         profile = db.get(Customer, conversation.customer_id) if conversation.customer_id else None
-        source = body.source_language
+        source = body.source_language or manager_language(user)
         target = outgoing_language(profile, source, body.target_language)
+        source = source_for_send(body.text, source, target, body.target_language)
         rate_limit("translate-send:" + user.id, 30, 60)
         # No conversation/DB lock is held while waiting for the translator.
         db.rollback()

@@ -625,73 +625,94 @@ async def process_draft(ctx, draft_id):
             return
         key = get_setting(db, "openai.api_key", "")
         manual_requested = draft.policy.get("manual_requested", False)
-        if (
-            not cfg.enabled
-            or conversation.ai_mode == "off"
-            or not key
-            or (conversation.needs_human and not manual_requested)
-        ):
-            draft.state = (
-                "disabled"
-                if not cfg.enabled or conversation.ai_mode == "off"
-                else "not_configured"
-                if not key
-                else "escalated"
-            )
+        if not cfg.enabled or conversation.ai_mode == "off" or not key:
+            from app.services.sales_script import general_approved
+
+            if not cfg.enabled or conversation.ai_mode == "off":
+                draft.state = "disabled"
+            elif not general_approved(db):
+                draft.state, draft.reason = "awaiting_script", "script_not_approved"
+            else:
+                draft.state = "not_configured"
             db.commit()
             emit("ai.changed", conversations=[conversation.id])
             return
-        from app.services.sales_drafts import assemble,collect
-        context=collect(db,conversation,cfg)
-        draft.state="generating"
-        draft.lease_until=now()+timedelta(seconds=LOOKUP_SECONDS+240)
-        draft.updated_at=now()
-        cid=conversation.id
+        from app.services.sales_drafts import assemble, collect
+
+        context = collect(db, conversation, cfg)
+        draft.state = "generating"
+        draft.lease_until = now() + timedelta(seconds=LOOKUP_SECONDS + 240)
+        draft.updated_at = now()
+        cid = conversation.id
         db.commit()
+
     def checking():
         with SessionLocal.begin() as db:
-            row=db.get(AIDraft,draft_id)
-            if row and row.decision=="pending":
-                row.reason="checking_catalog"
-        emit("ai.changed",conversations=[cid])
+            row = db.get(AIDraft, draft_id)
+            if row and row.decision == "pending":
+                row.reason = "checking_catalog"
+        emit("ai.changed", conversations=[cid])
+
     try:
-        adapter=OpenAIAdapter.billed(key,draft_id=draft_id)
-        result=await assemble(adapter,cfg,context,checking=checking)
-        reading=context['manager_language']
+        adapter = OpenAIAdapter.billed(key, draft_id=draft_id)
+        result = await assemble(adapter, cfg, context, checking=checking)
+        reading = context["manager_language"]
         from app.services.translations import translate_text
         from app.services.translation_values import changed
-        body=result["text"]
-        readable=body
-        if body and result['language']!=reading:
-            readable=await translate_text(body,result['language'],reading)
-            if changed(body,readable):
-                result.update(kind="human", reason="translation_values")
-                result["translation_comparison"]={"source":body,"translation":readable}
-                body=readable=""
+
+        original = result["text"]
+        original_language = result["language"]
+        client = context["client_language"]
+        versions = {original_language: original} if original else {}
+        for language in dict.fromkeys((client, reading)):
+            if not original or language in versions:
+                continue
+            try:
+                translated = await translate_text(original, original_language, language)
+            except AIError:
+                continue
+            if changed(original, translated):
+                result["translation_comparison"] = {"source": original, "translation": translated}
+                continue
+            versions[language] = translated
+        body_language = client if client in versions else original_language
+        body = versions.get(body_language, original)
+        readable = versions.get(reading)
         with SessionLocal.begin() as db:
-            conversation=db.scalar(select(Conversation).where(Conversation.id==cid).with_for_update())
-            row=db.scalar(select(AIDraft).where(AIDraft.id==draft_id).with_for_update())
-            if not row or row.decision!="pending": return
-            if not current(db,row,conversation):
-                row.decision,row.reason="superseded","new_message"
+            conversation = db.scalar(
+                select(Conversation).where(Conversation.id == cid).with_for_update()
+            )
+            row = db.scalar(select(AIDraft).where(AIDraft.id == draft_id).with_for_update())
+            if not row or row.decision != "pending":
                 return
-            row.mode="draft"
-            row.state={"human":"escalated","no_reply":"off"}.get(result["kind"],"ready")
-            row.reason=result["reason"]
-            row.body,row.language=body,result["language"]
-            row.manager_language=reading
-            row.manager_versions={reading:readable} if readable else {}
-            row.tool_calls=[]
-            row.auto_at=None
-            row.lease_until=None
-            row.updated_at=now()
-            row.policy={"manual_requested":manual_requested,"passed":row.state=="ready",
-                "reasons":[row.reason] if row.reason else [],**{k:v for k,v in result.items() if k not in ("text","reason","language")}}
+            if not current(db, row, conversation):
+                row.decision, row.reason = "superseded", "new_message"
+                return
+            row.mode = "draft"
+            row.state = (
+                "awaiting_script"
+                if result["reason"] == "script_not_approved"
+                else {"human": "escalated", "no_reply": "off"}.get(result["kind"], "ready")
+            )
+            row.reason = result["reason"]
+            row.body, row.language = body, body_language
+            row.manager_language = reading
+            row.manager_versions = {reading: readable} if readable else {}
+            row.tool_calls = []
+            row.auto_at = None
+            row.lease_until = None
+            row.updated_at = now()
+            row.policy = {
+                "manual_requested": manual_requested,
+                "passed": row.state == "ready",
+                "reasons": [row.reason] if row.reason else [],
+                **{k: v for k, v in result.items() if k not in ("text", "reason", "language")},
+            }
             if result.get("manager_note"):
-                conversation.human_reason=result["manager_note"]
-                alert(db,conversation,conversation.human_reason,cfg)
-            elif result["kind"]=="human":
-                alert(db,conversation,"AI: требуется проверка менеджера",cfg)
+                conversation.human_reason = result["manager_note"]
+                alert(db, conversation, conversation.human_reason, cfg)
+            elif result["kind"] == "human" and result["reason"] != "script_not_approved":
+                alert(db, conversation, "AI: требуется проверка менеджера", cfg)
     except Exception as error:
         code = (
             str(error)

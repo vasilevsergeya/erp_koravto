@@ -12,6 +12,20 @@ branch_labels = depends_on = None
 
 
 def upgrade():
+    op.execute("""DO $$ BEGIN
+        LOCK TABLE quick_replies IN SHARE ROW EXCLUSIVE MODE;
+        IF (SELECT count(*) FROM quick_replies WHERE template_code IS NOT NULL) <> 58
+            OR (SELECT count(*) FROM quick_replies WHERE template_code IN ('T34','T59') AND version=1) <> 2
+            OR EXISTS (SELECT FROM quick_replies WHERE template_code='T60') THEN
+            RAISE EXCEPTION 'step_2_template_precondition';
+        END IF;
+    END $$""")
+    # Keep only values that this migration overrides. Preserve shared settings
+    # (including subsequent administrator edits) when downgrading.
+    op.execute("""CREATE TABLE ai_script_previous_models AS
+        SELECT coalesce(jsonb_object_agg(entry.key,entry.value),'{}'::jsonb) AS config
+        FROM settings s CROSS JOIN LATERAL jsonb_each(s.value->'value') entry
+        WHERE s.key='ai.config' AND NOT s.is_secret AND entry.key IN ('model','classifier','rates')""")
     op.execute("""CREATE TABLE ai_script_revisions (
         code varchar(40) NOT NULL, version integer NOT NULL, content jsonb NOT NULL,
         created_by varchar(36) REFERENCES users(id), created_at timestamptz NOT NULL DEFAULT now(),
@@ -99,6 +113,13 @@ def downgrade():
                 row.version, row.title, row.body = 1, old["title"], old["body"]
         db.commit()
     op.execute("ALTER TABLE conversations DROP COLUMN human_reason")
+    # The former config forbids unknown keys, including defaults saved by the new form.
+    op.execute("""UPDATE settings SET value=jsonb_set(value,'{value}',
+        ((value->'value') - ARRAY['translation_model','summary_model','catalog_year_limit',
+          'catalog_price_limit','catalog_ttl_hours','tracking_enabled','model','classifier','rates'])
+        || COALESCE((SELECT config FROM ai_script_previous_models),'{}'::jsonb))
+        WHERE key='ai.config' AND NOT is_secret""")
+    op.drop_table("ai_script_previous_models")
     op.drop_table("ai_budget_reservations")
     op.drop_table("ai_script_conflicts")
     op.drop_table("ai_script_events")

@@ -156,7 +156,7 @@ async function readResponse(response: Response) {
     .catch(() => ({ detail: "Не удалось прочитать ответ сервера" }));
   if (!response.ok)
     throw new ApiError(
-      typeof data.detail === "string" ? data.detail : data.detail?.code === "translation_values" ? `Перевод изменил значения.\nИсходный текст\n${data.detail.source}\nПеревод\n${data.detail.translation}` : "Ошибка запроса",
+      typeof data.detail === "string" ? data.detail : data.detail?.code === "template_values" ? `В тексте изменены значения шаблона.\nШаблон\n${data.detail.source}\nТекст сообщения\n${data.detail.translation}` : data.detail?.code === "translation_values" ? `Перевод изменил значения.\nИсходный текст\n${data.detail.source}\nПеревод\n${data.detail.translation}` : "Ошибка запроса",
       response.status,
     );
   return data;

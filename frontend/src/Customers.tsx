@@ -111,11 +111,10 @@ function ProfileForm({
   const [translation, setTranslation] = useState({
     translate_incoming: customer?.translate_incoming || false,
     translate_outgoing: customer?.translate_outgoing || false,
-    translation_client_language: customer?.translation_client_language || "en",
+    translation_client_language: customer?.translation_client_language || "auto",
     translation_manager_language:
       customer?.translation_manager_language || "ru",
   });
-  const [language, setLanguage] = useState(customer?.language || "");
   const [country, setCountry] = useState(customer?.country || "");
   const [segment, setSegment] = useState<string | null>(
     customer?.segment || null,
@@ -140,7 +139,6 @@ function ProfileForm({
         customer ? "PATCH" : "POST",
         {
           ...(!customer || name !== initialName.current ? { name } : {}),
-          language,
           ...translation,
           country,
           segment: segment || "",
@@ -194,12 +192,6 @@ function ProfileForm({
       )}
       <div className="customer-form-grid">
         <TextInput
-          label={t("language")}
-          value={language}
-          onChange={(e) => setLanguage(e.currentTarget.value)}
-          maxLength={20}
-        />
-        <TextInput
           label={t("country")}
           value={country}
           onChange={(e) => setCountry(e.currentTarget.value.toUpperCase())}
@@ -222,6 +214,7 @@ function ProfileForm({
       </div>
       <TranslationFields
         value={translation}
+        detectedLanguage={customer?.detected_language || "en"}
         onChange={(fields) => setTranslation((v) => ({ ...v, ...fields }))}
         disabled={busy}
       />
@@ -370,7 +363,7 @@ function CustomerView({
             <ProfileNote key={c.id} id={c.id} admin={user.role === "admin"} />
             <dl>
               <dt>{t("language")}</dt>
-              <dd>{c.language || t("unassigned")}</dd>
+              <dd>{c.language || "en"} · {({default:"по умолчанию",detected:"определён по первому сообщению",manual:"задан вручную",existing:"сохранён ранее"} as Record<string,string>)[c.language_source || "default"]}</dd>
               <dt>{t("country")}</dt>
               <dd>{c.country || t("unassigned")}</dd>
               <dt>{t("firstContact")}</dt>

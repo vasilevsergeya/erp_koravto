@@ -87,6 +87,17 @@ def activate(db, code, version, actor, action="activate"):
     )
 
 
+def general_approved(db):
+    return (
+        db.scalar(
+            text(
+                "SELECT action FROM ai_script_events WHERE code='general' ORDER BY id DESC LIMIT 1"
+            )
+        )
+        == "activate"
+    )
+
+
 def active(db):
     rows = db.execute(
         text("""SELECT e.code,e.version,r.content,e.created_at FROM

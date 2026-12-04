@@ -41,7 +41,7 @@ from app.services.ai import (
     supersede,
 )
 from app.services.ai_config import BASE_PROMPT, AIConfig, config_version, settings
-from app.services.dialog_languages import Language, client_language, manager_language
+from app.services.dialog_languages import Language, client_language, manager_language, source_for_send
 from app.services.dialog_summary import message_batches, summarize
 from app.services.outbox import emit
 
@@ -105,6 +105,9 @@ async def reading_version(db, draft_id, language):
 
     try:
         value = await translate_text(original, source, language)
+        from app.services.translation_values import changed
+        if changed(original, value):
+            value = None
     except AIError:
         value = None
     row = db.scalar(
@@ -306,11 +309,14 @@ async def _draft(conversation_id, user, db):
         .order_by(AIDraft.created_at.desc(), AIDraft.id.desc())
         .limit(1)
     )
+    from app.services.sales_script import general_approved
+
     if row:
         await reading_version(db, row.id, manager_language(user))
     cfg = settings(db)
     return {
         "item": describe(row, manager_language(user)) if row else None,
+        "script_approved": general_approved(db),
         "configured": bool(get_setting(db, "openai.api_key", "")),
         "enabled": cfg.enabled,
     }
@@ -349,7 +355,7 @@ class Decision(BaseModel):
     reason: str = Field("", max_length=1000)
     category: Literal["", "incorrect", "irrelevant", "tone", "other"] = ""
     source_language: str | None = Field(None, pattern=r"^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$")
-    target_language: str | None = Field(None, pattern=r"^original$|^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$")
+    target_language: str | None = Field(None, pattern=r"^(?:original|client)$|^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$")
     attachment_id: str | None = None
     quoted_message_id: str | None = None
 
@@ -385,7 +391,8 @@ async def _send_draft(draft_id, body, user, db):
     target = (
         reading_language
         if body.target_language == "original"
-        else body.target_language or (client_language(profile, (row.policy or {}).get("client_language") or row.language) if profile and profile.translate_outgoing else reading_language)
+        else client_language(profile) if body.target_language == "client"
+        else body.target_language or (client_language(profile) if profile and profile.translate_outgoing else reading_language)
     )
     if not target:
         raise HTTPException(409, "Выберите язык отправки")
@@ -396,11 +403,22 @@ async def _send_draft(draft_id, body, user, db):
         if reading_language == original_language
         else (row.manager_versions or {}).get(reading_language)
     )
+    from app.services.translation_values import changed
+    references = []
+    if row.policy.get("basis"):
+        if row.policy.get("kind") == "template":
+            references = [original_body]
+        elif row.policy.get("kind") == "options":
+            references = [option["text"] for option in row.policy.get("options", [])]
+    if body.final_text is not None and references and all(changed(ref,body.final_text) for ref in references):
+        raise HTTPException(422,{"code":"template_values","source":references[0],"translation":body.final_text})
     db.rollback()
     if body.final_text is None:
         manager_text = cached_reading or await translate_before_send(
             original_body, original_language or "auto", reading_language
         )
+        if changed(original_body, manager_text):
+            raise HTTPException(422, {"code":"translation_values","source":original_body,"translation":manager_text})
         final = (
             original_body
             if target == original_language
@@ -408,12 +426,8 @@ async def _send_draft(draft_id, body, user, db):
         )
     else:
         manager_text = body.final_text
+        reading_language = source_for_send(manager_text, reading_language, target, body.target_language)
         final = await translate_before_send(manager_text, reading_language, target)
-    if row.policy.get("basis") and row.policy.get("kind") in ("template","options"):
-        from app.services.translation_values import changed
-        references=[original_body] if row.policy["kind"]=="template" else [o["text"] for o in row.policy.get("options",[])]
-        if references and all(changed(ref,manager_text) for ref in references):
-            raise HTTPException(422,{"code":"translation_values","source":references[0],"translation":manager_text})
     if row.policy.get("basis") and manager_text.strip():
         signature=f"Best regards, {user.name} CRDI.ONLINE"
         manager_text=manager_text.rstrip().removesuffix(signature).rstrip()+"\n\n"+signature

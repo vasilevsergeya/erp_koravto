@@ -47,8 +47,54 @@ const states: Record<string, string> = {
   disabled: "AI выключен",
   off: "Выключен для этого вопроса",
   escalated: "Нужен ответ менеджера",
+  awaiting_script: "Общая редакция скрипта ещё не утверждена",
 };
 const reasons: Record<string, string> = {
+  rule_55: "Претензия к детали, требование возврата, компенсации или открытый спор — решает менеджер",
+  rule_56: "Клиент просит скидку или промокод — решает менеджер",
+  rule_57: "Оптовый запрос о деталях, документах, ценах или условиях поставки — решает менеджер",
+  rule_60: "Резкое обращение, угроза спора или повторные сообщения без ответа — нужен менеджер",
+  script_not_approved: "Общая редакция скрипта ещё не утверждена",
+  photo_only: "Клиент прислал изображение без пояснения",
+  block_too_long: "Блок сообщений превышает допустимый объём",
+  invalid_classification: "Не удалось определить вопрос после повторной классификации",
+  invalid_generated_reply: "Черновик не прошёл проверку фактов и формата",
+  missing_fact_slot: "В ответе отсутствует место для подтверждённого значения",
+  unfilled_or_forbidden: "Остались незаполненные поля или запрещённая формулировка",
+  situation_rules: "Подошло слишком много правил или между ними есть противоречие",
+  delay_complaint: "Клиент жалуется на задержку заказа",
+  product_page_price: "Цена на странице товара требует проверки",
+  catalog_unavailable: "Не удалось получить подтверждение от каталога",
+  catalog_incomplete: "Цена или результат проверки магазинов Mobis не получены",
+  missing_price: "Нет подтверждённой цены",
+  stock_unconfirmed: "Наличие у поставщика не подтверждено",
+  part_not_found: "Каталог не нашёл деталь по этому номеру",
+  mixed_catalog_results: "Детали в запросе требуют разных ответов поставщиков",
+  tracking_disabled: "Показ трек-номера по данным 1С выключен",
+  missing_order: "Принадлежность заказа клиенту не подтверждена",
+  missing_tracking: "У подтверждённого заказа нет трек-номера",
+  ambiguous_order: "В 1С несколько возможных совпадений по заказу",
+  onec_stale: "Данные заказа в 1С устарели",
+  onec_unavailable: "Данные 1С недоступны",
+  card_unavailable: "Нет действующей редакции шаблона",
+  card_requires_review: "Шаблон требует проверки менеджером",
+  condition_T29: "Для этого шаблона нужны фото с пояснением и отсутствие VIN и артикула",
+  condition_T32: "В диалоге уже есть VIN, артикул или часть номера",
+  condition_T35: "Шаблон подходит для неполного номера, когда нет VIN или полного артикула",
+  condition_T36: "VIN уже указан в диалоге",
+  condition_T14: "В сообщении нет номера заказа",
+  condition_T56: "Нужен вопрос о совместимости б/у детали korean.parts со ссылкой на товар или названием сайта",
+  condition_T58: "Клиент уже указал ссылку или название сайта",
+  condition_T57: "Шаблон относится к запросу сертификата происхождения для розничного заказа",
+  condition_T53: "Ссылку на отзыв уже отправляли",
+  condition_not_met: "Условия применения шаблона не выполнены",
+  too_many_templates: "Подошло больше трёх шаблонов",
+  translation_values: "Перевод изменил значения",
+  template_values: "В тексте изменены значения шаблона",
+  checking_catalog: "Проверяются данные поставщиков",
+  invalid_structured_output: "Модель вернула ответ в неверном формате",
+  provider_unavailable: "Сервис модели недоступен",
+  incomplete_response: "Модель вернула неполный ответ",
   length: "Проверьте длину ответа",
   language: "Проверьте язык ответа",
   forbidden_phrase: "Обнаружена запрещённая фраза",
@@ -70,6 +116,13 @@ const reasons: Record<string, string> = {
   generation_failed: "Не удалось подготовить ответ",
   policy_or_message_changed: "Условия отправки изменились",
 };
+function reasonLabel(code: string): string {
+  if (reasons[code]) return reasons[code];
+  const facts: Record<string,string> = {price:"цена",supplier_availability:"наличие у поставщика",warehouse_stock:"наличие на складе",order_status:"статус заказа",tracking:"трек-номер",order_amount:"сумма заказа",shipping_cost:"стоимость доставки",date:"дата",compatibility:"совместимость"};
+  if (code.startsWith("missing_")) return "Нет подтверждения — " + code.slice(8).split(",").map(key=>facts[key] || "сведения по запросу").join(", ");
+  if (code.startsWith("provider_http_")) return "Сервис модели отклонил запрос";
+  return "Черновик требует проверки менеджера";
+}
 type Draft = {
   id: string;
   state: string;
@@ -86,7 +139,7 @@ type Draft = {
     suggestions?: string[]; options?: {code:string;text:string}[]; translation_comparison?: {source:string;translation:string};
     basis?: {script_version:number|null;templates:Record<string,number>;rules:Record<string,number>;examples:string[];
       facts:{source:string;kind:string;value:string|boolean|number;checked_at:string;number:string}[];
-      removed:Record<string,string>;photo:boolean} };
+      template_titles?:Record<string,string>;removed:Record<string,string>;photo:boolean} };
   catalog_stale?: boolean;
   auto_at: string | null;
   created_at: string;
@@ -135,7 +188,7 @@ export function DraftPanel({
   const data = useQuery({
     queryKey: ["ai-draft", conversationId],
     queryFn: () =>
-      api<{ item: Draft | null; configured: boolean; enabled: boolean }>(
+      api<{ item: Draft | null; configured: boolean; enabled: boolean; script_approved: boolean }>(
         "/api/conversations/" + conversationId + "/draft",
       ),
     refetchInterval: 4000,
@@ -179,7 +232,7 @@ export function DraftPanel({
   const target =
     sendLanguage === "original"
       ? managerLanguage
-      : sendLanguage || (translateOutgoing ? clientLanguage || d?.language || "" : managerLanguage);
+      : sendLanguage === "client" ? clientLanguage || "en" : sendLanguage || (translateOutgoing ? clientLanguage || d?.language || "" : managerLanguage);
   const state = data.isLoading
     ? "Загрузка…"
     : !pending
@@ -189,7 +242,7 @@ export function DraftPanel({
     ...new Set(
       [...(d?.policy.reasons || []), d?.reason || ""]
         .filter(Boolean)
-        .map((value) => reasons[value] || value),
+        .map((value) => reasonLabel(value)),
     ),
   ];
   async function act(path: string, body?: unknown) {
@@ -262,6 +315,8 @@ export function DraftPanel({
               автоматическую отправку.
             </Alert>
           )}
+          {data.data?.script_approved === false && !warnings.includes(reasonLabel("script_not_approved")) && <p>{reasonLabel("script_not_approved")}</p>}
+          {pending && !d?.body && warnings.map(label => <p key={label}>{label}</p>)}
           {d?.body && pending && (
             <>
               {warnings.map((label) => (
@@ -296,7 +351,7 @@ export function DraftPanel({
                     aria-expanded={clientExpanded}
                     onClick={() => setClientExpanded(!clientExpanded)}
                   >
-                    Клиенту · {languageName(d.language)}{" "}
+                    {d.language === (clientLanguage || d.client_language) ? "Клиенту" : "Оригинал"} · {languageName(d.language)}{" "}
                     {clientExpanded ? "▴" : "▾"}
                   </button>
                   <p dir="auto" className={clientExpanded ? "" : "is-clamped"}>
@@ -330,7 +385,8 @@ export function DraftPanel({
                     value={sendLanguage}
                     onChange={setSendLanguage}
                     managerLanguage={managerLanguage}
-                    clientLanguage={translateOutgoing ? (clientLanguage && clientLanguage !== "auto" ? clientLanguage : d.client_language || d.language) : managerLanguage}
+                    clientLanguage={clientLanguage || d.client_language || "en"}
+                    defaultLanguage={translateOutgoing ? (clientLanguage && clientLanguage !== "auto" ? clientLanguage : d.client_language || d.language) : managerLanguage}
                     dropdownRef={languageMenu}
                     disabled={busy}
                   />
@@ -427,9 +483,9 @@ export function DraftPanel({
             )}
           {d?.reason === "checking_catalog" && <p>Проверяется каталог поставщиков…</p>}
           {d?.policy.manager_note && <p>{d.policy.manager_note}</p>}
-          {d?.policy.suggestions?.length ? <p>Подсказки: {d.policy.suggestions.join(", ")}</p> : null}
+          {d?.policy.suggestions?.length ? <p>Подсказки: {d.policy.suggestions.map(code => [code,d.policy.basis?.template_titles?.[code]].filter(Boolean).join(" · ")).join(", ")}</p> : null}
           {d?.policy.options?.map(option => <div key={option.code}>
-            <b>{option.code}</b><p style={{whiteSpace:"pre-wrap"}}>{option.text}</p>
+            <b>{[option.code,d.policy.basis?.template_titles?.[option.code]].filter(Boolean).join(" · ")}</b><p style={{whiteSpace:"pre-wrap"}}>{option.text}</p>
             {canWrite && pending && <Button size="xs" onClick={()=>{onEdit(d.id,option.text,"en",sendLanguage);setOpened(false)}}>Выбрать</Button>}
           </div>)}
           {d?.policy.uncovered && <p>{d.policy.uncovered}</p>}
@@ -442,7 +498,7 @@ export function DraftPanel({
             {Object.entries({...d.policy.basis.rules,...d.policy.basis.templates}).map(([code,version])=><p key={code}>{code} · ред. {version}</p>)}
             <p>Примеров {d.policy.basis.examples.length}</p>
             {d.policy.basis.facts.map((f,i)=><p key={i}>{f.number} · {f.source} · {factLabel(f.kind)} · {typeof f.value==="boolean"?(f.value?"да":"нет"):String(f.value)} · {new Date(f.checked_at).toLocaleString()}</p>)}
-            {Object.entries(d.policy.basis.removed).map(([code,reason])=><p key={code}>{code} · {reason}</p>)}
+            {Object.entries(d.policy.basis.removed).map(([code,reason])=><p key={code}>{code} · {d.policy.basis?.template_titles?.[code]} · {reasonLabel(reason)}</p>)}
           </details>}
           {canWrite &&
             data.data?.configured &&
@@ -869,10 +925,10 @@ export function AIReport() {
             <summary>
               {intents[d.intent]} · {states[d.state]} · {decisions[d.decision]}
             </summary>
-            <p>{reasons[d.reason] || d.reason}</p>
+            <p>{reasonLabel(d.reason)}</p>
             <p dir="auto">{d.body}</p>
             {d.final_text && <p dir="auto">Итог: {d.final_text}</p>}
-            <p>{d.policy.reasons?.map((r) => reasons[r] || r).join("; ")}</p>
+            <p>{d.policy.reasons?.map((r) => reasonLabel(r)).join("; ")}</p>
           </details>
         ))}
       </section>

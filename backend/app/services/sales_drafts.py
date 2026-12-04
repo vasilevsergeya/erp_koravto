@@ -9,7 +9,7 @@ from sqlalchemy import select, text
 from app.core.settings import pricing_expression
 from app.integrations.openai import output_json
 from app.models import Customer, Message, QuickReply, QuickReplyRevision, User, now
-from app.services.dialog_languages import manager_language
+from app.services.dialog_languages import client_language, manager_language
 from app.services.draft_assembly import (
     URL,
     product_link,
@@ -120,6 +120,7 @@ def collect(db, conversation, cfg):
         "review_sent": seen_review,
         "name": customer.name if customer and customer.name_manual else "",
         "manager_language": manager_language(manager),
+        "client_language": client_language(customer),
         "cards": cards,
         "scripts": scripts,
         "orders": customer_snapshot(conversation, db),
@@ -172,6 +173,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None):
         "removed": {},
         "photo": f["photo"],
         "catalog_ttl_hours": cfg.catalog_ttl_hours,
+        "template_titles": {},
     }
 
     def finish(kind, reason="", body="", **extra):
@@ -184,14 +186,16 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None):
             **extra,
         }
 
+    if not general:
+        return finish("human", "script_not_approved")
     if not ctx["block"]:
         return finish("no_reply")
     if f["photo"] and not f["has_text"]:
+        if "T29" in ctx["cards"]:
+            base["template_titles"]["T29"] = ctx["cards"]["T29"]["title"]
         return finish("human", "photo_only", suggestions=["T29"])
     if ctx["too_long"]:
         return finish("human", "block_too_long")
-    if not general:
-        return finish("human", "script_not_approved")
     classification = await classify(
         adapter,
         cfg.classifier,
@@ -237,12 +241,13 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None):
         removed=result["removed"],
         templates={k: ctx["cards"][k]["version"] for k in result["templates"] if k in ctx["cards"]},
     )
+    base["template_titles"] = {k: ctx["cards"][k]["title"] for k in set(result["templates"]) | set(result["removed"]) if k in ctx["cards"]}
     if result["kind"] in ("no_reply", "human"):
         return finish(
             result["kind"],
             result["reason"],
             suggestions=result["templates"],
-            client_language=d.language,
+            client_language=ctx["client_language"],
         )
     if result["kind"] in ("template", "options"):
         replies = []
@@ -265,14 +270,14 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None):
                 "options",
                 options=replies,
                 uncovered=result["uncovered_topic"],
-                client_language=d.language,
+                client_language=ctx["client_language"],
             )
         code = replies[0]["code"]
         return finish(
             "template",
             body=replies[0]["text"],
             manager_note=ctx["cards"][code].get("manager_note", ""),
-            client_language=d.language,
+            client_language=ctx["client_language"],
         )
     public_rules = []
     for k in result["rules"]:
@@ -293,7 +298,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None):
         "situations": public_rules,
         "facts": [x for x in base["facts"] if x["kind"] in ("usd", "available")],
         "slots": list(slots),
-        "language": ctx["manager_language"],
+        "language": ctx["client_language"],
     }
     if quotes:
         # Keep each verified number and its price adjacent, independent of model word order.
@@ -305,7 +310,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None):
             "required": ["introduction", "availability", "confirm"],
             "additionalProperties": False,
         }
-        if ctx["manager_language"] == "en":
+        if ctx["client_language"] == "en":
             schema["properties"]["introduction"]["enum"] = [
                 "Thank you for your inquiry.",
                 "Here are the requested unit prices.",
@@ -387,6 +392,6 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None):
     return finish(
         "generate",
         body=salutation + "\n" + raw.strip(),
-        language=ctx["manager_language"],
-        client_language=d.language,
+        language=ctx["client_language"],
+        client_language=ctx["client_language"],
     )

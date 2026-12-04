@@ -27,6 +27,8 @@ def catalog_membership(number):
         ).fetchone()
     if row is None:
         return {"found": False, "year": None}
+    if row[0] is None or row[0] == "":
+        return {"found": True, "year": None}
     year = int(row[0])
     if not 1900 <= year <= 2100:
         raise ValueError("invalid_model_year")
@@ -132,7 +134,7 @@ def outcome(fact, year_limit, price_limit):
         if p["usd"]:
             if local.get("error") or "found" not in local:
                 return "human", "catalog_unavailable"
-            old = local["found"] and local["year"] <= year_limit
+            old = local["found"] and local.get("year") is not None and local["year"] <= year_limit
             return ("T34" if old and Decimal(p["usd"]) < Decimal(str(price_limit)) else "T59"), ""
     result = fact.get("renault", {})
     if m and result.get("state") == "not_found" and "found" in fact.get("mobs_catalog", {}):

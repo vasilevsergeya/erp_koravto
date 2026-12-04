@@ -424,7 +424,12 @@ def select_reply(
     }
     for k in list(selected):
         if k not in cards or cards[k].get("review") or not gates.get(k, True):
-            removed[k] = "condition_not_met"
+            if k not in cards:
+                removed[k] = "card_unavailable"
+            elif cards[k].get("review"):
+                removed[k] = "card_requires_review"
+            else:
+                removed[k] = "condition_" + k
             selected.remove(k)
     if len(selected) > 3:
         return result("human", "too_many_templates")

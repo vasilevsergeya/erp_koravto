@@ -85,7 +85,7 @@ def header_values(part, key):
     return [h["value"] for h in part.get("headers", []) if h["name"].lower() == key.lower()]
 
 
-def message_body(part, attachments) -> str | None:
+def message_body(part, attachments, *, subject="") -> str | None:
     filename = part.get("filename")
     if filename:
         attachments.append(filename)
@@ -96,11 +96,11 @@ def message_body(part, attachments) -> str | None:
         if kind == "multipart/alternative":
             children = sorted(children, key=lambda p: p.get("mimeType") != "text/plain")
             for child in children:
-                body = message_body(child, attachments)
+                body = message_body(child, attachments, subject=subject)
                 if body is not None:
                     return body
             return None
-        parts = [message_body(p, attachments) for p in children]
+        parts = [message_body(p, attachments, subject=subject) for p in children]
         if all(part is None for part in parts):
             return None
         return "\n\n".join(filter(None, parts))
@@ -117,7 +117,7 @@ def message_body(part, attachments) -> str | None:
         body = raw.decode(content_type.get_content_charset() or "utf-8", errors="replace")
     except LookupError:
         body = raw.decode(errors="replace")
-    return visible_mail_text(body, html=kind == "text/html") if body.strip() else None
+    return visible_mail_text(body, html=kind == "text/html", subject=subject) if body.strip() else None
 
 
 def describe(thread, mailbox, *, full=False):
@@ -144,6 +144,7 @@ def describe(thread, mailbox, *, full=False):
             key = contact["email"].casefold()
             if key not in own:
                 contacts[key] = contact
+        subject = decoded_header(next(iter(header_values(part, "Subject")), ""))
         msg = {
             "id": item["id"],
             "sender": sender[0] if sender else None,
@@ -151,12 +152,12 @@ def describe(thread, mailbox, *, full=False):
             "outgoing": outgoing,
             "unread": "UNREAD" in labels,
             "at": int(item["internalDate"]),
-            "subject": decoded_header(next(iter(header_values(part, "Subject")), "")),
-            "snippet": gmail_snippet(unescape(item.get("snippet", ""))),
+            "subject": subject,
+            "snippet": gmail_snippet(unescape(item.get("snippet", "")), subject=subject),
         }
         if full:
             names: list[str] = []
-            msg["text"] = message_body(part, names) or ""
+            msg["text"] = message_body(part, names, subject=subject) or ""
             msg["snippet"] = " ".join(msg["text"][:500].split())[:180]
             msg["attachments"] = names
         messages.append(msg)

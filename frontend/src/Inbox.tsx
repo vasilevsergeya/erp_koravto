@@ -1012,6 +1012,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
             key={c.customer_id}
             id={c.customer_id}
             write={canWrite}
+            checkedAt={onec?.checked_at}
           />
         )}
       </section>
@@ -1687,7 +1688,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                   setEditingDraft(id);
                   setMessage(text);
                   setSourceLanguage(source);
-                  setSendLanguage(c?.translation?.translate_outgoing ? target : null);
+                  setSendLanguage(target);
                   setNote(false);
                   setSendId(crypto.randomUUID());
                   requestAnimationFrame(() =>
@@ -1699,6 +1700,9 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                   );
                 }}
               />
+              {c?.needs_human && <div><span>{c.human_reason || "Нужен человек"}</span>
+                {canWrite && <Button size="xs" variant="light" onClick={() => void change({needs_human:false})}>Снять отметку</Button>}
+              </div>}
               {canWrite && c && (
                 <QuickReplyPicker
                   key={"quick-replies:" + c.id}
@@ -1891,7 +1895,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                             languageName(
                               sendLanguage === "original"
                                 ? sourceLanguage
-                                : sendLanguage ||
+                                : sendLanguage === "client" ? c?.translation?.translation_client_language || "en" : sendLanguage ||
                                     c?.translation
                                       ?.translation_client_language ||
                                     sourceLanguage,
@@ -1904,7 +1908,8 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                         value={sendLanguage}
                         onChange={setSendLanguage}
                         managerLanguage={sourceLanguage}
-                        clientLanguage={
+                        clientLanguage={c?.translation?.translation_client_language}
+                        defaultLanguage={
                           c?.translation?.translate_outgoing
                             ? c?.translation?.translation_client_language
                             : sourceLanguage

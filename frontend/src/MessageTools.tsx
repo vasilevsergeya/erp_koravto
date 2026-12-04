@@ -260,7 +260,7 @@ export function TranslationPreferences({
             value={{ ...value, translate_incoming: incoming }}
             managerLanguage={ownLanguage}
             onManagerChange={(language) => void changePersonal(language)}
-            detectedLanguage={value.language}
+            detectedLanguage={value.detected_language || "en"}
             onChange={(fields) => void change(fields)}
             disabled={!canWrite || busy}
           />
@@ -282,6 +282,7 @@ export function SendLanguageMenu({
   onChange,
   managerLanguage,
   clientLanguage,
+  defaultLanguage,
   dropdownRef,
   disabled = false,
 }: {
@@ -289,6 +290,7 @@ export function SendLanguageMenu({
   onChange: (language: string | null) => void;
   managerLanguage: string;
   clientLanguage?: string;
+  defaultLanguage?: string;
   dropdownRef?: React.Ref<HTMLDivElement>;
   disabled?: boolean;
 }) {
@@ -310,7 +312,10 @@ export function SendLanguageMenu({
           onClick={() => onChange(null)}
         >
           По умолчанию
-          {clientLanguage ? " · " + languageName(clientLanguage) : ""}
+          {defaultLanguage ? " · " + languageName(defaultLanguage) : ""}
+        </Menu.Item>
+        <Menu.Item color={value === "client" ? "teal" : undefined} onClick={() => onChange("client")}>
+          На языке клиента · {languageName(clientLanguage || "en")}
         </Menu.Item>
         <Menu.Item
           color={value === "original" ? "teal" : undefined}

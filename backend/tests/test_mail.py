@@ -110,6 +110,35 @@ class GmailContractTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(visible_mail_text(raw), expected)
 
+    def test_plain_forward_keeps_comment_headers_and_original_body(self):
+        raw = ("Please review.\n---------- Forwarded message ----------\nFrom: Supplier\n"
+               "Date: Friday\nSubject: Order\nTo: Buyer\n\nOriginal offer.\n> Specifications")
+        for subject in ("Fwd: Order", "Renamed order"):
+            with self.subTest(subject=subject):
+                self.assertEqual(visible_mail_text(raw, subject=subject), raw)
+
+    def test_html_forward_and_reply_to_forward_use_each_messages_own_subject(self):
+        original = "<div>From: Supplier<br>Date: Friday<br>Subject: Order</div><p>Original offer.</p>"
+        wrapped = "<div class='gmail_quote'><blockquote>" + original + "</blockquote></div>"
+        thread = {"id": "test", "messages": []}
+        for ident, subject, body in [("1", "FW: Order", wrapped),
+                                     ("2", "Re: Fwd: Order", "<p>Thanks.</p>" + wrapped)]:
+            letter = message(ident, int(ident), EMAIL, BOX, ["INBOX"], body, "text/html")
+            letter["payload"]["headers"][0]["value"] = subject
+            thread["messages"].append(letter)
+        forward, reply = describe(thread, BOX, full=True)["messages"]
+        self.assertIn("Original offer.", forward["text"])
+        self.assertEqual(reply["text"], "Thanks.")
+
+    def test_html_forward_with_edited_subject_recognizes_visible_delimiter(self):
+        marker = "---------- Forwarded message ----------"
+        raw = ("<p>Please review.</p><div class='gmail_quote'><div class='gmail_attr'>"
+               + marker + "<br>From: Supplier</div><blockquote>Original offer.</blockquote>"
+               "<script>hidden</script></div>")
+        self.assertEqual(visible_mail_text(raw, html=True, subject="Order"),
+                         f"Please review.\n\n{marker}\nFrom: Supplier\nOriginal offer.")
+        self.assertEqual(visible_mail_text(raw, html=True, subject="Re: Fwd: Order"), "Please review.")
+
     def test_gmail_metadata_preview_does_not_repeat_a_flattened_reply(self):
         letter = message("1", 100, EMAIL, BOX, ["INBOX"], "OK")
         letter["snippet"] = "Price &gt; 10. On Sat, 28 Nov, Alex wrote: &gt; Old message"

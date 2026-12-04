@@ -75,6 +75,7 @@ def fixture(case):
         identifiers=[],
         name="",
         manager_language="en",
+        client_language="fr" if i == 16 else "en",
         review_sent=False,
         cards=CARDS,
         scripts=rules,

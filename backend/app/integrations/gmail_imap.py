@@ -149,7 +149,7 @@ def text_parts(structure, files, prefix=""):
     return []
 
 
-def decode_text(raw, subtype, charset, encoding):
+def decode_text(raw, subtype, charset, encoding, *, subject=""):
     if encoding.upper() == b"BASE64":
         try:
             raw = b64decode(b"".join(raw.split()) + b"===")
@@ -161,7 +161,7 @@ def decode_text(raw, subtype, charset, encoding):
         text = raw.decode(charset.decode("ascii"), "replace")
     except (LookupError, UnicodeError):
         text = raw.decode("utf-8", "replace")
-    return visible_mail_text(text, html=subtype == b"HTML")
+    return visible_mail_text(text, html=subtype == b"HTML", subject=subject)
 
 
 def thread_rows(client, thread_id, fields):
@@ -203,12 +203,12 @@ def load_text(client, rows, messages):
             remaining -= int(size)
             if remaining < 0:
                 raise GmailError("too_large")
-            sections.setdefault(section, {})[uid] = (i, subtype, charset, encoding)
+            sections.setdefault(section, {})[uid] = (i, subtype, charset, encoding, msg["subject"])
     for section, group in sections.items():
         for uid, row in client.fetch(list(group), [f"BODY.PEEK[{section}]"]).items():
-            i, subtype, charset, encoding = group[uid]
+            i, subtype, charset, encoding, subject = group[uid]
             texts[str(uid)][i] = decode_text(
-                row[f"BODY[{section}]".encode()], subtype, charset, encoding
+                row[f"BODY[{section}]".encode()], subtype, charset, encoding, subject=subject
             )
     for msg in messages:
         msg["text"] = "\n\n".join(filter(None, texts[msg["id"]]))
@@ -274,7 +274,8 @@ def load_previews(client, previews):
         for uid, row in client.fetch(list(group), [f"BODY.PEEK[{section}]<0.1024>"]).items():
             latest, subtype, charset, encoding = group[uid]
             raw = row.get(f"BODY[{section}]<0>".encode(), b"")
-            latest["snippet"] = " ".join(decode_text(raw, subtype, charset, encoding).split())[:180]
+            text = decode_text(raw, subtype, charset, encoding, subject=latest["subject"])
+            latest["snippet"] = " ".join(text.split())[:180]
 
 
 def address_page(client, info, mailbox, page, search, email):

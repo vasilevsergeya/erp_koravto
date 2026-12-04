@@ -39,7 +39,7 @@ const { chromium } = require("playwright");
     }));
     const identity = {name: "Покупатель", display_name: "Покупатель", state: "waiting_us", order_numbers: [],
       inbound_seq: 1, unread_count: 0, updated_at: dates[2], customer_type: "retail", is_onec_customer: true,
-      client_number: "C-00123", phone_country: "US", customer_id: null, translation: {translate_outgoing: false}};
+      client_number: "C-00123", phone_country: "US", customer_id: null, translation: {translate_outgoing: false, translation_client_language: "de"}};
     const mail = {...identity, id: "email-1", chat_type: "email", email: buyer, linked_dialogs: [{id:"wa-1", channel:"whatsapp", label:"WA"}]};
     const chat = {...identity, id: "wa-1", chat_type: "whatsapp", phone:"+12025550123", linked_dialogs:[{id:mail.id,channel:"email",label:buyer}]};
     const contactsBefore = (prototype, count) => Array.from({length: count}, (_, i) => ({
@@ -162,6 +162,12 @@ const { chromium } = require("playwright");
     assert.equal(sends[0].text,"Ответ");
     assert.equal(sends[0].target_language,"original");
     assert.equal(sends[0].quoted_message_id,"0");
+    await page.locator(".crm-compose-actions").getByRole("button", {name:"Язык отправки"}).click();
+    await page.getByRole("menuitem", {name:"На языке клиента · немецкий", exact:true}).click();
+    await editor.fill("Test");
+    await editor.press("Control+Enter");
+    await page.waitForFunction(()=>document.querySelector(".crm-editor textarea")?.value==="");
+    assert.equal(sends[1].target_language,"client");
     const header=page.locator(".crm-thread-header");
     assert.equal(await header.getByLabel("Клиент 1С",{exact:true}).count(),1);
     async function checkLinkedRow(id) {
@@ -191,7 +197,8 @@ const { chromium } = require("playwright");
     await page.locator(".crm-compose-actions").getByRole("button",{name:"Язык отправки"}).click();
     await options.first().waitFor();
     const composerLanguages = await options.allTextContents();
-    assert.equal(composerLanguages.length, 22);
+    assert.equal(composerLanguages.length, 23);
+    assert.ok(composerLanguages.includes("На языке клиента · немецкий"));
     await page.keyboard.press("Escape");
     await page.locator(".ai-draft-toggle").click();
     const panel = page.locator(".ai-draft-panel");
@@ -213,10 +220,10 @@ const { chromium } = require("playwright");
     await page.waitForFunction(() => document.querySelector(".crm-language-menu")?.scrollTop > 0);
     await page.mouse.wheel(0, -1200);
     await page.waitForFunction(() => document.querySelector(".crm-language-menu")?.scrollTop === 0);
-    await page.getByRole("menuitem", {name:"русский", exact:true}).click();
-    await panel.getByRole("button",{name:"Отправить · русский"}).click();
+    await page.getByRole("menuitem", {name:"На языке клиента · немецкий", exact:true}).click();
+    await panel.getByRole("button",{name:"Отправить · немецкий"}).click();
     await page.waitForFunction(() => !document.querySelector(".ai-draft-panel"));
-    assert.deepEqual(draftSends, [{source_language:"en", target_language:"ru"}]);
+    assert.deepEqual(draftSends, [{source_language:"en", target_language:"client"}]);
 
     await header.getByLabel("Диалог в почте",{exact:true}).click();
     await page.waitForURL("**/mail?conversation=email-1");

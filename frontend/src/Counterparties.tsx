@@ -3,7 +3,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 
 type Account = { id: string | null; name: string; phone: string };
-export function Counterparties({ id, write }: { id: string; write: boolean }) {
+export function Counterparties({ id, write, checkedAt }: {
+  id: string;
+  write: boolean;
+  checkedAt?: string | null;
+}) {
   const [open, setOpen] = useState(false),
     [phone, setPhone] = useState("");
   const [found, setFound] = useState<Account[] | null>(null),
@@ -12,7 +16,7 @@ export function Counterparties({ id, write }: { id: string; write: boolean }) {
   const query = useQueryClient(),
     url = "/api/customers/" + id + "/counterparties";
   const accounts = useQuery({
-    queryKey: ["counterparties", id],
+    queryKey: ["counterparties", id, checkedAt],
     enabled: open,
     queryFn: () => api<Account[]>(url),
   });
@@ -57,9 +61,9 @@ export function Counterparties({ id, write }: { id: string; write: boolean }) {
       {open && (
         <>
           {accounts.data?.map((a) => (
-            <p key={a.id}>
+            <p key={a.id || a.phone}>
               {a.name}{" "}
-              {write && (
+              {write && a.id && (
                 <button disabled={busy} onClick={() => void link(a, false)}>
                   Отвязать
                 </button>

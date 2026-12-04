@@ -403,18 +403,21 @@ class AIAcceptance(unittest.TestCase):
         with SessionLocal() as db:
             self.assertFalse(auto_allowed(db, row, db.get(Conversation, self.cid)))
 
-    def test_human_flag_still_blocks_background_generation(self):
+    def test_supplier_mark_does_not_block_background_generation(self):
+        with SessionLocal.begin() as db:
+            conversation = db.get(Conversation, self.cid)
+            conversation.needs_human = True
+            conversation.human_reason = "запросить поставщиков"
+        row = self.generate()
+        self.assertEqual(row.state, "ready")
+        self.assertIsNone(row.auto_at)
         with SessionLocal() as db:
-            db.get(Conversation, self.cid).needs_human = True
-            db.commit()
-        with patch.object(OpenAIAdapter, "response", AsyncMock()) as response:
-            asyncio.run(process_draft({}, self.did))
-        response.assert_not_called()
+            self.assertTrue(db.get(Conversation, self.cid).needs_human)
+        self.assertEqual(self.client.patch("/api/conversations/" + self.cid, json={"needs_human":False}).status_code, 200)
         with SessionLocal() as db:
-            row = db.get(AIDraft, self.did)
-            self.assertEqual(row.state, "escalated")
-            self.assertFalse(row.body)
-            self.assertIsNone(row.auto_at)
+            conversation = db.get(Conversation, self.cid)
+            self.assertFalse(conversation.needs_human)
+            self.assertEqual(conversation.human_reason, "")
 
     def test_manual_regeneration_respects_disabled_ai(self):
         for global_off in (True, False):
