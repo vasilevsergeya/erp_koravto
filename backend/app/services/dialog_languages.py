@@ -32,7 +32,6 @@ COMMON_SINGLE_WORDS = {
     "hola": "es",
     "gracias": "es",
     "hello": "en",
-    "hi": "en",
     "thanks": "en",
     "thank": "en",
     "reply": "en",
@@ -41,14 +40,11 @@ COMMON_SINGLE_WORDS = {
     "price": "en",
     "shipping": "en",
     "yes": "en",
-    "okay": "en",
     "precio": "es",
-    "pedido": "es",
     "oui": "fr",
     "prix": "fr",
     "frage": "de",
     "preis": "de",
-    "hallo": "de",
     "danke": "de",
     "привет": "ru",
     "спасибо": "ru",
@@ -63,99 +59,17 @@ SUPPORTED_LANGUAGES = frozenset(
 VEHICLE_WORDS = frozenset(
     "kia hyundai renault mobis sportage tucson sonata elantra rio ceed accent santa fe arkana duster sorento crdi gdi awd sedan suv".split()
 )
+# Match complete expressions. Individual catalog words such as "filtro" and
+# greetings such as "hallo" occur in several of the supported languages.
 SHORT_TEXT_HINTS = {
-    "en": {
-        "hello",
-        "thanks",
-        "please",
-        "much",
-        "shipping",
-        "price",
-        "need",
-        "available",
-        "have",
-        "delivery",
-        "engine",
-        "brake",
-        "mirror",
-        "left",
-        "parts",
-        "stock",
-        "cost",
-    },
-    "es": {
-        "hola",
-        "gracias",
-        "necesito",
-        "pieza",
-        "piezas",
-        "coche",
-        "cuánto",
-        "cuanto",
-        "envío",
-        "quisiera",
-        "tienen",
-        "quiero",
-        "dos",
-        "pueden",
-        "necesita",
-        "para",
-        "este",
-        "pedido",
-        "cuesta",
-        "filtro",
-        "aceite",
-    },
-    "fr": {
-        "bonjour",
-        "merci",
-        "cherche",
-        "pièce",
-        "pièces",
-        "voiture",
-        "combien",
-        "envoi",
-        "voudrais",
-        "avez",
-        "commande",
-        "livraison",
-        "frein",
-        "plaquettes",
-    },
-    "de": {
-        "hallo",
-        "danke",
-        "brauche",
-        "ersatzteil",
-        "suche",
-        "möchte",
-        "kostet",
-        "bestellung",
-        "der",
-        "beträgt",
-        "preis",
-        "versand",
-        "bitte",
-        "lieferung",
-    },
-    "ru": {
-        "здравствуйте",
-        "мне",
-        "нужна",
-        "нужно",
-        "можете",
-        "пожалуйста",
-        "сколько",
-        "стоит",
-        "деталь",
-        "доставка",
-        "фильтр",
-        "масла",
-        "нужен",
-        "заказ",
-        "цена",
-    },
-    "ar": {"مرحبا", "السعر", "كم", "القطعة", "الشحن", "فلتر", "زيت"},
+    "en": ("how much", "do you have", "shipping cost", "i need"),
+    "es": ("cuánto cuesta", "cuanto cuesta", "filtro de aceite", "para mi coche", "me pueden", "quiero comprar"),
+    "fr": ("avez vous", "je cherche", "je voudrais", "quel est le prix", "plaquettes de frein"),
+    "de": ("was kostet", "haben sie", "auf lager", "preis bitte", "preis beträgt", "ich brauche", "können sie"),
+    "ru": ("сколько стоит", "есть ли", "в наличии", "фильтр масла", "мне нужна", "вы сможете"),
+    "ar": ("كم السعر", "فلتر زيت", "كم تكلفة", "هل يمكنني", "هل هذه"),
+    "nl": ("wat kost", "ik wil graag", "heeft u", "op voorraad"),
+    "pt": ("bom dia", "boa tarde", "quanto custa", "preciso de dois", "filtro de óleo"),
 }
 TRANSLITERATED_RUSSIAN = {
     "skolko",
@@ -186,14 +100,16 @@ def text_language(body):
     unique = set(words)
     if len(unique & TRANSLITERATED_RUSSIAN) >= 3:
         return "ru"
-    scores = sorted(
-        ((len(unique & hints), code) for code, hints in SHORT_TEXT_HINTS.items()), reverse=True
-    )
-    if scores[0][0] >= 2 and scores[0][0] > scores[1][0]:
-        return scores[0][1]
+    sample = " ".join(words)
+    padded = f" {sample} "
+    matches = [
+        code for code, phrases in SHORT_TEXT_HINTS.items()
+        if any(f" {phrase} " in padded for phrase in phrases)
+    ]
+    if matches:
+        return matches[0] if len(matches) == 1 else None
     if sum(map(len, words)) < 20:
         return None
-    sample = " ".join(words)
     # Model/part descriptions in Latin script are highly ambiguous without prose.
     if len(words) < 4 and sample.isascii():
         return None

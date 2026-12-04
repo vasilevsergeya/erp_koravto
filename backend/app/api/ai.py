@@ -44,6 +44,7 @@ from app.services.ai_config import BASE_PROMPT, AIConfig, config_version, settin
 from app.services.dialog_languages import Language, client_language, manager_language, source_for_send
 from app.services.dialog_summary import message_batches, summarize
 from app.services.outbox import emit
+from app.services.reply_templates import signed_template
 
 router = APIRouter(prefix="/api", tags=["ai"])
 
@@ -482,7 +483,10 @@ async def _send_draft(draft_id, body, user, db):
         raise HTTPException(
             422, {"code": "translation_values", "source": original_body, "translation": final}
         )
-    if not unchanged_template and row.policy.get("basis") and manager_text.strip():
+    if unchanged_template:
+        manager_text = signed_template(manager_text, user.name)
+        final = signed_template(final, user.name)
+    elif row.policy.get("basis") and manager_text.strip():
         signature = f"Best regards, {user.name} CRDI.ONLINE"
         manager_text=manager_text.rstrip().removesuffix(signature).rstrip()+"\n\n"+signature
         final=final.rstrip().removesuffix(signature).rstrip()+"\n\n"+signature

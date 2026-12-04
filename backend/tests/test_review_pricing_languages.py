@@ -36,6 +36,18 @@ def test_first_message_corpus():
     assert text_language("Minulla olisi kysymys tämän auton varaosan hinnasta.") is None
 
 
+def test_first_messages_across_related_languages():
+    corpus = json.loads((FIXTURES / "first_languages_multilingual.json").read_text())
+    assert set(corpus) == {"pt", "it", "uk", "pl", "tr", "nl", "id"}
+    for language, messages in corpus.items():
+        assert len(messages) == 5
+        for message in messages:
+            assert text_language(message) in (language, None), (language, message)
+    for shared_word in ("pedido", "hallo", "filtro", "para", "este", "dos"):
+        assert text_language(shared_word) is None
+    assert text_language("Bom dia, cuánto cuesta?") is None
+
+
 @pytest.mark.parametrize(
     "a,b",
     [

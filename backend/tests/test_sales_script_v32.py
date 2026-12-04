@@ -429,7 +429,10 @@ class TestSyntheticDialog:
                 )
                 assert direct.status_code in (200, 201)
                 with SessionLocal() as db:
-                    assert db.get(Message, direct.json()["id"]).delivery_body == "Amount USD 25."
+                    sender = db.get(User, setup.user).name
+                    assert db.get(Message, direct.json()["id"]).delivery_body == (
+                        f"Amount USD 25.\n\nBest regards, {sender} CRDI.ONLINE\n"
+                    )
         finally:
             setup.tearDown()
 
@@ -440,17 +443,22 @@ class TestSyntheticDialog:
     )
     @pytest.mark.parametrize("channel", ["whatsapp", "email"])
     def test_exact_canonical_delivery(self, client, reading, choice, channel):
+        from email import policy
+        from email.parser import BytesParser
+
         from app.services import ai
         from app.models import Customer
 
         setup = bilingual.BilingualAcceptance("runTest")
         setup.setUp()
-        canonical = "Amount USD 25.\nThank you.\n"
+        sender = "Zoë Kim"
+        signoff = f"Best regards, {sender} CRDI.ONLINE\n"
+        footer = "Sales team\nContact us by email." if reading == "en" else ""
         translations = {
-            "de": "Betrag 25 USD.",
-            "fr": "Montant de 25 USD.",
-            "it": "Importo 25 USD.",
-            "ru": "Сумма 25 долларов.",
+            "de": "Erstattung 25 USD. Bitte fordern Sie 25 USD an.  ",
+            "fr": "Remboursement de 25 USD. Demandez 25 USD.\n\n",
+            "it": "Rimborso di 25 USD. Richieda 25 USD.",
+            "ru": "Возврат 25 долларов. Запросите 25 долларов.",
         }
         calls = []
 
@@ -467,8 +475,12 @@ class TestSyntheticDialog:
                 db.get(User, setup.user).manager_language = reading
                 db.get(Conversation, setup.cid).assignee_id = setup.user
                 db.get(Conversation, setup.cid).chat_type = channel
-                db.get(User, setup.user).mail_signature = "Synthetic mail signature"
+                actor = db.get(User, setup.other)
+                actor.display_name, actor.manager_language, actor.mail_signature = sender, reading, footer
+                card = db.scalar(select(QuickReply).where(QuickReply.template_code == "T26"))
+                canonical = card.body.replace("[AMOUNT]", "25").replace("Hello!", "Hello Synthetic!")
                 customer = db.get(Customer, setup.customer)
+                customer.name_manual = True
                 customer.translation_client_language, customer.translate_outgoing = client, False
                 activate(db, "general", 1, None)
 
@@ -482,7 +494,7 @@ class TestSyntheticDialog:
                     language="en",
                     reason="",
                     client_language=client,
-                    basis={"templates": {"T33": 1}, "facts": [], "catalog_ttl_hours": 48},
+                    basis={"templates": {"T26": 1}, "facts": [], "catalog_ttl_hours": 48},
                 )
 
             with (
@@ -498,15 +510,18 @@ class TestSyntheticDialog:
                 assert panel["manager_text"] == translations.get(reading, canonical)
                 before = list(calls)
                 payload = {} if choice is None else {"target_language": choice}
-                reply = setup.client.post("/api/drafts/" + setup.did + "/send", json=payload)
+                path = "/api/drafts/" + setup.did + "/send"
+                if choice == "client":
+                    path += "-edited"
+                    payload["final_text"] = panel["manager_text"]
+                reply = setup.other_client.post(path, json=payload)
                 assert reply.status_code in (200, 201)
+                assert setup.other_client.post(path, json=payload).json()["id"] == reply.json()["id"]
                 target = client if choice == "client" else choice or reading
                 with SessionLocal() as db:
                     msg = db.get(Message, reply.json()["id"])
-                    assert (
-                        msg.delivery_target_language == target
-                        and msg.delivery_body == translations.get(target, canonical)
-                    )
+                    assert msg.delivery_target_language == target and msg.author_id == setup.other
+                    assert db.get(AIDraft, setup.did).body == canonical
                 from app.services.outbox import deliver_message
                 from app.integrations.mail_delivery import reply_message
 
@@ -520,7 +535,8 @@ class TestSyntheticDialog:
                     letter = reply_message(
                         "a@example.invalid", "b@example.invalid", message_id, parent, text
                     )
-                    wire.append(letter.get_content())
+                    received = BytesParser(policy=policy.default).parsebytes(letter.as_bytes())
+                    wire.append(received.get_content())
                     return {"messageId": uid()}
 
                 with (
@@ -529,7 +545,21 @@ class TestSyntheticDialog:
                     patch("app.services.mail_dialogs.deliver_mail", side_effect=mail),
                 ):
                     asyncio.run(deliver_message({"redis": AsyncMock()}, reply.json()["id"]))
-                assert wire == [translations.get(target, canonical)]
+                assert len(wire) == 1
+                delivered = wire[0]
+                unsigned = translations.get(target, canonical)
+                # Compare the entire body, including trailing spaces and newlines, before the signatures.
+                assert delivered[:len(unsigned)] == unsigned
+                padding = {"en": "\n", "fr": ""}.get(target, "\n\n")
+                mail_footer = "\n\n" + footer if channel == "email" and footer else ""
+                assert delivered[len(unsigned):] == padding + signoff + mail_footer
+                assert delivered.count(signoff) == 1
+                if target == "en":
+                    quick = setup.other_client.post("/api/reply-templates/T26/render", json={
+                        "version": 1, "conversation_id": setup.cid, "values": {"amount": "25"},
+                    })
+                    assert quick.status_code == 200
+                    assert delivered == quick.json()["text"] + mail_footer
                 assert calls == (before + ["it"] if choice == "it" else before)
                 assert sorted(calls) == sorted({client, reading, target} - {"en"})
         finally:

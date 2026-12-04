@@ -73,6 +73,12 @@ def value_for(key, values):
     return value
 
 
+def signed_template(body, sender_name):
+    # Keep every character of the rendered or translated body, including trailing whitespace.
+    separator = "" if body.endswith("\n\n") else "\n" if body.endswith("\n") else "\n\n"
+    return f"{body}{separator}Best regards, {sender_name} CRDI.ONLINE\n"
+
+
 def render(code, body, values, groups, customer_name="", sender_name=""):
     spec = layout(code, body)
     if len(groups) != len(spec["groups"]) or any(not group for group in groups):
@@ -99,7 +105,7 @@ def render(code, body, values, groups, customer_name="", sender_name=""):
     if customer_name and result.startswith("Hello!"):
         result = "Hello " + customer_name + "!" + result[len("Hello!"):]
     if sender_name:
-        result = result.rstrip("\n") + f"\n\nBest regards, {sender_name} CRDI.ONLINE\n"
+        result = signed_template(result, sender_name)
     if UNFILLED.search(result):
         raise ValueError("В тексте осталась незаполненная метка")
     return result
