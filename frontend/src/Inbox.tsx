@@ -1698,7 +1698,8 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                   key={"quick-replies:" + c.id}
                   conversation={c}
                   text={message}
-                  onInsert={setMessage}
+                  sourceLanguage={sourceLanguage}
+                  onInsert={(value,language)=>{setMessage(value);if(language)setSourceLanguage(language);}}
                 />
               )}
             </div>

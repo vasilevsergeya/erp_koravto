@@ -35,7 +35,7 @@ def describe(row):
 
 @router.get("")
 def replies(user=Depends(current_user), db: Session = Depends(get_db)):
-    return [describe(row) for row in db.scalars(select(QuickReply).order_by(QuickReply.title))]
+    return [describe(row) for row in db.scalars(select(QuickReply).where(QuickReply.template_code.is_(None)).order_by(QuickReply.title))]
 
 
 @router.post("")
@@ -53,7 +53,7 @@ def create(body: ReplyInput, user=Depends(admin_user), db: Session = Depends(get
 def update(
     reply_id: str, body: ReplyInput, user=Depends(admin_user), db: Session = Depends(get_db)
 ):
-    row = db.scalar(select(QuickReply).where(QuickReply.id == reply_id).with_for_update())
+    row = db.scalar(select(QuickReply).where(QuickReply.id == reply_id, QuickReply.template_code.is_(None)).with_for_update())
     if not row:
         raise HTTPException(404, "Быстрый ответ не найден")
     if row.version != body.version:
@@ -68,7 +68,7 @@ def update(
 
 @router.delete("/{reply_id}")
 def remove(reply_id: str, version: int, user=Depends(admin_user), db: Session = Depends(get_db)):
-    row = db.scalar(select(QuickReply).where(QuickReply.id == reply_id).with_for_update())
+    row = db.scalar(select(QuickReply).where(QuickReply.id == reply_id, QuickReply.template_code.is_(None)).with_for_update())
     if not row:
         raise HTTPException(404, "Быстрый ответ не найден")
     if row.version != version:
