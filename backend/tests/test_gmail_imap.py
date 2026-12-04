@@ -20,8 +20,8 @@ BUYER = "purchase@example.test"
 FAKE = "ABCD EFGH IJKL MNOP"
 
 
-def wire_metadata(uid, sender, recipient, labels=b"", tid=123):
-    headers = f"From: {sender}\r\nTo: {recipient}\r\nSubject: Parts\r\n\r\n".encode()
+def wire_metadata(uid, sender, recipient, labels=b"", tid=123, subject="Parts"):
+    headers = f"From: {sender}\r\nTo: {recipient}\r\nSubject: {subject}\r\n\r\n".encode()
     # Use real IMAP response parsing, including multipart structure and IMAP literals.
     structure = (
         b'(("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "BASE64" 40 1)'
@@ -44,6 +44,25 @@ def wire_metadata(uid, sender, recipient, labels=b"", tid=123):
 
 
 class GmailImapTests(unittest.IsolatedAsyncioTestCase):
+    def test_forward_body_and_preview_include_the_outlook_original(self):
+        body = "From: Supplier\nSent: Friday\nTo: Buyer\nSubject: Parts\n\nOriginal offer."
+        row = wire_metadata(12, BUYER, BOX, subject="FW: Parts")
+        client = MagicMock()
+        client.search.return_value = [12]
+
+        def fetch(ids, fields):
+            if "BODYSTRUCTURE" in fields:
+                return {12: row}
+            key = b"BODY[1]<0>" if "<0." in fields[0] else b"BODY[1]"
+            return {12: {key: base64.b64encode(body.encode())}}
+
+        client.fetch.side_effect = fetch
+        info = {b"UIDNEXT": 13, b"UIDVALIDITY": 21}
+        dialog = address_page(client, info, BOX, "", "", BUYER)["messages"][0]
+        self.assertEqual(dialog["text"], body)
+        self.assertEqual(dialog["attachments"], ["parts.pdf"])
+        self.assertIn("Original offer.", list_threads(client, info, BOX, "", "")["threads"][0]["snippet"])
+
     async def test_read_threads_search_attachments_contacts_and_seen(self):
         rows = {12: wire_metadata(12, BUYER, BOX), 13: wire_metadata(13, BOX, BUYER, b"\\Sent")}
         info = {b"UIDNEXT": 14, b"UIDVALIDITY": 21}

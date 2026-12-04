@@ -1,4 +1,4 @@
-"""Extract the author's contribution when displaying a received email."""
+"""Extract the visible contribution of a reply or an intentional forward."""
 
 import re
 from html.parser import HTMLParser
@@ -20,6 +20,11 @@ _FLAT_REPLY = re.compile(
     re.I,
 )
 _ORIGINAL = re.compile(r"^[-–]{2,}\s*(?:original message|исходное сообщение)\s*[-–]{2,}$", re.I)
+_FORWARD_SUBJECT = re.compile(r"^\s*(?:fwd?|wg|tr|пересылка|переадр)\s*:", re.I)
+_FORWARD_MARKER = re.compile(
+    r"(?:[-–]{2,}\s*(?:forwarded message|пересылаемое сообщение)\s*[-–]{2,}"
+    r"|begin forwarded message:|начало переадресованного сообщения:)", re.I,
+)
 _FROM = re.compile(r"^(?:from|от|de|von)\s*:", re.I)
 _SENT = re.compile(r"^(?:sent|date|отправлено|дата|envoyé|gesendet|enviado)\s*:", re.I)
 _TO = re.compile(r"^(?:to|кому|à|an|para)\s*:", re.I)
@@ -52,6 +57,10 @@ def outlook_history(lines, i):
     )
 
 
+def normalized_text(lines):
+    return re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", "\n".join(lines)).strip()
+
+
 def authored_text(body):
     lines = body.splitlines()
     kept: list[str] = []
@@ -63,6 +72,9 @@ def authored_text(body):
                 kept.append("")
             continue
         stripped = line.strip()
+        if _FORWARD_MARKER.fullmatch(stripped):
+            kept.extend(lines[i:])
+            break
         if _ORIGINAL.fullmatch(stripped):
             following = next((lines[j] for j in range(i + 1, len(lines)) if lines[j].strip()), "")
             if _QUOTED.match(following):
@@ -73,7 +85,7 @@ def authored_text(body):
                 kept.pop()
             break
         kept.append(line)
-    return re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", "\n".join(kept)).strip()
+    return normalized_text(kept)
 
 
 class MailHTML(HTMLParser):
@@ -81,8 +93,11 @@ class MailHTML(HTMLParser):
     quote_classes = {"gmail_quote", "gmail_quote_container", "yahoo_quoted", "protonmail_quote"}
     attribution_classes = {"gmail_attr", "moz-cite-prefix"}
 
-    def __init__(self):
+    def __init__(self, *, forwarded=False, detect_wrapped_forward=True):
         super().__init__()
+        self.forwarded = forwarded
+        self.detect_wrapped_forward = detect_wrapped_forward
+        self.check_quote_start = False
         self.text: list[str] = []
         self.hidden_tag = ""
         self.hidden_depth = 0
@@ -98,12 +113,14 @@ class MailHTML(HTMLParser):
         quoted = tag == "blockquote" or (container and bool(classes & self.quote_classes))
         if (
             tag in {"head", "script", "style"}
-            or quoted
-            or (container and classes & self.attribution_classes)
+            or (not self.forwarded and (quoted or (container and classes & self.attribution_classes)))
         ):
             self.hidden_tag, self.hidden_depth = tag, 1
             if quoted:
                 self.text.append("\n>\n")
+                # Gmail wraps both replies and forwards in gmail_quote. Only a
+                # forwarding delimiter at the start of that wrapper identifies a forward.
+                self.check_quote_start = self.detect_wrapped_forward and bool(classes & self.quote_classes)
         elif tag == "br" or tag in self.blocks:
             self.text.append("\n")
 
@@ -113,25 +130,38 @@ class MailHTML(HTMLParser):
                 self.hidden_depth -= 1
                 if not self.hidden_depth:
                     self.hidden_tag = ""
+                    self.check_quote_start = False
         elif tag in self.blocks:
             self.text.append("\n")
 
     def handle_data(self, data):
+        if self.check_quote_start and data.strip():
+            self.check_quote_start = False
+            if _FORWARD_MARKER.fullmatch(data.strip()):
+                self.hidden_tag, self.hidden_depth = "", 0
         if not self.hidden_tag:
+            if _FORWARD_MARKER.fullmatch(data.strip()):
+                self.forwarded = True
             self.text.append(data)
 
 
-def visible_mail_text(body, *, html=False):
+def visible_mail_text(body, *, html=False, subject=""):
+    forwarded = bool(_FORWARD_SUBJECT.match(subject))
     if html:
-        parser = MailHTML()
+        parser = MailHTML(
+            forwarded=forwarded,
+            detect_wrapped_forward=not re.match(r"^\s*(?:re|aw|sv|ответ)\s*:", subject, re.I),
+        )
         parser.feed(body)
         parser.close()
         body = "".join(parser.text)
-    return authored_text(body)
+    return normalized_text(body.splitlines()) if forwarded else authored_text(body)
 
 
-def gmail_snippet(body):
+def gmail_snippet(body, *, subject=""):
     # The API has no line boundaries in some snippets. Only cut at a clear reply marker.
+    if _FORWARD_SUBJECT.match(subject):
+        return normalized_text(body.splitlines())
     text = authored_text(body)
     boundary = _FLAT_REPLY.search(text)
     return text[: boundary.start()].rstrip() if boundary else text
