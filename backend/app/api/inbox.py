@@ -404,6 +404,19 @@ def conversation_listing(
         .scalar_subquery()
     )
     activity = func.coalesce(last_visible_at, Conversation.created_at)
+    if medium == "chat" and state == "waiting_us":
+        first_unanswered = (
+            visible_dialog_messages(Conversation.id, user.id)
+            .with_only_columns(func.min(Message.created_at))
+            .where(
+                Message.direction == "in",
+                Message.inbound_seq > Conversation.answered_seq,
+                Message.deleted.is_(False),
+            )
+            .correlate(Conversation)
+            .scalar_subquery()
+        )
+        activity = func.coalesce(first_unanswered, activity)
     return query, (activity.asc() if sort == "oldest" else activity.desc(), Conversation.id)
 
 
