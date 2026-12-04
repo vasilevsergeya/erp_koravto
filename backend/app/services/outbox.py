@@ -8,6 +8,7 @@ from datetime import timedelta
 
 from sqlalchemy import select, text, update
 
+from app.services.reply_templates import has_unfilled
 from app.core.config import config
 from app.core.db import SessionLocal
 from app.core.security import file_signer
@@ -16,6 +17,7 @@ from app.integrations.channels.wazzup import IntegrationError, WazzupAdapter
 from app.models import Conversation, DeliveryReceipt, Message, now, uid
 
 ERRORS = {
+    "unfilled_template": "Заполните все метки шаблона перед отправкой.",
     "gmail_auth": "Проверьте подключение Gmail и право отправки.",
     "gmail_rejected": "Gmail отклонил отправку письма.",
     "gmail_unknown": "Ответ Gmail не получен. Проверьте папку «Отправленные» перед повтором.",
@@ -98,6 +100,11 @@ async def deliver_message(ctx, message_id):
                 .execution_options(populate_existing=True)
             )
             if not msg or msg.status not in ("queued", "retry"):
+                return
+            if has_unfilled(msg.body, msg.delivery_body):
+                msg.status, msg.error_code, msg.next_attempt_at = "error", "unfilled_template", None
+                db.commit()
+                emit(conversations=[msg.conversation_id])
                 return
             if msg.author_type == "ai" and not msg.send_started_at:
                 from app.models import AIDraft

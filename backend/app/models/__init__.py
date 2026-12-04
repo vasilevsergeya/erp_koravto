@@ -482,9 +482,19 @@ class UserAccessToken(Base):
 class QuickReply(Base):
     __tablename__ = "quick_replies"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    template_code: Mapped[str | None] = mapped_column(String(12), unique=True)
     title: Mapped[str] = mapped_column(String(100))
     body: Mapped[str] = mapped_column(Text)
     version: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class QuickReplyRevision(Base):
+    __tablename__ = "quick_reply_revisions"
+    reply_id: Mapped[str] = mapped_column(ForeignKey("quick_replies.id"), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    snapshot: Mapped[dict] = mapped_column(JSONB)
+    author_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 class IntegrationHealth(Base):

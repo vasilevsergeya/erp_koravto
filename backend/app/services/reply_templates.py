@@ -1,0 +1,124 @@
+"""Approved English quick replies. Only declared slots may change during rendering."""
+import json
+import re
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+
+from sqlalchemy import select, text
+
+from app.models import QuickReply, QuickReplyRevision
+
+SEED = Path(__file__).resolve().parents[1] / "template_data" / "replies_v1.json"
+SLOTS = {
+    "[ORDER NUMBER]": "order_no", "[PART NUMBER]": "part_no", "[DATE]": "date",
+    "[AMOUNT]": "amount", "[PRICE]": "amount", "[TRACKING NUMBER]": "tracking",
+    "[L × W × H cm]": "dimensions", "[DESCRIPTION]": "description", "[QTY]": "qty",
+    "[today / tomorrow / on Monday]": "ship_day",
+    "[ENGINE / TRANSMISSION / PART NUMBER]": "item", "[PRODUCT LINK]": "product_link",
+    "[DATE / WITHIN X BUSINESS DAYS]": "date_or_days",
+}
+BRACES = set(SLOTS.values()) | {"days", "client_name", "manager_name", "имя", "номер_заказа"}
+UNFILLED = re.compile("|".join(map(re.escape, SLOTS)) + r"|\{\s*(?:" +
+                      "|".join(map(re.escape, sorted(BRACES))) + r")\s*\}", re.I)
+BRACKET = re.compile(r"\[[^\]\n]+\]")
+REPEATS = {"T24": 1, "T39": 2, "T40": 1}
+DAYS = {"on " + day for day in ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")}
+
+
+def has_unfilled(*texts):
+    return any(UNFILLED.search(value) for value in texts if value)
+
+
+def layout(code, body):
+    """Describe scalar slots and each independent repeated list in source order."""
+    fields, groups = [], []
+    previous = None
+    for line in body.splitlines():
+        tags = BRACKET.findall(line)
+        if any(tag not in SLOTS for tag in tags):
+            raise ValueError("В тексте есть неизвестная метка")
+        keys = list(dict.fromkeys(SLOTS[tag] for tag in tags))
+        if code in REPEATS and line.startswith("•") and keys:
+            if previous != line:
+                groups.append(keys)
+            previous = line
+        else:
+            previous = None
+            fields.extend(keys)
+    if len(groups) != REPEATS.get(code, 0):
+        raise ValueError("Проверьте строки списка позиций")
+    return {"fields": list(dict.fromkeys(fields)), "groups": groups}
+
+
+def value_for(key, values):
+    def field(name):
+        return str(values.get(name, "")).strip()
+
+    if key == "date_or_days":
+        date, days = field("date"), field("days")
+        if bool(date) == bool(days) or (days and not re.fullmatch(r"[1-9][0-9]*", days)):
+            raise ValueError("Укажите дату или число рабочих дней")
+        return "on " + date if date else f"within {days} business days"
+    value = field(key)
+    if not value or UNFILLED.search(value) or any(c in value for c in "\n\r"):
+        raise ValueError(f"Заполните поле {key}")
+    if key == "amount" and not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
+        raise ValueError("Укажите сумму в USD, дробную часть отделите точкой")
+    if key == "qty" and not re.fullmatch(r"[1-9][0-9]*", value):
+        raise ValueError("Количество должно быть целым положительным числом")
+    if key == "ship_day" and value not in {"today", "tomorrow"} | DAYS:
+        raise ValueError("Выберите день отправки")
+    if key == "product_link" and (urlsplit(value).scheme not in {"http", "https"} or not urlsplit(value).netloc):
+        raise ValueError("Укажите полный адрес карточки товара")
+    return value
+
+
+def render(code, body, values, groups, customer_name="", sender_name=""):
+    spec = layout(code, body)
+    if len(groups) != len(spec["groups"]) or any(not group for group in groups):
+        raise ValueError("Добавьте хотя бы одну позицию в каждый список")
+    def fill(line, fields):
+        def substitute(match):
+            value = value_for(SLOTS[match[0]], fields)
+            if code in {"T34", "T38"} and match[0] == "[PART NUMBER]" and line[:match.start()].endswith("?q="):
+                return quote(value, safe="")
+            return value
+        return BRACKET.sub(substitute, line)
+
+    lines, group_index, previous = [], 0, None
+    for line in body.splitlines(keepends=True):
+        if code in REPEATS and line.startswith("•") and BRACKET.search(line):
+            if line != previous:
+                lines.extend(fill(line, row) for row in groups[group_index])
+                group_index += 1
+            previous = line
+        else:
+            lines.append(fill(line, values))
+            previous = None
+    result = "".join(lines)
+    if customer_name and result.startswith("Hello!"):
+        result = "Hello " + customer_name + "!" + result[len("Hello!"):]
+    if sender_name:
+        result = result.rstrip("\n") + f"\n\nBest regards, {sender_name} CRDI.ONLINE\n"
+    if UNFILLED.search(result):
+        raise ValueError("В тексте осталась незаполненная метка")
+    return result
+
+
+def import_templates(db):
+    # The migration and manual repeat imports share the same transaction lock.
+    db.execute(text("SELECT pg_advisory_xact_lock(734061)"))
+    existing = set(db.scalars(select(QuickReply.template_code).where(QuickReply.template_code.is_not(None))))
+    added = 0
+    for record in json.loads(SEED.read_text(encoding="utf-8")):
+        code = record["code"]
+        if code in existing:
+            continue
+        layout(code, record["body"])
+        row = QuickReply(template_code=code, title=record["title"], body=record["body"], version=1)
+        db.add(row)
+        db.flush()
+        db.add(QuickReplyRevision(reply_id=row.id, version=1, snapshot=record))
+        added += 1
+    db.flush()
+    return added

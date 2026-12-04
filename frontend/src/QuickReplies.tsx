@@ -12,6 +12,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { api, type Conversation } from "./api";
 import "./v1-i18n";
+import { useTemplates, TemplateFill } from "./ReplyTemplates";
 
 type Reply = { id: string; title: string; body: string; version: number };
 const fail = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -139,14 +140,19 @@ export function QuickReplySettings() {
 export function QuickReplyPicker({
   conversation,
   text,
+  sourceLanguage,
   onInsert,
 }: {
   conversation: Conversation;
   text: string;
-  onInsert: (text: string) => void;
+  sourceLanguage: string;
+  onInsert: (text: string, language?: string) => void;
 }) {
   const { t } = useTranslation("v1");
   const data = useReplies();
+  const templates = useTemplates();
+  const [fillCode,setFillCode]=useState<string|null>(null);
+  const item=templates.data?.find(r=>r.code===fillCode);
   const [open, setOpen] = useState(false),
     [selected, setSelected] = useState<string | null>(null),
     [order, setOrder] = useState<string | null>(null);
@@ -165,8 +171,9 @@ export function QuickReplyPicker({
   const slash = text.startsWith("/") && !text.includes("\n");
   const search = slash ? text.slice(1).toLocaleLowerCase() : "";
   return (
+    <>
     <Popover
-      opened={open || slash}
+      opened={!fillCode && (open || slash)}
       onChange={(value) => {
         setOpen(value);
         if (!value && slash) onInsert("");
@@ -192,12 +199,15 @@ export function QuickReplyPicker({
           searchable
           label={t("quickReplies")}
           value={selected}
-          data={(data.data || [])
+          data={[...(data.data || []).map(r=>({ id:r.id, title:r.title })), ...(templates.data||[]).map(r=>({id:r.code,title:r.code+" · "+r.title+" · "+r.kind+(r.review?" · Проверить":"")}))]
             .filter(
               (r) => !search || r.title.toLocaleLowerCase().includes(search),
             )
             .map((r) => ({ value: r.id, label: r.title }))}
           onChange={(v) => {
+            if (templates.data?.some(r=>r.code===v)) {
+              setFillCode(v); setOpen(false); setSelected(null); return;
+            }
             setSelected(v);
             setOrder(
               conversation.order_numbers.length === 1
@@ -234,6 +244,7 @@ export function QuickReplyPicker({
             </Button>
           </>
         )}
+        {templates.error && <Alert color="red">{fail(templates.error)}</Alert>}
         {data.error && <Alert color="red">{fail(data.error)}</Alert>}
         <Button
           size="xs"
@@ -247,5 +258,11 @@ export function QuickReplyPicker({
         </Button>
       </Popover.Dropdown>
     </Popover>
+    {item && <TemplateFill key={item.code} item={item} conversation={conversation} sourceLanguage={sourceLanguage}
+      onClose={()=>setFillCode(null)} onInsert={(value,language)=>{
+        if (!slash && text.trim() && sourceLanguage!==language) return;
+        onInsert((slash || !text ? "" : text+"\n")+value,language);setFillCode(null);setOpen(false);
+      }} lockLanguage={!slash && !!text.trim()}/>}
+    </>
   );
 }

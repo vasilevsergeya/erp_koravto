@@ -55,6 +55,7 @@ from app.services.mail_dialogs import channel_links, connected_channel
 from app.services.message_content import rich_content
 from app.services.onec_customers import connection_settings, customer_snapshot, refresh_customer
 from app.services.outbox import emit, error_text
+from app.services.reply_templates import has_unfilled
 from app.services.storage import MAX_FILE_SIZE, read_file, save_file
 
 router = APIRouter(prefix="/api", tags=["inbox"])
@@ -631,6 +632,8 @@ def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None):
                 409, "Содержание отправки изменилось. Обновите диалог перед повтором."
             )
         return existing
+    if not body.is_private_note and has_unfilled(body.text, prepared[0] if prepared else None, new_subject, user.mail_signature if mail else None):
+        raise HTTPException(422, "Заполните все метки шаблона перед отправкой")
     if not body.text.strip() and not body.attachment_id:
         raise HTTPException(400, "Введите текст или выберите файл")
     attachment = db.get(Attachment, body.attachment_id) if body.attachment_id else None
@@ -1013,6 +1016,8 @@ def retry(message_id: str, body: RetryInput, user=Depends(writer), db: Session =
         )
     if msg.send_started_at and now() - msg.send_started_at < timedelta(seconds=65):
         raise HTTPException(409, "Подождите минуту после предыдущей попытки")
+    if msg.error_code == "unfilled_template" or has_unfilled(msg.body, msg.delivery_body):
+        raise HTTPException(422, "Заполните все метки шаблона и отправьте исправленный текст")
     msg.status, msg.error_code = "queued", None
     msg.send_started_at, msg.send_attempts, msg.next_attempt_at = None, 0, now()
     db.add(AuditEvent(user_id=user.id, action="message.retry_confirmed", target=msg.id))
