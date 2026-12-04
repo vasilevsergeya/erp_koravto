@@ -450,6 +450,41 @@ class DialogWorkflowTests(unittest.TestCase):
         self.assertEqual(found, [ids[1], ids[0]])
         self.assertEqual(next(r for r in rows if r["id"] == ids[0])["last_message"], "Visible")
 
+    def test_waiting_mail_sort_matches_visible_time_and_link_position(self):
+        first, second = uid(), uid()
+        start = now() - timedelta(hours=5)
+        with SessionLocal() as db:
+            for cid in (first, second):
+                db.add(Conversation(
+                    id=cid, channel_id=self.channel, chat_id=cid + "@example.test",
+                    chat_type="email", state="waiting_us", unread_count=2, inbound_seq=2,
+                ))
+            db.flush()
+            for cid, seq, hour in ((first, 1, 0), (first, 2, 3), (second, 1, 1), (second, 2, 4)):
+                letter = Message(
+                    conversation_id=cid, channel_id=self.channel, external_id=uid(),
+                    direction="in", author_type="customer", inbound_seq=seq,
+                    created_at=start + timedelta(hours=hour),
+                )
+                db.add(letter)
+                if cid == second and seq == 2:
+                    db.flush()
+                    db.add(MessageHidden(user_id=self.user, message_id=letter.id))
+            db.commit()
+        with patch("app.api.inbox.connected_channel", return_value=self.channel):
+            for client, newest in (
+                (self.client, [first, second]), (self.other_client, [second, first]),
+            ):
+                for sort, expected in (("newest", newest), ("oldest", newest[::-1])):
+                    with self.subTest(hidden=client is self.client, sort=sort):
+                        params = {"medium": "email", "state": "waiting_us", "sort": sort}
+                        rows = client.get("/api/conversations", params=params).json()
+                        self.assertEqual([row["id"] for row in rows], expected)
+                        times = [row["updated_at"] for row in rows]
+                        self.assertEqual(times, sorted(times, reverse=sort == "newest"))
+                        position = client.get(f"/api/conversations/{first}/position", params=params)
+                        self.assertEqual(position.json(), {"position": expected.index(first)})
+
     def test_translation_preserves_original_blocks_delivery_and_caches_history(self):
         self.client.put("/api/me/language", json={"language": "ru"})
         profile = self.client.get("/api/customers/" + self.customer).json()

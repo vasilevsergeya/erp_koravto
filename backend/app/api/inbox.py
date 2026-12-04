@@ -89,19 +89,6 @@ def pending_draft():
     )
 
 
-def last_activity():
-    return (
-        select(func.max(Message.timeline_at))
-        .where(
-            Message.conversation_id == Conversation.id,
-            Message.is_private_note.is_(False),
-            Message.author_type != "system",
-        )
-        .correlate(Conversation)
-        .scalar_subquery()
-    )
-
-
 def customer_cards(db, customer_ids):
     number = (
         select(func.min(CustomerNumber.number))
@@ -125,6 +112,15 @@ def visible_to_user(user_id):
     )
 
 
+def visible_dialog_messages(conversation_id, user_id):
+    return select(Message).where(
+        Message.conversation_id == conversation_id,
+        Message.is_private_note.is_(False),
+        Message.author_type != "system",
+        visible_to_user(user_id),
+    )
+
+
 def describe_conversation(c, db, user_id=None, *, cards=None, onec_settings=None, links=None):
     onec_settings = onec_settings or connection_settings(db)
     onec = customer_snapshot(c, db, settings=onec_settings)
@@ -137,13 +133,7 @@ def describe_conversation(c, db, user_id=None, *, cards=None, onec_settings=None
     if profile and profile.name_manual:
         customer_name = profile.name
     last = db.scalar(
-        select(Message)
-        .where(
-            Message.conversation_id == c.id,
-            Message.is_private_note.is_(False),
-            Message.author_type != "system",
-            visible_to_user(user_id),
-        )
+        visible_dialog_messages(c.id, user_id)
         .order_by(Message.timeline_at.desc(), Message.id.desc())
         .limit(1)
     )
@@ -407,17 +397,21 @@ def conversation_listing(
                 )
             )
         query = query.where(or_(*conditions))
-    activity = func.coalesce(last_activity(), Conversation.created_at)
-    if state == "waiting_us":
+    last_visible_at = (
+        visible_dialog_messages(Conversation.id, user.id)
+        .with_only_columns(func.max(Message.timeline_at))
+        .correlate(Conversation)
+        .scalar_subquery()
+    )
+    activity = func.coalesce(last_visible_at, Conversation.created_at)
+    if medium == "chat" and state == "waiting_us":
         first_unanswered = (
-            select(func.min(Message.created_at))
+            visible_dialog_messages(Conversation.id, user.id)
+            .with_only_columns(func.min(Message.created_at))
             .where(
-                Message.conversation_id == Conversation.id,
                 Message.direction == "in",
                 Message.inbound_seq > Conversation.answered_seq,
                 Message.deleted.is_(False),
-                Message.is_private_note.is_(False),
-                Message.author_type != "system",
             )
             .correlate(Conversation)
             .scalar_subquery()
