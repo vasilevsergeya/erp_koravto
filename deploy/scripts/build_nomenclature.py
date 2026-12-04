@@ -7,6 +7,7 @@ The destination directory must exist. A successful build atomically replaces the
 import argparse
 import os
 import sqlite3
+import sys
 import tempfile
 from contextlib import closing
 from pathlib import Path
@@ -49,7 +50,35 @@ def preserve_other_makes(db, output):
     """)
 
 
-def build(catalog: Path, estimates: Path, output: Path):
+def restore_markups(db, pricing_formula):
+    """Apply the saved markups to the new purchase prices after all makes are present."""
+    if not db.execute("PRAGMA previous.table_info(catalog_pricing)").fetchall():
+        return
+    saved = db.execute("SELECT formula FROM previous.catalog_pricing WHERE id=1").fetchone()
+    if saved is None:
+        return
+
+    # The catalog builder also runs outside the backend container.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend"))
+    from app.services.parts_pricing import SaleFormula
+
+    expression = pricing_formula if pricing_formula is not None else saved[0]
+    formula = SaleFormula.parse(expression)
+    db.execute("INSERT INTO catalog_pricing(id, formula) VALUES (1, ?)", (expression,))
+    rows = db.execute("""
+        SELECT a.part_number, a.nomenclature_type, a.price_krw, p.extra_markup_krw
+        FROM previous.articles p JOIN articles a USING(part_number, nomenclature_type)
+        WHERE p.extra_markup_krw <> 0
+    """).fetchall()
+    for number, item_type, purchase, markup in rows:
+        price = formula.sale_usd(purchase + markup) if purchase and purchase > 0 else None
+        db.execute("""
+            UPDATE articles SET extra_markup_krw=?, sale_price_usd=?
+            WHERE part_number=? AND nomenclature_type=?
+        """, (markup, price, number, item_type))
+
+
+def build(catalog: Path, estimates: Path, output: Path, pricing_formula: str | None = None):
     if output.resolve() in {catalog.resolve(), estimates.resolve()}:
         raise ValueError("Output must be separate from both source files")
     fd, temporary = tempfile.mkstemp(dir=output.parent, suffix=".sqlite.tmp")
@@ -79,6 +108,8 @@ def build(catalog: Path, estimates: Path, output: Path):
             db.executescript(Path(__file__).with_name("nomenclature_types.sql").read_text())
             db.executescript(Path(__file__).with_name("nomenclature_keys.sql").read_text())
             db.executescript("""
+                ALTER TABLE articles ADD COLUMN extra_markup_krw INTEGER NOT NULL DEFAULT 0;
+                CREATE TABLE catalog_pricing (id INTEGER PRIMARY KEY CHECK(id=1), formula TEXT NOT NULL);
                 BEGIN;
                 INSERT INTO models(brand,model_code,name_en,name_ko,year)
                 SELECT brand,model_code,MAX(NULLIF(TRIM(car_model_EN),'')),
@@ -123,6 +154,7 @@ def build(catalog: Path, estimates: Path, output: Path):
                 raise ValueError("Catalog validation failed")
             if output.exists():
                 preserve_other_makes(db, output)
+                restore_markups(db, pricing_formula)
                 parts, models, links = db.execute("""
                     SELECT (SELECT COUNT(*) FROM articles), (SELECT COUNT(*) FROM models),
                            (SELECT COUNT(*) FROM article_models)
@@ -141,5 +173,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("catalog", "estimates", "output"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--pricing-formula", help="Current ERP formula for previously marked-up articles")
     args = parser.parse_args()
-    build(args.catalog, args.estimates, args.output)
+    build(args.catalog, args.estimates, args.output, args.pricing_formula)

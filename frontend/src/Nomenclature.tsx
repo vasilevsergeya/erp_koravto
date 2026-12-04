@@ -8,7 +8,7 @@ import "./nomenclature.css";
 
 type Part = {
   part_number: string; nomenclature_type: string; english_name: string | null; korean_name: string | null;
-  price_krw: number | null; sale_price_usd: number | null; hs_code: string | null;
+  price_krw: number | null; extra_markup_krw: number; sale_price_usd: number | null; hs_code: string | null;
   net_weight_kg: number | null; length_cm: number | null; width_cm: number | null;
   height_cm: number | null; cube_volume_cm3: number | null; model_count: number; newest_year: number | null;
 };
@@ -18,7 +18,7 @@ type Page = { items: Part[]; next: string | null; next_type: string | null };
 const labels = {
   ru: {
     unit: "шт.",
-    fields: ["Артикул", "Тип", "Наименование EN", "Наименование KO", "Закупочная цена, ₩", "Цена, USD", "HS-код", "Вес, кг", "Размеры Д × Ш × В, см", "Совместимых моделей", "Год новейшей модели"],
+    fields: ["Артикул", "Тип", "Наименование EN", "Наименование KO", "Закупочная цена, ₩", "Доп. наценка, ₩", "Цена, USD", "HS-код", "Вес, кг", "Размеры Д × Ш × В, см", "Совместимых моделей", "Год новейшей модели"],
     search: "Поиск по артикулу", placeholder: "Артикул целиком или первые символы",
     empty: "Артикулы не найдены", loading: "Загрузка…", error: "Не удалось загрузить каталог",
     retry: "Повторить", prev: "Назад", next: "Далее", page: "Страница", models: "Совместимые модели",
@@ -28,7 +28,7 @@ const labels = {
   },
   en: {
     unit: "pcs.",
-    fields: ["Part number", "Type", "English name", "Korean name", "Purchase price, ₩", "Price, USD", "HS code", "Weight, kg", "L × W × H, cm", "Compatible models", "Latest model year"],
+    fields: ["Part number", "Type", "English name", "Korean name", "Purchase price, ₩", "Extra markup, ₩", "Price, USD", "HS code", "Weight, kg", "L × W × H, cm", "Compatible models", "Latest model year"],
     search: "Search by part number", placeholder: "Full part number or first characters",
     empty: "No matching parts", loading: "Loading…", error: "Could not load the catalog",
     retry: "Retry", prev: "Previous", next: "Next", page: "Page", models: "Compatible models",
@@ -60,7 +60,7 @@ function cells(p: Part, locale: string, cube: string) {
   }
   const dims = [p.length_cm, p.width_cm, p.height_cm];
   const size = dims.every(v => v == null) ? "—" : dims.map(v => num(v)).join(" × ");
-  return [p.part_number, p.nomenclature_type, p.english_name || "—", p.korean_name || "—", num(p.price_krw), num(p.sale_price_usd, 2),
+  return [p.part_number, p.nomenclature_type, p.english_name || "—", p.korean_name || "—", num(p.price_krw), num(p.extra_markup_krw), num(p.sale_price_usd, 2),
     p.hs_code || "—", num(p.net_weight_kg), p.cube_volume_cm3 == null ? size : `${size} (${cube})`,
     num(p.model_count), p.newest_year ?? "—"];
 }
