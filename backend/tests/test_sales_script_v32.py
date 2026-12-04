@@ -178,6 +178,27 @@ def test_threshold_dotted_number_and_wrong_order():
         )[0]
         == {}
     )
+    snapshot = {
+        "status": "matched",
+        "clients": [
+            {
+                "orders": [
+                    {
+                        "number": "111",
+                        "number_1c": "222",
+                        "sales_channel_number": "333",
+                        "project": "fuelparts",
+                        "shipping_number": "TRACK-A",
+                    }
+                ]
+            }
+        ],
+    }
+    assert (
+        verified_order(snapshot, [], wording="1C order #222 fuelparts")[0]["tracking"] == "TRACK-A"
+    )
+    assert not verified_order(snapshot, [], wording="sales channel #222")[0]
+    assert not verified_order(snapshot, ["111"], wording="korean.parts order #111")[0]
     assert verified_order({"status": "multiple"}, ["1"])[0] == {}
 
 
@@ -341,8 +362,22 @@ class TestSyntheticDialog:
                     row.policy = {**stale, "basis": basis}
                     assert describe(row)["catalog_stale"]
                     assert "found" in {f["kind"] for f in basis["facts"]}
+                    db.commit()
+                with patch("app.api.ai.get_setting", return_value="synthetic-key"):
+                    refreshed = fixture_case.client.post(
+                        "/api/conversations/" + fixture_case.cid + "/draft/regenerate"
+                    )
+                assert refreshed.status_code == 201
+                new_id = refreshed.json()["id"]
+                _, _, lookup, _ = fixture(CASES[57])
+                asyncio.run(process_draft({}, new_id))
+                with SessionLocal() as db:
+                    snapshot = describe(db.get(AIDraft, new_id))
+                    assert not snapshot["catalog_stale"]
+                    assert any(f["value"] == "43.75" for f in snapshot["policy"]["basis"]["facts"])
+                    assert snapshot["policy"]["basis"]["templates"] == {"T33": 1}
                 sent = fixture_case.client.post(
-                    "/api/drafts/" + fixture_case.did + "/send",
+                    "/api/drafts/" + new_id + "/send",
                     json={"source_language": "en", "target_language": "original"},
                 )
                 assert sent.status_code == 200 or sent.status_code == 201

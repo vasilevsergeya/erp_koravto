@@ -212,7 +212,6 @@ def test_catalog_rows_survive_translation():
         patch("app.services.translations.SessionLocal"),
         patch("app.services.translations.settings", return_value=AIConfig()),
         patch("app.services.translations.get_setting", return_value="test"),
-        patch("app.services.translations.month_spend", return_value=0),
         patch("app.services.translations.OpenAIAdapter.request", side_effect=translate),
     ):
         assert asyncio.run(translate_text("Unit price\n" + row, "en", "ru")) == "Цена\n" + row

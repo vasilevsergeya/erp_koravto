@@ -11,6 +11,8 @@ from app.integrations.openai import output_json
 from app.models import Customer, Message, QuickReply, QuickReplyRevision, User, now
 from app.services.dialog_languages import manager_language
 from app.services.draft_assembly import (
+    URL,
+    product_link,
     classify,
     features,
     select_reply,
@@ -67,14 +69,15 @@ def collect(db, conversation, cfg):
     current_ids = {m.id for m in rows}
     previous = []
     seen_review = False
-    for m in recent:
+    for m in {m.id: m for m in [*recent, *rows]}.values():
         if m.id not in current_ids:
             previous.append({"role": m.direction, "text": m.body[:2000], "kind": m.kind})
         if m.direction == "out" and "trustpilot.com/review" in m.body.lower():
             seen_review = True
-        if m.direction == "in" and m.id not in current_ids:
+        if m.direction == "in":
             feat = features([entry(m)])
-            for key in ("vins", "parts", "orders"):
+            feat["product_links"] = [url for url in URL.findall(m.body) if product_link(url)]
+            for key in ("vins", "parts", "orders", "product_links"):
                 identifiers.extend(
                     {"type": key, "value": v, "message_id": m.id, "date": m.created_at.isoformat()}
                     for v in feat[key]
@@ -109,7 +112,7 @@ def collect(db, conversation, cfg):
             cards[r.snapshot["code"]] = {**r.snapshot, "version": r.version}
     return {
         "block": block,
-        "previous": previous[-(20 - len(rows)) :] if len(rows) < 20 else [],
+        "previous": previous[-min(10, 20 - len(rows)) :] if len(rows) < 20 else [],
         "identifiers": identifiers,
         "features": fact,
         "conflicts": conflicts,
@@ -211,7 +214,9 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None):
             quotes = await lookup(f["parts"], SaleFormula.parse(ctx["formula"]))
     tracking, order_error = ({}, "missing_order")
     if set(d.facts) & {"tracking", "order_status"} or d.delay_complaint or "T19" in d.templates:
-        tracking, order_error = verified_order(ctx["orders"], f["orders"], ctx["manual"])
+        tracking, order_error = verified_order(
+            ctx["orders"], f["orders"], ctx["manual"], wording=f.get("wording", "")
+        )
     base["facts"] = public_facts(quotes, tracking)
     result = select_reply(
         d,

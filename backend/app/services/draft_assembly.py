@@ -34,14 +34,20 @@ ORDER = re.compile(
 URL = re.compile(r"https?://[^\s<>]+", re.I)
 
 
+def product_link(url):
+    try:
+        target = urlsplit(url)
+        return target.hostname in ("korean.parts", "www.korean.parts") and target.path.startswith(
+            "/p/global/products/"
+        )
+    except ValueError:
+        return False
+
+
 def features(block, quote=""):
     content = "\n".join(m["text"] for m in block)
     urls = URL.findall(content + " " + quote)
-    product = any(
-        urlsplit(u).hostname in ("korean.parts", "www.korean.parts")
-        and urlsplit(u).path.startswith("/p/global/products/")
-        for u in urls
-    )
+    product = any(product_link(u) for u in urls)
     stripped = URL.sub(" ", content)
     vins = VIN.findall(stripped)
     orders = ORDER.findall(stripped)
@@ -149,19 +155,36 @@ async def classify(adapter, model, context, cards, rules):
     return None
 
 
-def verified_order(snapshot, requested, manual=()):
+def verified_order(snapshot, requested, manual=(), *, wording=""):
+    # Generic order numbers use the website namespace. Only an explicit label can select another.
+    labels = {
+        "number_1c": r"(?:1[cс]|onec)\s*(?:order|заказ|номер|number)?",
+        "sales_channel_number": r"(?:sales channel|канал[а]? продаж)\s*(?:order|номер|number)?",
+    }
+    typed = [
+        (field, n)
+        for field, label in labels.items()
+        for n in re.findall(label + r"\s*[#№:]?\s*([A-Z0-9-]*\d[A-Z0-9-]*)", wording, re.I)
+    ]
+    projects = set(re.findall(r"(?<!\w)(fuelparts|korean[.]parts)(?!\w)", wording.casefold()))
+
     if snapshot.get("error") or snapshot.get("stale"):
         return {}, "onec_stale" if snapshot.get("stale") else "onec_unavailable"
     if snapshot.get("status") == "multiple":
         return {}, "ambiguous_order"
     if snapshot.get("status") != "matched":
         return {}, "missing_order"
-    numbers = set(requested or manual)
+    references = set(typed)
+    typed_values = {number for _, number in typed}
+    references.update(("number", n) for n in requested if n not in typed_values)
+    if not references:
+        references.update(("number", n) for n in manual)
     matches = [
         o
         for c in snapshot.get("clients", [])
         for o in c.get("orders", [])
-        if o.get("number") in numbers
+        if any(o.get(field) == number for field, number in references)
+        and (not projects or str(o.get("project", "")).casefold() in projects)
     ]
     if len(matches) != 1:
         return {}, "ambiguous_order" if matches else "missing_order"

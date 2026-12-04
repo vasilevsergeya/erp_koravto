@@ -1,6 +1,7 @@
 """Synthetic 64-case acceptance fixture. The oracle is never an input to the assistant."""
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -193,7 +194,20 @@ async def run_case(case, adapter):
         good &= "S01" not in r["basis"]["rules"]
     if i in (16, 38, 58, 59, 62):
         amounts = [f["value"] for f in r["basis"]["facts"] if f["kind"] == "usd"]
-        good &= bool(amounts) and all(a in r["text"] for a in amounts)
+        expected = {16: ["27.50"], 38: ["12.10", "23.70"], 58: ["43.75"], 59: ["27.50"]}
+        good &= (
+            bool(amounts)
+            and amounts == expected.get(i, amounts)
+            and all(a in r["text"] for a in amounts)
+        )
+        if i in (38, 62):
+            for fact in r["basis"]["facts"]:
+                if fact["kind"] == "usd":
+                    good &= any(
+                        fact["number"] in line and fact["value"] in line
+                        for line in r["text"].splitlines()
+                    )
+            good &= all(word in r["text"].lower() for word in ("supplier", "confirm", "order"))
     if i in (37, 39, 55, 56, 63):
         good &= r.get("manager_note") == "запросить поставщиков"
     if i in (39, 63):
@@ -208,14 +222,27 @@ async def run_case(case, adapter):
         good &= len(r["basis"]["rules"]) == 4
     if i == 54:
         good &= codes == {"T49", "T41", "T48", "T50"}
-    good &= not any(v in r["text"].casefold() for v in ("in stock", "есть на складе"))
+    drafts = [r["text"], *(option["text"] for option in r.get("options", []))]
+    good &= not any(
+        v in draft.casefold() for draft in drafts for v in ("in stock", "есть на складе")
+    )
+    if r["kind"] == "generate":
+        good &= not bool(
+            re.search(
+                r"your order (?:has been|is (?:shipped|delivered|paid))|(?:shipping|delivery|order total) (?:costs?|is) [0-9$]",
+                r["text"],
+                re.I,
+            )
+        )
+    if i == 49:
+        good &= bool(re.search(r"messag|text|writ|chat", r["text"], re.I))
     good &= calls.count("generation") == (1 if case["kind"] == "generate" else 0)
     if i == 16 and r["kind"] == "template":
         from app.services.translation_values import changed
         from app.services.translations import translate_wire
 
         french = await translate_wire(adapter, cfg.translation_model, r["text"], "en", "fr")
-        good &= not changed(r["text"], french)
+        good &= r.get("client_language") == "fr" and not changed(r["text"], french)
     return {
         "id": i,
         "pass": bool(good),
@@ -223,3 +250,69 @@ async def run_case(case, adapter):
         "templates": sorted(codes),
         "reason": r["reason"],
     }
+
+
+async def run_live():
+    """Run on a test environment with TEST_OPENAI_API_KEY. Emit only case IDs and counters."""
+    import os
+    from decimal import Decimal
+    from app.integrations.openai import AIError, OpenAIAdapter
+
+    key = os.environ.get("TEST_OPENAI_API_KEY")
+    if not key:
+        raise SystemExit("Set TEST_OPENAI_API_KEY in the test environment")
+    counters = {"in": 0, "out": 0, "calls": 0}
+    spent = Decimal(0)
+    input_rate, output_rate = Decimal("0.10"), Decimal("0.50")
+    million = Decimal(1000000)
+
+    def usage(_model, _purpose, used, _error):
+        counters["in"] += used.get("input_tokens", 0)
+        counters["out"] += used.get("output_tokens", 0)
+        counters["calls"] += 1
+
+    class TestAdapter(OpenAIAdapter):
+        async def request(self, endpoint, body, purpose):
+            nonlocal spent
+            if endpoint != "responses" or body["model"] != "gpt-6-luna" or body.get("tools"):
+                raise AIError("invalid_test_request")
+            hold = (
+                (len(json.dumps(body).encode()) + 256) * input_rate
+                + body["max_output_tokens"] * output_rate
+            ) / million
+            if spent + hold > 1:
+                raise AIError("test_budget")
+            spent += hold
+            result = await super().request(endpoint, body, purpose)
+            used = result.get("usage")
+            if used:
+                spent += (
+                    used["input_tokens"] * input_rate + used["output_tokens"] * output_rate
+                ) / million - hold
+            return result
+
+    adapter = TestAdapter(key, usage)
+    for pass_number in range(1, 4):
+        failed = []
+        for case in CASES:
+            try:
+                result = await run_case(case, adapter)
+            except Exception:
+                result = {"pass": False}
+            if not result["pass"]:
+                failed.append(case["id"])
+        print(
+            json.dumps(
+                {"pass_number": pass_number, "cases": len(CASES), "failed_ids": failed, **counters}
+            ),
+            flush=True,
+        )
+        if failed:
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    import asyncio
+
+    raise SystemExit(asyncio.run(run_live()))
