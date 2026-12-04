@@ -23,13 +23,23 @@ def test_sale_prices_match_spreadsheet():
     assert [formula.sale_usd(w) for w in won] == expected
 
 
-def test_next_request_uses_the_saved_formula_for_both_brands():
+def test_next_request_uses_the_saved_formula_for_both_brands(monkeypatch):
+    monkeypatch.setattr("app.api.parts_pricing.catalog_articles", lambda _: {})
     row = SimpleNamespace(value={"value": DEFAULT_FORMULA})
     db = SimpleNamespace(get=lambda *_: row)
-    assert mobis_sale_prices(2000, None, db) == {"sale_usd_HYUNDAI": "7.50", "sale_usd_KIA": None}
+    assert mobis_sale_prices("PART1", 2000, None, db) == {
+        "sale_usd_HYUNDAI": "7.50",
+        "sale_usd_KIA": None,
+    }
     row.value["value"] = "0,0025*W+0*exp(-W/1000)"
-    assert mobis_sale_prices(100, 2, db) == {"sale_usd_HYUNDAI": "0.25", "sale_usd_KIA": "0.01"}
-    assert mobis_sale_prices(0, None, db) == {"sale_usd_HYUNDAI": None, "sale_usd_KIA": None}
+    assert mobis_sale_prices("PART1", 100, 2, db) == {
+        "sale_usd_HYUNDAI": "0.25",
+        "sale_usd_KIA": "0.01",
+    }
+    assert mobis_sale_prices("PART1", 0, None, db) == {
+        "sale_usd_HYUNDAI": None,
+        "sale_usd_KIA": None,
+    }
 
 
 @pytest.mark.parametrize("bad", ["W + 1", "0*W+6*EXP(-W/100)", "1*W+6*EXP(-W/0)", "NaN"])

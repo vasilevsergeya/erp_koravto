@@ -218,7 +218,8 @@ def test_api_lifespan_shares_client_and_keeps_response_shape(monkeypatch):
     auth = (main.settings.auth_username, main.settings.auth_password)
     monkeypatch.setenv("ERP_MOBIS_PRICING_URL", "http://crm.test/internal/parts-pricing/mobis")
     async def quote(url, *, params):
-        assert all(v == "6270" for v in params.values())
+        assert params["part_number"] == "877112K000"
+        assert all(v == "6270" for k,v in params.items() if k != "part_number")
         return httpx.Response(200, request=httpx.Request("GET", url), json={
             "sale_usd_HYUNDAI": "11.00" if "hyundai" in params else None,
             "sale_usd_KIA": "11.00" if "kia" in params else None,

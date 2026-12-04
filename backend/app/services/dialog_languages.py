@@ -36,7 +36,8 @@ COMMON_SINGLE_WORDS = {
     "thanks": "en",
     "thank": "en",
     "reply": "en",
-    "question": "en",
+    "здравствуйте": "ru",
+    "مرحبا": "ar",
     "price": "en",
     "shipping": "en",
     "yes": "en",
@@ -54,80 +55,157 @@ COMMON_SINGLE_WORDS = {
 }
 
 
+# Use only the languages offered by the customer card. The detector still scores
+# unsupported languages so that an unsupported winner can be rejected.
+SUPPORTED_LANGUAGES = frozenset(
+    "ru en ko de fr es it pt ar zh ja tr pl uk he id vi th hi nl".split()
+)
+VEHICLE_WORDS = frozenset(
+    "kia hyundai renault mobis sportage tucson sonata elantra rio ceed accent santa fe arkana duster sorento crdi gdi awd sedan suv".split()
+)
+SHORT_TEXT_HINTS = {
+    "en": {
+        "hello",
+        "thanks",
+        "please",
+        "much",
+        "shipping",
+        "price",
+        "need",
+        "available",
+        "have",
+        "delivery",
+        "engine",
+        "brake",
+        "mirror",
+        "left",
+        "parts",
+        "stock",
+        "cost",
+    },
+    "es": {
+        "hola",
+        "gracias",
+        "necesito",
+        "pieza",
+        "piezas",
+        "coche",
+        "cuánto",
+        "cuanto",
+        "envío",
+        "quisiera",
+        "tienen",
+        "quiero",
+        "dos",
+        "pueden",
+        "necesita",
+        "para",
+        "este",
+        "pedido",
+        "cuesta",
+        "filtro",
+        "aceite",
+    },
+    "fr": {
+        "bonjour",
+        "merci",
+        "cherche",
+        "pièce",
+        "pièces",
+        "voiture",
+        "combien",
+        "envoi",
+        "voudrais",
+        "avez",
+        "commande",
+        "livraison",
+        "frein",
+        "plaquettes",
+    },
+    "de": {
+        "hallo",
+        "danke",
+        "brauche",
+        "ersatzteil",
+        "suche",
+        "möchte",
+        "kostet",
+        "bestellung",
+        "der",
+        "beträgt",
+        "preis",
+        "versand",
+        "bitte",
+        "lieferung",
+    },
+    "ru": {
+        "здравствуйте",
+        "мне",
+        "нужна",
+        "нужно",
+        "можете",
+        "пожалуйста",
+        "сколько",
+        "стоит",
+        "деталь",
+        "доставка",
+        "фильтр",
+        "масла",
+        "нужен",
+        "заказ",
+        "цена",
+    },
+    "ar": {"مرحبا", "السعر", "كم", "القطعة", "الشحن", "فلتر", "زيت"},
+}
+TRANSLITERATED_RUSSIAN = {
+    "skolko",
+    "stoit",
+    "dostavka",
+    "zdravstvuyte",
+    "zapchast",
+    "nuzhna",
+    "mashiny",
+    "detali",
+    "otpravka",
+    "pozhaluysta",
+}
+
+
 def text_language(body):
     from langdetect import DetectorFactory, detect_langs
     from langdetect.lang_detect_exception import LangDetectException
 
-    words = re.findall(r"[^\W\d_]+", NON_WORD_REFERENCE.sub(" ", body or ""))
+    clean = NON_WORD_REFERENCE.sub(" ", (body or "")[:4000]).casefold()
+    words = [w for w in re.findall(r"[^\W\d_]+", clean) if w not in VEHICLE_WORDS]
     if not words:
         return None
-    sample = " ".join(words)[:2000]
-    if sample.casefold() in COMMON_SINGLE_WORDS:
-        return COMMON_SINGLE_WORDS[sample.casefold()]
-    # Short requests about parts often look alike in Romance languages. Use
-    # multiple independent language-specific words before overriding the detector.
-    vocabulary = {
-        "es": {
-            "hola",
-            "gracias",
-            "necesito",
-            "pieza",
-            "piezas",
-            "coche",
-            "cuánto",
-            "envío",
-            "quisiera",
-            "tienen",
-            "pedido",
-        },
-        "fr": {
-            "bonjour",
-            "merci",
-            "cherche",
-            "pièce",
-            "pièces",
-            "voiture",
-            "combien",
-            "envoi",
-            "voudrais",
-            "avez",
-            "commande",
-        },
-        "de": {
-            "hallo",
-            "danke",
-            "brauche",
-            "ersatzteil",
-            "suche",
-            "möchte",
-            "kostet",
-            "bestellung",
-        },
-        "en": {
-            "hello",
-            "thanks",
-            "please",
-            "need",
-            "looking",
-            "delivery",
-            "order",
-            "price",
-            "shipping",
-            "parts",
-        },
-    }
-    words_present = set(sample.casefold().split())
+    if len(words) == 1 and (
+        len(words[0]) < 20 or not re.search(r"[\u3040-\u9fff\u0e00-\u0e7f]", words[0])
+    ):
+        return COMMON_SINGLE_WORDS.get(words[0])
+    unique = set(words)
+    if len(unique & TRANSLITERATED_RUSSIAN) >= 3:
+        return "ru"
     scores = sorted(
-        ((len(words_present & hints), code) for code, hints in vocabulary.items()), reverse=True
+        ((len(unique & hints), code) for code, hints in SHORT_TEXT_HINTS.items()), reverse=True
     )
     if scores[0][0] >= 2 and scores[0][0] > scores[1][0]:
         return scores[0][1]
+    if sum(map(len, words)) < 20:
+        return None
+    sample = " ".join(words)
+    # Model/part descriptions in Latin script are highly ambiguous without prose.
+    if len(words) < 4 and sample.isascii():
+        return None
     DetectorFactory.seed = 0
     try:
         guesses = detect_langs(sample)
     except LangDetectException:
         return None
-    return guesses[0].lang.lower() if guesses else None
+    if not guesses or guesses[0].prob < 0.85:
+        return None
+    lang = guesses[0].lang.split("-")[0]
+    return lang if lang in SUPPORTED_LANGUAGES else None
 
 
 def remember_first_language(db, conversation, message):

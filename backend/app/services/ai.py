@@ -675,7 +675,11 @@ async def process_draft(ctx, draft_id):
                 result["translation_comparison"] = {"source": original, "translation": translated}
                 continue
             versions[language] = translated
-        body_language = client if client in versions else original_language
+        body_language = (
+            original_language
+            if result["kind"] == "template"
+            else (client if client in versions else original_language)
+        )
         body = versions.get(body_language, original)
         readable = versions.get(reading)
         with SessionLocal.begin() as db:
@@ -697,7 +701,11 @@ async def process_draft(ctx, draft_id):
             row.reason = result["reason"]
             row.body, row.language = body, body_language
             row.manager_language = reading
-            row.manager_versions = {reading: readable} if readable else {}
+            row.manager_versions = {k: v for k, v in versions.items() if k != body_language}
+            if original and not readable:
+                row.manager_versions["retry_after:" + reading] = (
+                    now() + timedelta(seconds=60)
+                ).timestamp()
             row.tool_calls = []
             row.auto_at = None
             row.lease_until = None

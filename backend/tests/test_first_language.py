@@ -30,9 +30,10 @@ def test_reference_does_not_determine_language(body):
     "first,language,words",
     [
         ("", "fr", "Bonjour, je cherche une pièce pour ma voiture."),
+        ("Kia Sportage", "fr", "Bonjour, je cherche une pièce pour ma voiture."),
         ("97133-L1100", "es", "Hola, necesito una pieza para mi coche."),
     ],
-    ids=["photo_then_french", "part_then_spanish"],
+    ids=["photo_then_french", "ambiguous_then_french", "part_then_spanish"],
 )
 def test_first_live_text_and_send_override(channel, first, language, words):
     fixture = bilingual.BilingualAcceptance("runTest")

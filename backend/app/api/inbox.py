@@ -598,7 +598,7 @@ class NewConversation(MessageInput):
     name: str = Field("", max_length=200)
 
 
-def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None):
+def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None, exact_template=False):
     mail = conversation.chat_type == "email"
     message_id = str(body.client_id)
     # A stable client UUID makes HTTP retries idempotent even after losing the response.
@@ -646,7 +646,7 @@ def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None):
         check_render_proofs(body.template_proofs,user.id,conversation.id,body.text)
     if not body.is_private_note and prepared and changed(body.text, prepared[0]):
         raise HTTPException(422, {"code":"translation_values", "source":body.text, "translation":prepared[0]})
-    if not body.is_private_note and has_unfilled(body.text, prepared[0] if prepared else None, new_subject, user.mail_signature if mail else None):
+    if not body.is_private_note and has_unfilled(body.text, prepared[0] if prepared else None, new_subject, user.mail_signature if mail and not exact_template else None):
         raise HTTPException(422, "Заполните все метки шаблона перед отправкой")
     if not body.text.strip() and not body.attachment_id:
         raise HTTPException(400, "Введите текст или выберите файл")
@@ -701,6 +701,8 @@ def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None):
 
     if mail and not body.is_private_note:
         msg.mail_meta = {**msg.mail_meta, "signature": user.mail_signature or ""}
+        if exact_template:
+            msg.mail_meta = {**msg.mail_meta, "signature":"", "exact_template": True}
 
     def prepare(message):
         if prepared is None:

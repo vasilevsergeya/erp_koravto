@@ -142,7 +142,7 @@ def view_translation(db, message, customer, user):
 # The assistant renders its own catalog rows. Preserve those exact SKU/brand/price
 # associations on every reading and delivery path, including an edited draft.
 _CATALOG_ROW = re.compile(
-    r"^[A-Z0-9][A-Z0-9.-]{0,39} · (?:HYUNDAI|KIA|Renault) — [0-9]+\.[0-9]{2} USD\b", re.M
+    r"^[A-Z0-9][A-Z0-9.-]{0,39}(?: · (?:HYUNDAI|KIA|Renault))? — [0-9]+\.[0-9]{2} USD\b", re.M
 )
 
 _ITEM_LINE = re.compile(r"^[A-Z0-9][A-Z0-9.-]{0,39}(?: · (?:HYUNDAI|KIA|Renault))? — .+$", re.M)

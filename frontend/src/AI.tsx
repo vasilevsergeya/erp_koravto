@@ -130,12 +130,13 @@ type Draft = {
   intent: string;
   language: string;
   client_language?: string;
+  client_text?: string;
   body: string;
   final_text: string;
   manager_text: string | null;
   manager_language: string;
   reason: string;
-  policy: { passed?: boolean; reasons?: string[]; manager_note?: string; uncovered?: string;
+  policy: { kind?: string; passed?: boolean; reasons?: string[]; manager_note?: string; uncovered?: string;
     suggestions?: string[]; options?: {code:string;text:string}[]; translation_comparison?: {source:string;translation:string};
     basis?: {script_version:number|null;templates:Record<string,number>;rules:Record<string,number>;examples:string[];
       facts:{source:string;kind:string;value:string|boolean|number;checked_at:string;number:string}[];
@@ -158,7 +159,7 @@ function refresh(query: ReturnType<typeof useQueryClient>) {
 }
 
 function factLabel(kind:string) {
-  const labels:Record<string,string>={usd:"Цена USD",name:"Название",available:"Есть у поставщика",found:"Номер в общем каталоге",year:"Год начала выпуска",tracking:"Трек-номер",status:"Результат",price_status:"Проверка цены",stores_status:"Проверка магазинов"};
+  const labels:Record<string,string>={extra_markup_krw:"Учтённая доп. наценка, ₩",usd:"Цена USD",name:"Название",available:"Есть у поставщика",found:"Номер в общем каталоге",year:"Год начала выпуска",tracking:"Трек-номер",status:"Результат",price_status:"Проверка цены",stores_status:"Проверка магазинов"};
   return labels[kind] || kind;
 }
 
@@ -344,7 +345,13 @@ export function DraftPanel({
                   </Button>
                 </Alert>
               )}
-              {d.language !== managerLanguage && (
+              {d.policy.kind === "template" && d.language === "en" && d.language !== managerLanguage && (
+                <div className="ai-client-version"><b>Английский эталон</b><p dir="auto" style={{whiteSpace:"pre-wrap"}}>{d.body}</p></div>
+              )}
+              {d.policy.kind === "template" && d.client_text && d.client_language && d.client_language !== "en" && d.client_language !== managerLanguage && (
+                <div className="ai-client-version"><b>Клиенту · {languageName(d.client_language)}</b><p dir="auto" style={{whiteSpace:"pre-wrap"}}>{d.client_text}</p></div>
+              )}
+              {d.policy.kind !== "template" && d.language !== managerLanguage && (
                 <div className="ai-client-version">
                   <button
                     type="button"
@@ -370,7 +377,7 @@ export function DraftPanel({
                   <Button
                     size="xs"
                     loading={busy}
-                    disabled={!readable || !target}
+                    disabled={(!readable && d.policy.kind !== "template") || !target}
                     title={"Отправить · " + languageName(target || "en")}
                     onClick={() =>
                       void act("/api/drafts/" + d.id + "/send", {

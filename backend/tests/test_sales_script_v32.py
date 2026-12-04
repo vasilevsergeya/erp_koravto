@@ -205,16 +205,19 @@ def test_threshold_dotted_number_and_wrong_order():
 @pytest.mark.parametrize("year", [None, ""])
 def test_empty_local_year_keeps_membership(tmp_path, monkeypatch, year):
     import sqlite3
-    from app.services import supplier_facts
+    from app.services import parts_pricing
 
     catalog = tmp_path / "catalog.sqlite"
     with sqlite3.connect(catalog) as db:
-        db.execute("CREATE TABLE articles(part_number, nomenclature_type, newest_year)")
-        db.execute("INSERT INTO articles VALUES ('PART1','MOBS',?)", (year,))
-    monkeypatch.setattr(supplier_facts, "CATALOG", catalog)
-    local = supplier_facts.catalog_membership("PART1")
-    assert local == {"found": True, "year": None}
-    assert supplier_facts.catalog_membership("PART2") == {"found": False, "year": None}
+        db.execute(
+            "CREATE TABLE articles(part_number, nomenclature_type, newest_year, extra_markup_krw)"
+        )
+        db.execute("INSERT INTO articles VALUES ('PART1','MOBS',?,0)", (year,))
+    monkeypatch.setattr(parts_pricing, "CATALOG", catalog)
+    local = parts_pricing.catalog_articles("PART1")
+    assert local == {"MOBS": {"year": None, "markup": 0}}
+    assert parts_pricing.catalog_articles("PART2") == {}
+    local = {"year": local["MOBS"]["year"], "found": True}
     price = {"state": "ok", "usd": "12.50"}
     fact = {
         "mobs_catalog": local,
@@ -231,6 +234,28 @@ def test_translation_value_types_and_word_order():
     assert not changed("USD 9, срок 6 дней.", "6-day lead time, USD 9.")
     assert not changed("5-digit number", "5-значный номер")
     assert changed("25 долларов и 5 процентов", "25% and $5")
+
+
+@pytest.mark.parametrize(
+    "classification",
+    [decision(facts=["price", "supplier_availability"]), decision(templates=["T36"], facts=["compatibility"])],
+)
+def test_part_inquiry_without_an_identifier_requests_one(classification):
+    cfg, ctx, lookup, queries = fixture(CASES[0])
+    model = AsyncMock()
+    model.response.return_value = output(classification)
+    result = asyncio.run(assemble(model, cfg, ctx, lookup=lookup))
+    assert result["kind"] == "template" and set(result["basis"]["templates"]) == {"T32"}
+    assert queries == []
+
+
+def test_partial_number_for_named_vehicle_never_reaches_generation():
+    cfg, ctx, lookup, queries = fixture(CASES[17])
+    model = AsyncMock()
+    model.response.return_value = output(decision())
+    result = asyncio.run(assemble(model, cfg, ctx, lookup=lookup))
+    assert result["kind"] == "template" and set(result["basis"]["templates"]) == {"T35"}
+    assert queries == []
 
 
 def test_missing_catalog_never_confirms_warehouse():
@@ -380,9 +405,10 @@ class TestSyntheticDialog:
                 draft = db.get(AIDraft, setup.did)
                 assert (draft.state, draft.body, draft.language) == (
                     "ready",
-                    "Betrag 25 USD.",
-                    "de",
+                    "Amount USD 25.",
+                    "en",
                 )
+                assert draft.manager_versions["de"] == "Betrag 25 USD."
                 assert not draft.manager_versions.get("ru")
             reply = setup.client.post(
                 "/api/drafts/" + setup.did + "/send-edited",
@@ -393,6 +419,119 @@ class TestSyntheticDialog:
                 },
             )
             assert reply.status_code == 422 and reply.json()["detail"]["code"] == "template_values"
+            with patch(
+                "app.services.translations.translate_text",
+                side_effect=AssertionError("unexpected translation"),
+            ):
+                direct = setup.client.post(
+                    "/api/drafts/" + setup.did + "/send",
+                    json={"source_language": "ru", "target_language": "en"},
+                )
+                assert direct.status_code in (200, 201)
+                with SessionLocal() as db:
+                    assert db.get(Message, direct.json()["id"]).delivery_body == "Amount USD 25."
+        finally:
+            setup.tearDown()
+
+    @pytest.mark.parametrize("client", ["de", "fr"])
+    @pytest.mark.parametrize("reading", ["en", "ru"])
+    @pytest.mark.parametrize(
+        "choice", [None, "client", "en", "it"], ids=["default", "client", "english", "other"]
+    )
+    @pytest.mark.parametrize("channel", ["whatsapp", "email"])
+    def test_exact_canonical_delivery(self, client, reading, choice, channel):
+        from app.services import ai
+        from app.models import Customer
+
+        setup = bilingual.BilingualAcceptance("runTest")
+        setup.setUp()
+        canonical = "Amount USD 25.\nThank you.\n"
+        translations = {
+            "de": "Betrag 25 USD.",
+            "fr": "Montant de 25 USD.",
+            "it": "Importo 25 USD.",
+            "ru": "Сумма 25 долларов.",
+        }
+        calls = []
+
+        async def translate(source, language, target):
+            assert source == canonical and language == "en" and target != "en"
+            assert target not in calls
+            calls.append(target)
+            return translations[target]
+
+        try:
+            with SessionLocal.begin() as db:
+                row = db.get(AIDraft, setup.did)
+                row.state = "queued"
+                db.get(User, setup.user).manager_language = reading
+                db.get(Conversation, setup.cid).assignee_id = setup.user
+                db.get(Conversation, setup.cid).chat_type = channel
+                db.get(User, setup.user).mail_signature = "Synthetic mail signature"
+                customer = db.get(Customer, setup.customer)
+                customer.translation_client_language, customer.translate_outgoing = client, False
+                activate(db, "general", 1, None)
+
+            async def template(_adapter, _cfg, context, **kwargs):
+                assert (
+                    context["client_language"] == client and context["manager_language"] == reading
+                )
+                return dict(
+                    kind="template",
+                    text=canonical,
+                    language="en",
+                    reason="",
+                    client_language=client,
+                    basis={"templates": {"T33": 1}, "facts": [], "catalog_ttl_hours": 48},
+                )
+
+            with (
+                patch("app.services.ai.get_setting", return_value="fixture"),
+                patch("app.services.sales_drafts.assemble", new=template),
+                patch("app.services.translations.translate_text", new=translate),
+            ):
+                asyncio.run(ai.process_draft({}, setup.did))
+                panel = setup.client.get("/api/conversations/" + setup.cid + "/draft").json()[
+                    "item"
+                ]
+                assert panel["language"] == "en" and panel["body"] == canonical
+                assert panel["manager_text"] == translations.get(reading, canonical)
+                before = list(calls)
+                payload = {} if choice is None else {"target_language": choice}
+                reply = setup.client.post("/api/drafts/" + setup.did + "/send", json=payload)
+                assert reply.status_code in (200, 201)
+                target = client if choice == "client" else choice or reading
+                with SessionLocal() as db:
+                    msg = db.get(Message, reply.json()["id"])
+                    assert (
+                        msg.delivery_target_language == target
+                        and msg.delivery_body == translations.get(target, canonical)
+                    )
+                from app.services.outbox import deliver_message
+                from app.integrations.mail_delivery import reply_message
+
+                wire = []
+
+                async def wa(payload):
+                    wire.append(payload["text"])
+                    return {"messageId": uid()}
+
+                async def mail(_credential, _channel, _to, message_id, parent, text, _file):
+                    letter = reply_message(
+                        "a@example.invalid", "b@example.invalid", message_id, parent, text
+                    )
+                    wire.append(letter.get_content())
+                    return {"messageId": uid()}
+
+                with (
+                    patch("app.services.outbox.get_setting", return_value="fixture"),
+                    patch("app.services.outbox.WazzupAdapter.send_message", side_effect=wa),
+                    patch("app.services.mail_dialogs.deliver_mail", side_effect=mail),
+                ):
+                    asyncio.run(deliver_message({"redis": AsyncMock()}, reply.json()["id"]))
+                assert wire == [translations.get(target, canonical)]
+                assert calls == (before + ["it"] if choice == "it" else before)
+                assert sorted(calls) == sorted({client, reading, target} - {"en"})
         finally:
             setup.tearDown()
 

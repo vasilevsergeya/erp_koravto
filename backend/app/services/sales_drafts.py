@@ -145,12 +145,16 @@ def public_facts(quotes, tracking):
                 for name in ("usd", "available", "name"):
                     if r.get(name) not in (None, ""):
                         add("Mobis", name, r[name], at, n)
+                if r.get("usd") and "extra_markup_krw" in r:
+                    add("MOBS", "extra_markup_krw", r["extra_markup_krw"], at, n)
         if "renault" in q:
             r = q["renault"]
             add("Renault", "status", r["state"], at, n)
             for name in ("usd", "available"):
                 if r.get(name) not in (None, ""):
                     add("Renault", name, r[name], at, n)
+            if r.get("usd") and "extra_markup_krw" in r:
+                add("Renault", "extra_markup_krw", r["extra_markup_krw"], at, n)
         for k in ("found", "year"):
             v = q.get("mobs_catalog", {}).get(k)
             if v is not None:

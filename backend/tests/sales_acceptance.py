@@ -120,21 +120,21 @@ def fixture(case):
                 )
                 continue
             h, k = {
-                36: ("299.00", None),
-                37: ("300.00", None),
-                55: ("100.00", None),
-                56: ("100.00", None),
+                36: (243086, None),
+                37: (243899, None),
+                55: (81296, None),
+                56: (81296, None),
                 57: (None, None),
-                58: ("41.20", "43.75"),
-                38: ("12.10" if not results else "23.70", None),
-            }.get(i, ("27.50", None))
+                58: (33314, 35421),
+                38: (7463 if not results else 18477, None),
+            }.get(i, (21788, None))
             if i in (39, 62, 63):
                 h, k = None, None
             available = i not in (36, 37, 39, 55, 56, 62, 63)
             price = {
                 "part_number": n,
-                "sale_usd_HYUNDAI": h,
-                "sale_usd_KIA": k,
+                "price_HYUNDAI": h,
+                "price_KIA": k,
                 "english_name": "FILTER",
             }
             stores = {
@@ -163,10 +163,9 @@ def fixture(case):
                 }
 
             def membership(_):
-                return {
-                    "found": i not in (39, 56),
-                    "year": None if i in (39, 56) else 2013 if i == 55 else 2012,
-                }
+                if i in (39, 56):
+                    return {}
+                return {"MOBS": {"year": 2013 if i == 55 else 2012, "markup": 0}}
 
             results.append(await fetch_part(client, n, formula, membership))
         return results

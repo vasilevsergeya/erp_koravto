@@ -53,6 +53,7 @@ const { chromium } = require("playwright");
     };
     const draft = { id: "draft-1", state: "ready", decision: "pending", language: "en",
       manager_language: "en", manager_text: "Test draft", body: "Test draft", policy: {}, tool_calls: [] };
+    let reading = "en";
     const draftSends = [];
     const offsets = [];
     const lookups = [];
@@ -100,6 +101,7 @@ const { chromium } = require("playwright");
           csrf_token: "test",
           must_change_password: false,
         };
+      else if (p === "/api/me/language") json = {language:reading};
       else if (p === "/api/conversations" || p.endsWith("/position")) {
         const medium = url.searchParams.get("medium");
         const rows = byMedium[medium];
@@ -224,6 +226,17 @@ const { chromium } = require("playwright");
     await panel.getByRole("button",{name:"Отправить · немецкий"}).click();
     await page.waitForFunction(() => !document.querySelector(".ai-draft-panel"));
     assert.deepEqual(draftSends, [{source_language:"en", target_language:"client"}]);
+
+    reading = "ru";
+    Object.assign(draft, {policy:{kind:"template"}, manager_language:"ru", manager_text:null,
+      body:"Original English template.", client_language:"de", client_text:"Deutsche Fassung."});
+    await page.reload();
+    await page.locator(".ai-draft-toggle").click();
+    await panel.getByText("Английский эталон", {exact:true}).waitFor();
+    await panel.getByText(draft.body, {exact:true}).waitFor();
+    await panel.getByText(draft.client_text, {exact:true}).waitFor();
+    await panel.getByRole("button",{name:"Повторить перевод"}).waitFor();
+    await page.keyboard.press("Escape");
 
     await header.getByLabel("Диалог в почте",{exact:true}).click();
     await page.waitForURL("**/mail?conversation=email-1");

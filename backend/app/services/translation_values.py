@@ -39,7 +39,24 @@ HYPHENATED_UNIT = re.compile(
 )
 
 
+NUMBER_FORMAT = re.compile(
+    r"(?P<literal>https?://[^\s<>]+|(?<!\w)(?=[A-Za-z0-9._/-]*\d)(?=[A-Za-z0-9._/-]*[A-Za-z])[A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*)"
+    r"|(?P<range>(?<=\d)[‐‑‒–—−](?=\d))"
+    r"|(?P<group>(?<![\w.,])(?:[1-9]\d{0,2})(?:,\d{3})+(?!\d|,\d)|(?<![\w.,])[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+(?!\d))"
+)
+
+
 def values(text):
+    # Match grouping separators only between complete groups of three digits.
+    # Preserve decimal precision, URLs and alphanumeric order/part identifiers.
+    def normalize(match):
+        if match.lastgroup == "literal":
+            return match[0]
+        if match.lastgroup == "range":
+            return "-"
+        return re.sub(r"[, \u00a0\u202f]", "", match[0])
+
+    text = NUMBER_FORMAT.sub(normalize, text)
     text = HYPHENATED_UNIT.sub(" ", text)
     tokens = []
     matches = list(TOKEN.finditer(text))

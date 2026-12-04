@@ -372,12 +372,22 @@ def select_reply(
             selected.append("T29")
     # Asking for availability by vehicle and part name requires the VIN or part number.
     # A model and year alone are not a second fitment question.
+    vin = bool(f["vins"] or history_vin)
+    part = bool(f["parts"] or history_part)
     if (
-        "T32" in selected
+        "T32" in cards
+        and not (vin or part or f["partial"] or f["photo"] or f["other_link"] or f["product"])
+        and ("T32" in selected or set(selected) == {"T36"})
         and re.search(r"\b(do you have|looking for|need a|есть ли|ищу)\b", wording, re.I)
-        and not re.search(r"\b(fit|fits|compatible|compatibility|подойд[её]т)\b", wording, re.I)
+        and not re.search(
+            r"\b(fit|fits|compatible|compatibility|works? (?:with|on)|подойд[её]т|совместим\w*)\b",
+            wording,
+            re.I,
+        )
     ):
         selected = [k for k in selected if k != "T36"]
+        if "T32" not in selected:
+            selected.append("T32")
         if len(selected) == 1 and wording.count("?") <= 1:
             topics = 1
     want = bool(f["parts"]) and (
@@ -409,8 +419,32 @@ def select_reply(
         if not cfg.tracking_enabled or not tracking:
             return result("human", order_error or "tracking_disabled", [])
         selected.append("T19")
-    vin = bool(f["vins"] or history_vin)
-    part = bool(f["parts"] or history_part)
+    # An availability or price request without an identifier needs clarification
+    # even if the classifier returned only catalog facts and no template ID.
+    if (
+        not selected
+        and not applied
+        and topics == 1
+        and d.facts
+        and set(d.facts) <= {"price", "supplier_availability"}
+        and not (vin or part or f["partial"] or f["orders"] or f["photo"] or f["other_link"] or f["product"])
+        and "T32" in cards
+    ):
+        selected.append("T32")
+    # A partial OEM explicitly identified as a part for a Hyundai/Kia vehicle
+    # should never reach free-form generation just because the classifier omitted T35.
+    if (
+        f["partial"]
+        and not (vin or part or f["orders"] or selected or applied or f["product"] or f["other_link"])
+        and topics == 1
+        and "T35" in cards
+        and re.search(r"\b(?:part|oem|артикул|номер детали)\s*(?:no\.?|number|номер|№)?\s*#?\s*[a-z0-9]*\d", wording, re.I)
+        and re.search(
+            r"\b(?:for|для)\s+(?:(?:my|a|the|моей|моего)\s+)?(?:hyundai|kia|tucson|sonata|elantra|sportage|sorento|ceed)\b",
+            wording, re.I,
+        )
+    ):
+        selected.append("T35")
     gates = {
         "T29": f["photo"] and f["has_text"] and not (vin or part),
         "T32": not (vin or part or f["partial"]),

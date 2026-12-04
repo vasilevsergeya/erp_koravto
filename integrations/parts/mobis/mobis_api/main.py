@@ -92,7 +92,7 @@ async def part_price(
     if params and request.app.state.pricing_url:
         try:
             response = await request.app.state.pricing_client.get(
-                request.app.state.pricing_url, params=params
+                request.app.state.pricing_url, params={**params, "part_number": part_number}
             )
             response.raise_for_status()
             payload = response.json()

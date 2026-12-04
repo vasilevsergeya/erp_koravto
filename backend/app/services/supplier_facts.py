@@ -3,45 +3,16 @@
 import asyncio
 import configparser
 import sqlite3
-from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal
-from pathlib import Path
 
 from app.integrations.parts import normalize_part_number
 from app.services.catalog_quotes import (
     LOOKUP_SECONDS,
-    amount_usd,
     assistant_parts_client,
     supplier_lookup,
 )
-
-CATALOG = Path("/data/nomenclature/catalog.sqlite")
-
-
-def catalog_membership(number):
-    with closing(sqlite3.connect(CATALOG.as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
-        row = db.execute(
-            "SELECT newest_year FROM articles WHERE part_number=? AND nomenclature_type='MOBS'",
-            (number,),
-        ).fetchone()
-    if row is None:
-        return {"found": False, "year": None}
-    if row[0] is None or row[0] == "":
-        return {"found": True, "year": None}
-    year = int(row[0])
-    if not 1900 <= year <= 2100:
-        raise ValueError("invalid_model_year")
-    return {"found": True, "year": year}
-
-
-def price_field(value):
-    if value is None or value == "":
-        return None
-    price = Decimal(str(value))
-    if not price.is_finite() or price < 0 or price > 10**12:
-        raise ValueError("invalid_price")
-    return format(price, "f") if price > 0 else None
+from app.services.parts_pricing import amount_usd, catalog_articles
 
 
 async def checked(read, number):
@@ -52,19 +23,34 @@ async def checked(read, number):
     return {"state": "ok", **result}
 
 
-async def fetch_part(client, number, formula, membership=catalog_membership):
+async def fetch_part(client, number, formula, membership=catalog_articles):
     fact = {"number": number, "checked_at": datetime.now(timezone.utc).isoformat()}
+
+    try:
+        articles = await asyncio.to_thread(membership, number)
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        return {**fact, "catalog_error": True}
+    mobis = articles.get("MOBS")
+    mobis_markup = mobis["markup"] if mobis else 0
+    renault_markup = articles.get("RENAULT", {}).get("markup", 0)
 
     async def price():
         data = await client.mobis_price(number)
         if data["part_number"] != number:
             raise ValueError("invalid_number")
-        prices = [price_field(data["sale_usd_" + brand]) for brand in ("HYUNDAI", "KIA")]
+        prices = [
+            amount_usd(formula, data["price_" + brand], mobis_markup)
+            for brand in ("HYUNDAI", "KIA")
+        ]
         values = [p for p in prices if p is not None]
         name = data.get("english_name")
         if name is not None and not isinstance(name, str):
             raise ValueError("invalid_name")
-        return {"usd": max(values, key=Decimal) if values else None, "name": (name or "").strip()}
+        return {
+            "usd": max(values, key=Decimal) if values else None,
+            "name": (name or "").strip(),
+            "extra_markup_krw": mobis_markup,
+        }
 
     async def stores():
         data = await client.mobis_stores(number)
@@ -86,7 +72,8 @@ async def fetch_part(client, number, formula, membership=catalog_membership):
         if qty is not None and (type(qty) != int or qty < 0):
             raise ValueError("invalid_stock")
         return {
-            "usd": amount_usd(formula, item["price"]),
+            "usd": amount_usd(formula, item["price"], renault_markup),
+            "extra_markup_krw": renault_markup,
             "available": None if qty is None else qty > 0,
         }
 
@@ -96,10 +83,10 @@ async def fetch_part(client, number, formula, membership=catalog_membership):
         if "error" in (p["state"], s["state"]) or p["state"] != "ok" or s["state"] != "ok":
             return fact
         if not s["available"]:
-            try:
-                fact["mobs_catalog"] = await asyncio.to_thread(membership, number)
-            except (OSError, sqlite3.Error, TypeError, ValueError):
-                fact["mobs_catalog"] = {"error": True}
+            fact["mobs_catalog"] = {
+                "found": mobis is not None,
+                "year": mobis["year"] if mobis else None,
+            }
         if p["usd"] or s["available"]:
             return fact
     fact["renault"] = await checked(renault, number)

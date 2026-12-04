@@ -29,7 +29,7 @@ import {
 } from "./customer-api";
 import "./customer-i18n";
 import "./customers.css";
-import { TranslationFields } from "./MessageTools";
+import { TranslationFields, languageName } from "./MessageTools";
 import { OneCCandidates, OneCCustomerDetails, type OneCClient } from "./OneCCustomerDetails";
 
 type CustomerDetail = CustomerLite & {
@@ -363,7 +363,7 @@ function CustomerView({
             <ProfileNote key={c.id} id={c.id} admin={user.role === "admin"} />
             <dl>
               <dt>{t("language")}</dt>
-              <dd>{c.language || "en"} · {({default:"по умолчанию",detected:"определён по первому сообщению",manual:"задан вручную",existing:"сохранён ранее"} as Record<string,string>)[c.language_source || "default"]}</dd>
+              <dd>{languageName(c.language || "en")} · {({default:"по умолчанию",detected:"определён по первому сообщению",manual:"задан вручную",existing:"сохранён ранее"} as Record<string,string>)[c.language_source || "default"]}</dd>
               <dt>{t("country")}</dt>
               <dd>{c.country || t("unassigned")}</dd>
               <dt>{t("firstContact")}</dt>
