@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from app.services.reply_templates import has_unfilled
 from app.api.inbox import describe_message, locked_conversation, writer
 from app.core.db import get_db
 from app.models import AuditEvent, Message, MessageAction, MessageHidden, MessageTranslation, now
@@ -72,6 +73,8 @@ def change_message(
         raise HTTPException(409, "Сообщение уже изменилось. Обновите диалог.")
     if body.action == "edit" and (not body.text.strip() or msg.attachment_id):
         raise HTTPException(400, "Редактирование доступно для текстовых сообщений")
+    if body.action == "edit" and not msg.is_private_note and has_unfilled(body.text):
+        raise HTTPException(422, "Заполните все метки шаблона перед отправкой")
     active = db.scalar(
         select(MessageAction.id).where(
             MessageAction.message_id == msg.id,
@@ -159,6 +162,8 @@ def retry_action(
         raise HTTPException(409, "Подтвердите повтор после проверки сообщения в WhatsApp")
     if msg.version != row.version:
         raise HTTPException(409, "Сообщение уже изменилось. Обновите диалог.")
+    if row.kind == "edit" and has_unfilled(row.body):
+        raise HTTPException(422, "Заполните все метки шаблона перед отправкой")
     row.state, row.error, row.started_at = "queued", None, None
     db.commit()
     emit(conversations=[c.id])

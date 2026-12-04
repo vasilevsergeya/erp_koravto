@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-query";
 import {
   MantineProvider,
+  Menu,
   TextInput,
   PasswordInput,
   Button,
@@ -20,6 +21,10 @@ import {
 } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 import {
+  ChartColumn,
+  CarFront,
+  Database,
+  ChevronDown,
   MessageSquare,
   ShoppingCart,
   PackageSearch,
@@ -42,7 +47,7 @@ import {
 import "@mantine/core/styles.css";
 import "./i18n";
 import "./style.css";
-import { Nomenclature, NomenclatureCount } from "./Nomenclature";
+import { CatalogModels, Nomenclature, NomenclatureCount } from "./Nomenclature";
 import { ShopifyCheckouts } from "./ShopifyCheckouts";
 import { GmailSettings } from "./GmailSettings";
 
@@ -50,6 +55,7 @@ import { Inbox } from "./Inbox";
 import "./inbox-i18n";
 import { TasksPage, TaskDialogs, NotificationBell } from "./Tasks";
 import { CustomersPage } from "./Customers";
+import { SalesReport } from "./SalesReport";
 import { InboxReport } from "./InboxReport";
 import { invalidateTeamQueries } from "./team";
 import { TeamAdmin, AccessLink } from "./TeamAdmin";
@@ -636,9 +642,16 @@ function ProfileSettings({
   );
 }
 
+const databasePages = [
+  { id: "nomenclature", path: "/nomenclature", icon: PackageSearch },
+  { id: "catalogModels", path: "/database/models", icon: CarFront },
+] as const;
+
 function workspacePage() {
+  const catalogPage = databasePages.find(item => item.path === location.pathname);
+  if (catalogPage) return catalogPage.id;
+  if (location.pathname === "/reports/sales") return "salesSummary";
   if (location.pathname === "/assistant-training") return "assistantTraining";
-  if (location.pathname === "/nomenclature") return "nomenclature";
   if (location.pathname === "/abandoned-checkouts") return "shopifyCheckouts";
   if (location.pathname === "/mail") return "mail";
   if (location.pathname === "/settings/gmail") return "settings";
@@ -657,7 +670,8 @@ function Workspace({
   onUser: (value: User) => void;
 }) {
   const { t } = useTranslation();
-  const [page, setPage] = useState(workspacePage);
+  const [requestedPage, setPage] = useState(workspacePage);
+  const page = requestedPage === "salesSummary" && user.role !== "admin" ? "inbox" : requestedPage;
   const integration = useQuery({
     queryKey: ["integration-health"],
     queryFn: () =>
@@ -850,9 +864,9 @@ function Workspace({
   const pages = [
     { id: "inbox", icon: MessageSquare },
     { id: "mail", icon: Mail },
-    { id: "shopifyCheckouts", icon: ShoppingCart },
-    { id: "nomenclature", icon: PackageSearch },
     { id: "boards", icon: LayoutDashboard },
+    { id: "shopifyCheckouts", icon: ShoppingCart },
+    { id: "databaseMenu", icon: Database },
     { id: "customers", icon: Users },
     { id: "preferences", icon: Bell },
     ...(user.role !== "staff"
@@ -906,7 +920,26 @@ function Workspace({
         </button>
         <div className="nav-label">{t("workspace")}</div>
         <nav>
-          {pages.map((p) => (
+          {pages.map((p) => p.id === "databaseMenu" ? (
+            <Menu key={p.id} position="right-start" withinPortal shadow="sm">
+              <Menu.Target>
+                <button type="button" className={"sales-nav-trigger" + (databasePages.some(item => item.id === page) ? " active" : "")}
+                  aria-label={t(p.id)} title={t(p.id)}>
+                  <Database size={19} /><span className="nav-text">{t(p.id)}</span><ChevronDown size={15} />
+                </button>
+              </Menu.Target>
+              <Menu.Dropdown>
+                {databasePages.map(item => (
+                  <Menu.Item key={item.id} leftSection={<item.icon size={16} />}
+                    aria-current={page === item.id ? "page" : undefined}
+                    onClick={() => {
+                      if (location.pathname !== item.path) history.pushState({}, "", item.path);
+                      setPage(item.id);
+                    }}>{t(item.id)}</Menu.Item>
+                ))}
+              </Menu.Dropdown>
+            </Menu>
+          ) : (
             <button
               key={p.id}
               title={
@@ -924,7 +957,7 @@ function Workspace({
                 history.pushState(
                   {},
                   "",
-                  p.id === "assistantTraining" ? "/assistant-training" : p.id === "nomenclature" ? "/nomenclature" : p.id === "shopifyCheckouts" ? "/abandoned-checkouts" : p.id === "mail"
+                  p.id === "assistantTraining" ? "/assistant-training" : p.id === "shopifyCheckouts" ? "/abandoned-checkouts" : p.id === "mail"
                     ? "/mail"
                     : p.id === "customers"
                       ? "/customers"
@@ -942,6 +975,23 @@ function Workspace({
               )}
             </button>
           ))}
+          {user.role === "admin" && (
+            <Menu position="right-start" withinPortal shadow="sm">
+              <Menu.Target>
+                <button type="button" className={"sales-nav-trigger" + (page === "salesSummary" ? " active" : "")}
+                  aria-label={t("reportsMenu")} title={t("reportsMenu")}>
+                  <ChartColumn size={19} /><span className="nav-text">{t("reportsMenu")}</span>
+                  <ChevronDown size={15} />
+                </button>
+              </Menu.Target>
+              <Menu.Dropdown>
+                <Menu.Item leftSection={<ChartColumn size={16} />} onClick={() => {
+                  if (location.pathname !== "/reports/sales") history.pushState({}, "", "/reports/sales");
+                  setPage("salesSummary");
+                }}>{t("salesSummary")}</Menu.Item>
+              </Menu.Dropdown>
+            </Menu>
+          )}
         </nav>
         <div className="sidebar-bottom">
           <div className="user-avatar">
@@ -1026,6 +1076,8 @@ function Workspace({
             <Inbox key={page} user={user} mail={page === "mail"} />
           ) : page === "nomenclature" ? (
             <Nomenclature />
+          ) : page === "catalogModels" ? (
+            <CatalogModels />
           ) : page === "shopifyCheckouts" ? (
             <ShopifyCheckouts />
           ) : page === "boards" ? (
@@ -1034,6 +1086,8 @@ function Workspace({
             <CustomersPage user={user} />
           ) : page === "preferences" ? (
             <PersonalNotifications />
+          ) : page === "salesSummary" && user.role === "admin" ? (
+            <SalesReport />
           ) : page === "inboxReport" ? (
             <InboxReport />
           ) : page === "employees" ? (

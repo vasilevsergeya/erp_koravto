@@ -5,7 +5,8 @@ import logging
 import time
 from datetime import datetime, timezone
 
-from sqlalchemy import or_, select
+from sqlalchemy import cast, func, or_, select, true
+from sqlalchemy.dialects.postgresql import JSONB
 
 from app.core.db import SessionLocal
 from app.core.settings import direct_secret
@@ -71,7 +72,8 @@ def import_letter(db, channel, address, letter, live):
         existing = local
         if (existing and existing.conversation_id == dialog.id and existing.send_started_at
                 and existing.author_type in ("user", "ai") and not existing.is_private_note):
-            existing.external_id, existing.mail_meta = ext, meta
+            signature = (existing.mail_meta or {}).get("signature", "")
+            existing.external_id, existing.mail_meta = ext, {**meta, "signature": signature}
             existing.status, existing.provider_at, existing.sent_at = "sent", at, at
             existing.next_attempt_at = existing.error_code = None
             acknowledge_reply(db, dialog, existing)
@@ -129,6 +131,9 @@ async def sync_page(recent):
             db.add(record)
         for letter in sorted(letters, key=lambda m: (m["at"], m["provider_id"])):
             import_letter(db, channel, address, letter, recent and letter["at"] / 1000 >= start)
+            if recent or letter["at"] / 1000 >= start:
+                from app.services.mail_jobs import queue_images
+                queue_images(db, channel, letter["provider_id"])
         record.checkpoint, record.updated_at = result, now()
         db.commit()
     if letters:
@@ -163,18 +168,24 @@ def connected_channel(db):
 
 
 def channel_links(db, dialogs, fingerprint):
-    """Collect direct card matches and 1C phone matches in both directions."""
-    owner = {d.customer_id for d in dialogs if d.customer_id}
-    if not owner:
+    """Find opposite-channel conversations by card or by exact 1C contact details."""
+    mail_ids = [d.id for d in dialogs if d.chat_type == "email"]
+    wa_ids = [d.id for d in dialogs if d.chat_type == "whatsapp"]
+    if not (mail_ids or wa_ids):
         return {}
     configured = connected_channel(db)
     if not configured:
         return {}
     from sqlalchemy.orm import aliased
     mail, wa = aliased(Conversation), aliased(Conversation)
+    scope = []
+    if mail_ids:
+        scope.append(mail.id.in_(mail_ids))
+    if wa_ids:
+        scope.append(wa.id.in_(wa_ids))
     pair = select(mail.id, wa.id, mail.chat_id, wa.name, wa.phone).where(
         mail.chat_type == "email", mail.channel_id == configured, wa.chat_type == "whatsapp",
-        or_(mail.customer_id.in_(owner), wa.customer_id.in_(owner)),
+        or_(*scope),
         select(Message.id).where(Message.conversation_id == wa.id, Message.direction.in_(("in","out")),
                                  ~Message.is_private_note).exists())
     direct = pair.select_from(mail).join(wa, mail.customer_id == wa.customer_id)
@@ -187,9 +198,22 @@ def channel_links(db, dialogs, fingerprint):
                 .join(wa, wa.customer_id == CustomerIdentity.customer_id)
                 .where(CustomerIdentity.type == "phone", MailPhoneMatch.config == fingerprint,
                        ~verified_email))
-    ids = {d.id for d in dialogs}
+    # WhatsApp can have an exact 1C email even when 1C returns only a national phone number.
+    account = wa.onec_clients[0]
+    addresses = func.coalesce(account["emails"], cast([], JSONB)).op("||")(
+        func.jsonb_build_array(account["email"], account["matched_email"])
+    )
+    address = func.jsonb_array_elements_text(addresses).table_valued("value")
+    by_email = (pair.select_from(wa)
+                .join(address, true())
+                .join(mail, mail.chat_id == func.lower(func.btrim(address.c.value)))
+                .where(wa.onec_config == fingerprint, wa.onec_checked_at.is_not(None),
+                       wa.onec_phone != "",
+                       wa.onec_phone == func.regexp_replace(wa.phone, "[^0-9]", "", "g"),
+                       func.jsonb_array_length(wa.onec_clients) == 1, ~verified_email))
+    ids = set(mail_ids + wa_ids)
     result = {}
-    for mid, wid, email, name, phone in db.execute(direct.union(indirect)):
+    for mid, wid, email, name, phone in db.execute(direct.union(indirect, by_email)):
         if mid in ids:
             result.setdefault(mid, []).append({"id": wid, "label": name or phone, "channel": "whatsapp"})
         if wid in ids:

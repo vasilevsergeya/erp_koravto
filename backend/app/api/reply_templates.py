@@ -28,6 +28,7 @@ class Edition(BaseModel):
     rules: list[str] = Field(max_length=100)
     mode: Literal["base", "fact", "manual"]
     fact: str = Field(default="", max_length=2000)
+    manager_note: str = Field(default="", max_length=250)
     active: bool
     review: str = Field(default="", max_length=1000)
     responsible: str = Field(default="", max_length=100)
@@ -83,6 +84,8 @@ def history(code: str, user=Depends(admin_user), db: Session = Depends(get_db)):
 
 def publish(code, row, data, user, db):
     record = data.model_dump(mode="json", exclude={"version"})
+    if record["mode"] != "fact":
+        record["manager_note"] = ""
     record.update(code=code, body=record["body"].replace("\r\n", "\n").rstrip("\n") + "\n")
     try:
         if any(not record[key].strip() for key in ("title", "body", "kind", "when", "unless")):
@@ -105,7 +108,7 @@ def publish(code, row, data, user, db):
         if row.version != data.version:
             raise HTTPException(409, "Шаблон уже изменён. Обновите список")
         previous = db.get(QuickReplyRevision, (row.id, row.version))
-        if {**{"responsible": "", "review_due": None}, **previous.snapshot} == record:
+        if {**{"responsible": "", "review_due": None, "manager_note": ""}, **previous.snapshot} == record:
             return describe(previous)
         row.version += 1
     row.body, row.title = record["body"], record["title"]
@@ -122,7 +125,7 @@ def publish(code, row, data, user, db):
 def create(data: Edition, user=Depends(admin_user), db: Session = Depends(get_db)):
     db.execute(text("SELECT pg_advisory_xact_lock(734061)"))
     codes = db.scalars(select(QuickReply.template_code).where(QuickReply.template_code.is_not(None)))
-    number = max((int(code[1:]) for code in codes), default=58) + 1
+    number = max((int(code[1:]) for code in codes), default=59) + 1
     return publish(f"T{number:02d}", None, data, user, db)
 
 
@@ -145,7 +148,7 @@ async def fill(code: str, data: RenderInput, user=Depends(current_user), db: Ses
     customer = db.get(Customer, conversation.customer_id) if conversation.customer_id else None
     try:
         result = render(code, revision.snapshot["body"], data.values, data.groups,
-                        customer.name if customer else "", user.name)
+                        customer.name if customer and customer.name_manual else "", user.name)
         if len(result) > 10000:
             raise ValueError("Текст превышает лимит сообщения")
     except ValueError as exc:

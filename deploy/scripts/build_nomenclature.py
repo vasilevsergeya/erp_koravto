@@ -12,6 +12,43 @@ from contextlib import closing
 from pathlib import Path
 
 
+def preserve_other_makes(db, output):
+    """Keep other makes and their typed fitments when rebuilding the Mobis portion."""
+    db.execute("ATTACH ? AS previous", (output.resolve().as_uri() + "?mode=ro",))
+    if not db.execute("PRAGMA previous.table_info(models)").fetchall():
+        return
+    db.execute("""
+        INSERT INTO models(brand,model_code,name_en,name_ko,year)
+        SELECT brand,model_code,name_en,name_ko,year FROM previous.models p
+        WHERE NOT EXISTS (SELECT 1 FROM models m WHERE m.brand=p.brand AND m.model_code=p.model_code)
+          AND p.brand NOT IN (SELECT DISTINCT brand FROM raw.catalog)
+    """)
+    if not db.execute("PRAGMA previous.table_info(nomenclature_types)").fetchall():
+        return
+    db.execute("""
+        INSERT INTO nomenclature_types(code) SELECT code FROM previous.nomenclature_types
+        WHERE code<>'MOBS'
+    """)
+    if not db.execute("SELECT 1 FROM nomenclature_types WHERE code<>'MOBS' LIMIT 1").fetchone():
+        return
+    db.execute("""
+        INSERT INTO articles (
+            part_number, english_name, korean_name, price_krw, sale_price_usd, hs_code, net_weight_kg,
+            length_cm, width_cm, height_cm, model_count, newest_year, nomenclature_type, cube_volume_cm3
+        )
+        SELECT part_number, english_name, korean_name, price_krw, sale_price_usd, hs_code, net_weight_kg,
+               length_cm, width_cm, height_cm, model_count, newest_year, nomenclature_type, cube_volume_cm3
+        FROM previous.articles WHERE nomenclature_type<>'MOBS'
+    """)
+    db.execute("""
+        INSERT INTO article_models(part_number,nomenclature_type,model_id)
+        SELECT am.part_number,am.nomenclature_type,
+               (SELECT m.id FROM models m WHERE m.brand=p.brand AND m.model_code=p.model_code)
+        FROM previous.article_models am JOIN previous.models p ON p.id=am.model_id
+        WHERE am.nomenclature_type<>'MOBS'
+    """)
+
+
 def build(catalog: Path, estimates: Path, output: Path):
     if output.resolve() in {catalog.resolve(), estimates.resolve()}:
         raise ValueError("Output must be separate from both source files")
@@ -40,6 +77,7 @@ def build(catalog: Path, estimates: Path, output: Path):
                 ) WITHOUT ROWID;
             """)
             db.executescript(Path(__file__).with_name("nomenclature_types.sql").read_text())
+            db.executescript(Path(__file__).with_name("nomenclature_keys.sql").read_text())
             db.executescript("""
                 BEGIN;
                 INSERT INTO models(brand,model_code,name_en,name_ko,year)
@@ -64,13 +102,13 @@ def build(catalog: Path, estimates: Path, output: Path):
                        COALESCE(e.width_cm,p.width),COALESCE(e.height_cm,p.height)
                 FROM parts p LEFT JOIN estimates.mobis_type3_parts e ON e.part_number=p.part_number;
 
-                INSERT INTO article_models
+                INSERT INTO article_models(part_number,model_id)
                 SELECT DISTINCT c.part_number COLLATE NOCASE, m.id
                 FROM raw.catalog c JOIN models m USING(brand,model_code)
                 WHERE NULLIF(TRIM(c.part_number),'') IS NOT NULL;
                 UPDATE articles SET (model_count,newest_year) = (
                     SELECT COUNT(*),MAX(m.year) FROM article_models am JOIN models m ON m.id=am.model_id
-                    WHERE am.part_number=articles.part_number
+                    WHERE am.part_number=articles.part_number AND am.nomenclature_type=articles.nomenclature_type
                 );
             """)
             parts, models, links, counted = db.execute("""
@@ -83,6 +121,12 @@ def build(catalog: Path, estimates: Path, output: Path):
             """).fetchone()[0]
             if parts != expected or links != counted or db.execute("PRAGMA foreign_key_check").fetchone():
                 raise ValueError("Catalog validation failed")
+            if output.exists():
+                preserve_other_makes(db, output)
+                parts, models, links = db.execute("""
+                    SELECT (SELECT COUNT(*) FROM articles), (SELECT COUNT(*) FROM models),
+                           (SELECT COUNT(*) FROM article_models)
+                """).fetchone()
             db.commit()
             if db.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 raise ValueError("Catalog integrity check failed")

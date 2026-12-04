@@ -15,6 +15,7 @@ from langdetect.lang_detect_exception import LangDetectException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select, update
 
+from app.services.reply_templates import has_unfilled
 from app.core.db import SessionLocal
 from app.core.settings import get_setting, pricing_expression
 from app.integrations.openai import AIError, OpenAIAdapter, output_json
@@ -917,6 +918,15 @@ def queue_auto():
                 draft.auto_at = None
                 db.commit()
                 continue
+            manager_text = draft.manager_versions.get(draft.manager_language) or draft.body
+            if has_unfilled(manager_text, draft.body):
+                draft.auto_at = None
+                draft.state = "escalated"
+                draft.reason = "unfilled_template"
+                alert(db, c, "Заполните метки в черновике", settings(db))
+                db.commit()
+                emit("ai.changed", conversations=[c.id])
+                continue
             mid = uid()
             msg = Message(
                 id=mid,
@@ -925,7 +935,7 @@ def queue_auto():
                 external_id="local:" + mid,
                 direction="out",
                 author_type="ai",
-                body=draft.manager_versions.get(draft.manager_language) or draft.body,
+                body=manager_text,
                 delivery_body=draft.body,
                 delivery_source_language=draft.manager_language
                 if draft.manager_versions.get(draft.manager_language)

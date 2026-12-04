@@ -50,7 +50,7 @@ def imap_credentials(value: str):
 
 
 @contextmanager
-def connection(email, password):
+def connection(email, password, *, readonly=True):
     try:
         with IMAPClient(
             "imap.gmail.com",
@@ -71,7 +71,7 @@ def connection(email, password):
             )
             if not folder:
                 raise GmailError("all_mail_hidden")
-            info = client.select_folder(folder, readonly=True)
+            info = client.select_folder(folder, readonly=readonly)
             yield client, info
     except LoginError:
         raise GmailError("imap_login") from None
@@ -328,9 +328,12 @@ class GmailImapMailbox:
         self.email = email
         self._password = password
 
-    def _run(self, operation, args):
-        with connection(self.email, self._password) as (client, info):
+    def _run(self, operation, args, readonly=True):
+        with connection(self.email, self._password, readonly=readonly) as (client, info):
             return operation(client, info, self.email, *args)
+
+    async def write(self, operation, *args):
+        return await asyncio.get_running_loop().run_in_executor(_POOL, partial(self._run, operation, args, False))
 
     async def run(self, operation, *args):
         return await asyncio.get_running_loop().run_in_executor(

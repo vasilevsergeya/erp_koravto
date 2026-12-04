@@ -58,7 +58,7 @@ export type Conversation = {
   has_ai_draft?: boolean;
 };
 export type Message = {
-  mail?: {subject?: string; sender?: {email: string}; recipients?: {email: string}[];
+  mail?: {subject?: string; signature?: string; image_mime_types?: Record<string, string>; sender?: {email: string}; recipients?: {email: string}[];
           attachments?: string[]; provider_id?: string; reply_to?: string} | null;
   version: number;
   author_id: string | null;

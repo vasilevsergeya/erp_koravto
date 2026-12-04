@@ -8,6 +8,7 @@ from datetime import timedelta
 
 from sqlalchemy import select, text, update
 
+from app.services.reply_templates import has_unfilled
 from app.core.config import config
 from app.core.db import SessionLocal
 from app.core.security import file_signer
@@ -100,6 +101,11 @@ async def deliver_message(ctx, message_id):
             )
             if not msg or msg.status not in ("queued", "retry"):
                 return
+            if has_unfilled(msg.body, msg.delivery_body):
+                msg.status, msg.error_code, msg.next_attempt_at = "error", "unfilled_template", None
+                db.commit()
+                emit(conversations=[msg.conversation_id])
+                return
             if msg.author_type == "ai" and not msg.send_started_at:
                 from app.models import AIDraft
                 from app.services.ai import auto_allowed
@@ -143,6 +149,11 @@ async def deliver_message(ctx, message_id):
             mail = conversation.chat_type == "email"
             key = get_setting(db, "gmail.credentials" if mail else "wazzup.api_key", "")
             parent = msg.mail_meta or {}
+            if mail and "signature" not in parent and msg.author_id:
+                from app.models import User
+                author = db.get(User, msg.author_id)
+                parent = {**parent, "signature": author.mail_signature if author else ""}
+                msg.mail_meta = parent
             file_info = None
             if mail and msg.attachment_id:
                 from app.models import Attachment

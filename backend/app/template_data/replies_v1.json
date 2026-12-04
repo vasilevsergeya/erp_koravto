@@ -2,941 +2,966 @@
   {
     "code": "T01",
     "title": "Order is being processed",
-    "body": "Hello! Thank you for contacting us.\nWe are currently processing your order #[ORDER NUMBER].\nMost genuine Hyundai/Kia parts are ordered directly from Hyundai Mobis Korea after the order is placed.\nNormally, it takes approximately 5–10 business days for the parts to arrive at our warehouse. Rare parts can take longer.\nThe delivery time shown at checkout starts on the day we ship, not on the day of the order.\nWe will ship your order as soon as all items arrive and send you the tracking number after dispatch. If any item is delayed, we will let you know.\n",
     "kind": "Статус заказа",
     "trigger": "вопрос",
     "when": "Клиент спрашивает о заказе, детали заказаны у Mobis и ещё не пришли",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Заказ уже отправлен: T19. Есть задержка или отказ поставщика: T03, T39. Принадлежность заказа клиенту не подтверждена",
     "rules": [
       "17",
       "30",
       "32"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello! Thank you for contacting us.\nWe are currently processing your order #[ORDER NUMBER].\nMost genuine Hyundai/Kia parts are ordered directly from Hyundai Mobis Korea after the order is placed.\nNormally, it takes approximately 5–10 business days for the parts to arrive at our warehouse. Rare parts can take longer.\nThe delivery time shown at checkout starts on the day we ship, not on the day of the order.\nWe will ship your order as soon as all items arrive and send you the tracking number after dispatch. If any item is delayed, we will let you know.\n"
   },
   {
     "code": "T02",
     "title": "Almost complete — waiting for one part",
-    "body": "Hello! Thank you for your patience.\nYour order #[ORDER NUMBER] is almost complete. We are currently waiting for the last item:\n[PART NUMBER]\nOur supplier expects to deliver it approximately [DATE / WITHIN X BUSINESS DAYS]. We will let you know if this date changes.\nOnce it arrives, we will complete packing, ship your order and send you the tracking number.\nIf you would prefer to receive the ready items first, please let us know and we will check the cost of a separate parcel.\n",
     "kind": "Статус заказа",
     "trigger": "вопрос",
     "when": "Получено всё, кроме одной позиции",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Ждём больше одной позиции. Поставщик не назвал срок: T03",
     "rules": [
       "31",
       "32"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello! Thank you for your patience.\nYour order #[ORDER NUMBER] is almost complete. We are currently waiting for the last item:\n[PART NUMBER]\nOur supplier expects to deliver it approximately [DATE / WITHIN X BUSINESS DAYS]. We will let you know if this date changes.\nOnce it arrives, we will complete packing, ship your order and send you the tracking number.\nIf you would prefer to receive the ready items first, please let us know and we will check the cost of a separate parcel.\n"
   },
   {
     "code": "T03",
     "title": "Mobis delay",
-    "body": "Hello!\nWe apologize for the delay with your order #[ORDER NUMBER].\nWe have not yet received [PART NUMBER] from Hyundai Mobis Korea, and the supplier has not confirmed a delivery date.\nWe will check with the supplier again and send you an update by [DATE], even if there is no news yet.\nIf Mobis cannot supply this part, we will offer you a search through regional dealers or a full refund for this item.\n",
     "kind": "Статус заказа",
     "trigger": "вопрос",
     "when": "Деталь задерживается у Mobis, подтверждённой даты нет",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Поставщик назвал срок: T02. Mobis отказал в поставке: T39",
     "rules": [
+      "21",
       "23",
       "33",
       "34"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nWe apologize for the delay with your order #[ORDER NUMBER].\nWe have not yet received [PART NUMBER] from Hyundai Mobis Korea, and the supplier has not confirmed a delivery date.\nWe will check with the supplier again and send you an update by [DATE], even if there is no news yet.\nIf Mobis cannot supply this part, we will offer to purchase it for you from a regional dealer, if one still has it in stock, or to refund this item in full.\n"
   },
   {
     "code": "T04",
     "title": "Rare / older vehicle part",
-    "body": "Hello!\nWe checked the availability of [PART NUMBER].\nUnfortunately, it is not available at the main Hyundai Mobis warehouse. Since this is a part for an older vehicle, availability in Korea is very limited.\nWe can search regional Hyundai Mobis dealers and warehouses. This may take approximately 2–3 weeks.\nPlease let us know if you would like us to continue the search.\n",
     "kind": "Наличие и цена",
     "trigger": "вопрос",
-    "when": "Детали нет на главном складе Mobis, машина старая",
-    "unless": "Каталог не ответил. Деталь снята с производства: T06. Деталь найдена у регионального продавца: T05",
-    "rules": [
-      "20"
-    ],
-    "mode": "manual",
+    "when": "Детали нет на главном складе Mobis и ни у одного дилера, машина старая",
     "fact": "",
+    "review": "",
     "active": true,
-    "review": ""
+    "mode": "manual",
+    "unless": "Каталог не ответил. Деталь снята с производства: T06. Каталог показывает деталь у дилера: T05. Модель не новее 2012 года и цена меньше 300 USD: T34",
+    "rules": [
+      "20",
+      "21"
+    ],
+    "body": "Hello!\nWe checked the availability of [PART NUMBER].\nUnfortunately, it is not available at the main Hyundai Mobis warehouse. Since this is a part for an older vehicle, availability in Korea is very limited.\nWe will check with our suppliers in Korea whether any stock remains.\nWe will write to you here with the result within 2 business days.\n"
   },
   {
     "code": "T05",
     "title": "Regional purchase + $30",
-    "body": "Hello!\nThis part is no longer available from the main Hyundai Mobis warehouse, but we found possible stock at a regional dealer.\nWe can try to purchase it for you with an additional USD 30 charge per part for regional purchasing and domestic logistics.\nPlease allow approximately 2–4 weeks for processing.\nIf you agree, please let us know.\n",
     "kind": "Наличие и цена",
     "trigger": "вопрос",
-    "when": "Деталь найдена у регионального дилера",
-    "unless": "Клиент уже согласился на доплату. Предложений продавцов нет: T34",
+    "when": "Обычный заказ у Mobis не пришёл; каталог показывает деталь хотя бы у одного дилера",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
+    "unless": "Клиент уже согласился на доплату. Каталог не показывает деталь ни у одного дилера: T34 или T59 по правилам раздела 4 ТЗ",
     "rules": [
       "21"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThis part is no longer available from the main Hyundai Mobis warehouse, but we found possible stock at a regional dealer.\nWe can try to purchase it for you with an additional USD 30 charge per part for regional purchasing and domestic logistics.\nPlease allow approximately 4–12 business days for processing.\nIf you agree, please let us know.\n"
   },
   {
     "code": "T06",
     "title": "Discontinued part",
-    "body": "Hello!\nWe checked [PART NUMBER] with Hyundai Mobis Korea.\nUnfortunately, this part is discontinued and no longer in production.\nWe can still try to locate remaining old stock through regional Hyundai Mobis dealers, but we cannot promise that we will find it.\nPlease let us know if you would like us to continue searching.\n",
     "kind": "Наличие и цена",
     "trigger": "вопрос",
-    "when": "Деталь снята с производства",
-    "unless": "Снятие с производства не подтверждено",
+    "when": "Деталь снята с производства, каталог не показывает её ни у одного дилера",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
+    "unless": "Снятие с производства не подтверждено. Каталог показывает деталь у дилера: T05. Модель не новее 2012 года и цена меньше 300 USD: T34",
     "rules": [
       "20",
+      "21",
       "22"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nWe checked [PART NUMBER] with Hyundai Mobis Korea.\nUnfortunately, this part is discontinued and no longer in production.\nWe will check with our suppliers in Korea whether any old stock remains, but we cannot promise that we will find it.\nWe will write to you here with the result within 2 business days.\n"
   },
   {
     "code": "T07",
     "title": "Not physically in our warehouse",
-    "body": "Hello!\n[PART NUMBER] is not physically in our warehouse at the moment.\nWe normally purchase genuine Hyundai/Kia parts directly from Hyundai Mobis Korea after receiving the customer's order.\nIf available from Mobis, it normally takes approximately 5–10 business days to receive the part.\nOnce received, we will inspect, pack and ship it.\nIf you would like, we can check the current supply status and price before you order.\n",
     "kind": "Наличие и цена",
     "trigger": "вопрос",
     "when": "Клиент спрашивает, есть ли деталь на складе",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Деталь есть на нашем складе. Вопрос о б/у детали",
     "rules": [
       "17",
       "18"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\n[PART NUMBER] is not physically in our warehouse at the moment.\nWe normally purchase genuine Hyundai/Kia parts directly from Hyundai Mobis Korea after receiving the customer's order.\nIf available from Mobis, it normally takes approximately 5–10 business days to receive the part.\nOnce received, we will inspect, pack and ship it.\nIf you would like, we can check the current supply status and price before you order.\n"
   },
   {
     "code": "T08",
     "title": "Customer wants stock confirmation before payment",
-    "body": "Hello!\nThank you for checking with us before placing your order.\nAt the moment, [PART NUMBER] is not physically available in our warehouse.\nWe source genuine parts directly from Hyundai Mobis Korea, so we do not want to incorrectly confirm immediate availability before receiving the part.\nWe can check its current supply status and approximate preparation time.\nIf Mobis cannot supply the part after you order, we will refund its cost in full.\n",
     "kind": "Наличие и цена",
     "trigger": "вопрос",
     "when": "Клиент просит подтвердить наличие до оплаты",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Деталь есть на нашем складе. Заказ уже оплачен",
     "rules": [
       "18",
       "23"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThank you for checking with us before placing your order.\nAt the moment, [PART NUMBER] is not physically available in our warehouse.\nWe source genuine parts directly from Hyundai Mobis Korea, so we do not want to incorrectly confirm immediate availability before receiving the part.\nWe can check its current supply status and approximate preparation time.\nIf Mobis cannot supply the part after you order, we will refund its cost in full.\n"
   },
   {
     "code": "T09",
     "title": "Actual photo only after receiving",
-    "body": "Hello!\nSince the part is not currently at our warehouse, unfortunately we cannot provide an actual photo yet.\nOnce we receive it from Hyundai Mobis Korea, we can take a photo of the part and genuine Mobis label before shipment.\nThe genuine Hyundai/Kia Mobis parts we supply are new original OEM parts.\n",
     "kind": "Наличие и цена",
     "trigger": "вопрос",
     "when": "Клиент просит фото детали, которой ещё нет на складе",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Деталь уже на складе. Деталь б/у: фото есть в объявлении",
     "rules": [
       "24"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nSince the part is not currently at our warehouse, unfortunately we cannot provide an actual photo yet.\nOnce we receive it from Hyundai Mobis Korea, we can take a photo of the part and genuine Mobis label before shipment.\nThe genuine Hyundai/Kia Mobis parts we supply are new original OEM parts.\n"
   },
   {
     "code": "T10",
     "title": "USA — EMS + additional charges",
-    "body": "Hello!\nDue to current customs requirements for shipments to the USA, we are currently unable to use our regular shipping methods.\nWe can ship your order via EMS Korea Post.\nAdditional charges:\n• 15% of the order value\n• USD 10 customs documentation fee per part number\nEMS delivery may also take longer.\nIf you agree, please confirm. Otherwise, we can cancel the order and issue a full refund.\n",
     "kind": "Доставка",
     "trigger": "вопрос",
     "when": "Клиент назвал страной доставки США",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Страна не названа или другая; клиент уже согласился на EMS и доплату",
+    "mode": "base",
     "rules": [
       "43"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nDue to current customs requirements for shipments to the USA, we are currently unable to use our regular shipping methods.\nWe can ship your order via EMS Korea Post.\nAdditional charges:\n• 15% of the order value\n• USD 10 customs documentation fee per part number\nEMS delivery may also take longer.\nIf you agree, please confirm. Otherwise, we can cancel the order and issue a full refund.\n"
   },
   {
     "code": "T11",
     "title": "Confirm import duties",
-    "body": "Hello!\nBefore shipment, we need your confirmation regarding import duties and customs charges.\nThe recipient may be required to pay import duties, taxes and customs clearance fees upon arrival.\nPlease confirm that you understand and agree to pay any applicable customs charges.\nOnce confirmed, we can proceed with shipment.\n",
     "kind": "Доставка",
     "trigger": "событие",
     "when": "Перед отправкой нужно согласие клиента на пошлины",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Клиент уже подтвердил оплату пошлин. Страна доставки США: T10",
     "rules": [
       "42"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nBefore shipment, we need your confirmation regarding import duties and customs charges.\nThe recipient may be required to pay import duties, taxes and customs clearance fees upon arrival.\nPlease confirm that you understand and agree to pay any applicable customs charges.\nOnce confirmed, we can proceed with shipment.\n"
   },
   {
     "code": "T12",
     "title": "EMS with prepaid customs charges",
-    "body": "Hello!\nWe can offer shipment via EMS Korea Post with prepaid customs charges.\nWe will calculate the applicable amount in advance and send you a separate PayPal invoice.\nOnce the additional invoice is paid, we will proceed with shipment.\n",
     "kind": "Доставка",
     "trigger": "вопрос",
     "when": "Предлагаем EMS с предоплатой таможенных сборов",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Исключения не заданы",
     "rules": [
       "44",
       "49"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nWe can offer shipment via EMS Korea Post with prepaid customs charges.\nWe will calculate the applicable amount in advance and send you a separate PayPal invoice.\nOnce the additional invoice is paid, we will proceed with shipment.\n"
   },
   {
     "code": "T13",
     "title": "Additional shipping due to volumetric weight",
-    "body": "Hello!\nWe have received and packed your parts. Unfortunately, the volumetric weight of the parcel is significantly higher than the estimate used at checkout.\nPacked dimensions: [L × W × H cm]\nThe shipping cost shown at checkout is an estimate, and the final cost depends on the actual packed size and weight (Terms of Service, section 4). Therefore, an additional shipping payment of USD [AMOUNT] is required.\nWe will send you a separate PayPal invoice and ship the order once it is paid.\nWe packed the order as compactly as possible. If you would like, we can also check a more economical shipping method.\nWe apologize for the inconvenience.\n",
     "kind": "Доставка",
     "trigger": "событие",
     "when": "После упаковки объёмный вес оказался больше оценки на сайте",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Заказ ещё не упакован: T14",
     "rules": [
       "37",
       "38",
       "49"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nWe have received and packed your parts. Unfortunately, the volumetric weight of the parcel is significantly higher than the estimate used at checkout.\nPacked dimensions: [L × W × H cm]\nThe shipping cost shown at checkout is an estimate, and the final cost depends on the actual packed size and weight (Terms of Service, section 4). Therefore, an additional shipping payment of USD [AMOUNT] is required.\nWe will send you a separate PayPal invoice and ship the order once it is paid.\nWe packed the order as compactly as possible. If you would like, we can also check a more economical shipping method.\nWe apologize for the inconvenience.\n"
   },
   {
     "code": "T14",
     "title": "Calculate shipping after complete packing",
-    "body": "Hello!\nThe shipping cost shown at checkout is an estimate.\nWe will first receive all parts and pack them together as compactly as possible.\nOnce the complete order is packed, we will measure the final dimensions and weight and confirm the actual shipping cost. If it differs from the estimate, we will tell you before shipping.\nWe will do our best to keep the shipping cost as low as possible.\n",
     "kind": "Доставка",
     "trigger": "вопрос",
     "when": "Клиент спрашивает стоимость доставки по оформленному заказу, номер заказа назван",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Заказа ещё нет: тогда T54",
+    "mode": "base",
     "rules": [
       "37"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThe shipping cost shown at checkout is an estimate.\nWe will first receive all parts and pack them together as compactly as possible.\nOnce the complete order is packed, we will measure the final dimensions and weight and confirm the actual shipping cost. If it differs from the estimate, we will tell you before shipping.\nWe will do our best to keep the shipping cost as low as possible.\n"
   },
   {
     "code": "T15",
     "title": "Exact weight unknown yet",
-    "body": "Hello!\nWe have not purchased/received these parts yet, so unfortunately we cannot confirm the exact packed weight at this stage.\nOnce the parts arrive and are packed, we will provide the actual weight, dimensions and accurate shipping options.\nReceiving the parts normally takes up to 10 business days.\n",
     "kind": "Доставка",
     "trigger": "вопрос",
     "when": "Клиент спрашивает вес или размеры посылки до оплаты или закупки",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Клиент пишет, что детали уже получены на складе",
+    "mode": "base",
     "rules": [
       "37"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nWe have not purchased/received these parts yet, so unfortunately we cannot confirm the exact packed weight at this stage.\nOnce the parts arrive and are packed, we will provide the actual weight, dimensions and accurate shipping options.\nReceiving the parts normally takes up to 10 business days.\n"
   },
   {
     "code": "T16",
     "title": "Pay for parts first, shipping later",
-    "body": "You can proceed with payment for the parts first.\nWhile we are waiting for them to arrive, you can decide which shipping method you prefer.\nOnce all parts arrive, we will pack them, confirm the exact weight and dimensions, and provide the available shipping options.\n",
     "kind": "Оплата",
     "trigger": "вопрос",
     "when": "Клиент спрашивает, можно ли оплатить детали сейчас, а доставку выбрать позже",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Клиент уже оплатил заказ",
+    "mode": "base",
     "rules": [
       "48"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "You can proceed with payment for the parts first.\nWhile we are waiting for them to arrive, you can decide which shipping method you prefer.\nOnce all parts arrive, we will pack them, confirm the exact weight and dimensions, and provide the available shipping options.\n"
   },
   {
     "code": "T17",
     "title": "Part received — ready to ship",
-    "body": "Hello!\nGood news — we have received [PART NUMBER] at our warehouse.\nYour order is now ready for packing and shipment.\nWe expect to dispatch it [today / tomorrow / on Monday] and will send you the tracking number once registered.\nThank you for your patience!\n",
     "kind": "Статус заказа",
     "trigger": "событие",
     "when": "Деталь получена на складе",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Получены не все позиции заказа: T02. День отправки не определён",
     "rules": [
       "31",
       "36"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nGood news — we have received [PART NUMBER] at our warehouse.\nYour order is now ready for packing and shipment.\nWe expect to dispatch it [today / tomorrow / on Monday] and will send you the tracking number once registered.\nThank you for your patience!\n"
   },
   {
     "code": "T18",
     "title": "We will personally buy the part",
-    "body": "Hello!\nUnfortunately, we still have not received the part from our regular supplier.\nTo avoid further delay, we have decided to purchase it directly from a regional store ourselves.\nWe plan to ship your order [today / tomorrow / on Monday].\nWe sincerely apologize for the delay and appreciate your patience.\n",
     "kind": "Статус заказа",
     "trigger": "событие",
     "when": "Поставщик не привёз, выкупаем сами",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Исключения не заданы",
     "rules": [
       "31"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nUnfortunately, we still have not received the part from our regular supplier.\nTo avoid further delay, we have decided to purchase it directly from a regional store ourselves.\nWe plan to ship your order [today / tomorrow / on Monday].\nWe sincerely apologize for the delay and appreciate your patience.\n"
   },
   {
     "code": "T19",
     "title": "Order shipped",
-    "body": "Hello!\nGood news — your order has been shipped.\nTracking number: [TRACKING NUMBER]\nYou can use this number to follow the shipment status.\nThank you for your patience and for choosing CRDI.ONLINE.\n",
     "kind": "Статус заказа",
     "trigger": "событие",
     "when": "Клиент спрашивает, где его заказ или отправлен ли он",
-    "unless": "Не выполнено хотя бы одно условие: «нужен человек» с причиной. При явной жалобе на задержку — менеджеру; подтверждённый трек виден менеджеру. Требование возврата передаётся менеджеру.",
+    "fact": "Включено решение 3 раздела 12 ТЗ. Заказ подтверждён за клиентом по решению 2, совпадение одно. В записи заказа есть трек-номер. Данные 1С получены без ошибки и не устарели",
+    "manager_note": "",
+    "review": "",
+    "active": true,
+    "unless": "Не выполнено хотя бы одно условие: тогда «нужен человек» с причиной. Клиент жалуется на задержку или требует возврата: тогда «нужен человек», подтверждённый трек-номер менеджер видит в подсказке",
+    "mode": "fact",
     "rules": [
       "32",
       "36"
     ],
-    "mode": "fact",
-    "fact": "Включено решение 3 раздела 12 ТЗ. Заказ подтверждён за клиентом по решению 2, совпадение одно. В записи заказа есть трек-номер. Данные 1С получены без ошибки и не устарели",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nGood news — your order has been shipped.\nTracking number: [TRACKING NUMBER]\nYou can use this number to follow the shipment status.\nThank you for your patience and for choosing CRDI.ONLINE.\n"
   },
   {
     "code": "T20",
     "title": "Parcel returned to Korea",
-    "body": "Hello!\nWe noticed that your shipment has been returned to Korea.\nWe are checking with the carrier to determine the exact reason.\nCould you please confirm whether you received any notification, call, email or customs notice regarding the shipment?\nOnce we receive clarification, we will contact you with the available options.\n",
     "kind": "Доставка",
     "trigger": "событие",
     "when": "Посылка вернулась в Корею",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Исключения не заданы",
     "rules": [],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nWe noticed that your shipment has been returned to Korea.\nWe are checking with the carrier to determine the exact reason.\nCould you please confirm whether you received any notification, call, email or customs notice regarding the shipment?\nOnce we receive clarification, we will contact you with the available options.\n"
   },
   {
     "code": "T21",
     "title": "Cancellation requested — checking supplier status",
-    "body": "Hello!\nWe received your cancellation request.\nMost parts are ordered specially for each customer, and once our supplier has purchased or dispatched them, they cannot be returned. So before confirming the cancellation, we need to check the current status of your parts with the supplier.\nWe will check and reply to you within 2 business days with what can be cancelled and refunded.\n",
     "kind": "Возврат и претензия",
     "trigger": "вопрос",
     "when": "Клиент просит отменить заказ",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Открыт спор PayPal; клиент спрашивает о возврате по уже отменённому заказу; клиент предъявляет претензию или угрожает спором: тогда «нужен человек»",
+    "mode": "base",
     "rules": [
       "51",
       "53"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nWe received your cancellation request.\nMost parts are ordered specially for each customer, and once our supplier has purchased or dispatched them, they cannot be returned. So before confirming the cancellation, we need to check the current status of your parts with the supplier.\nWe will check and reply to you within 2 business days with what can be cancelled and refunded.\n"
   },
   {
     "code": "T22",
     "title": "Cancelled + full refund",
-    "body": "Hello!\nYour order #[ORDER NUMBER] has been cancelled as requested.\nWe have also processed a full refund.\nDepending on PayPal, your bank or payment method, it may take several business days for the funds to appear.\nWe apologize that we could not complete your order.\n",
     "kind": "Возврат и претензия",
     "trigger": "событие",
     "when": "Заказ отменён, деньги возвращены",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Возврат денег ещё не проведён. Открыт спор PayPal: T23",
     "rules": [
       "53"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nYour order #[ORDER NUMBER] has been cancelled as requested.\nWe have also processed a full refund.\nDepending on PayPal, your bank or payment method, it may take several business days for the funds to appear.\nWe apologize that we could not complete your order.\n"
   },
   {
     "code": "T23",
     "title": "PayPal dispute — order cancelled",
-    "body": "Hello!\nRegarding order #[ORDER NUMBER], a PayPal case has been opened for this transaction.\nAs the payment is under dispute, we cannot continue purchasing or processing the remaining parts.\nTherefore, we have cancelled the order and issued a full refund.\nThe refund may take some time to appear depending on PayPal and your payment method.\n",
     "kind": "Возврат и претензия",
     "trigger": "событие",
     "when": "По оплате открыт спор PayPal",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Спор не открыт. Решение об отмене не принято",
     "rules": [
       "53",
       "54"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nRegarding order #[ORDER NUMBER], a PayPal case has been opened for this transaction.\nAs the payment is under dispute, we cannot continue purchasing or processing the remaining parts.\nTherefore, we have cancelled the order and issued a full refund.\nThe refund may take some time to appear depending on PayPal and your payment method.\n"
   },
   {
     "code": "T24",
     "title": "Sell already received items after cancellation",
-    "body": "Hello!\nAlthough the original order has been cancelled and refunded, some parts have already arrived at our warehouse.\nAvailable items:\n• [PART NUMBER] — [DESCRIPTION] — [QTY] pcs\n• [PART NUMBER] — [DESCRIPTION] — [QTY] pcs\nIf you are still interested, we can prepare a new invoice only for the available items.\n",
     "kind": "Возврат и претензия",
     "trigger": "событие",
     "when": "После отмены часть деталей уже на складе",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "На складе нет деталей отменённого заказа",
     "rules": [
       "52"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nAlthough the original order has been cancelled and refunded, some parts have already arrived at our warehouse.\nAvailable items:\n• [PART NUMBER] — [DESCRIPTION] — [QTY] pcs\n• [PART NUMBER] — [DESCRIPTION] — [QTY] pcs\nIf you are still interested, we can prepare a new invoice only for the available items.\n"
   },
   {
     "code": "T25",
     "title": "New genuine part with storage corrosion",
-    "body": "Hello!\nWe sincerely apologize for the condition in which the part arrived.\nThis is a very rare and discontinued part that we located through a regional Hyundai Mobis dealer.\nThe part is new and genuine Hyundai Mobis, but it had been stored for a long period and developed some surface corrosion.\nUnfortunately, this was the last available unit we could locate in Korea, so we cannot offer another replacement.\n",
     "kind": "Возврат и претензия",
     "trigger": "вопрос",
     "when": "Жалоба на состояние редкой детали",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Деталь б/у. Повреждение при доставке",
     "rules": [
       "55"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nWe sincerely apologize for the condition in which the part arrived.\nThis is a very rare and discontinued part that we located through a regional Hyundai Mobis dealer.\nThe part is new and genuine Hyundai Mobis, but it had been stored for a long period and developed some surface corrosion.\nUnfortunately, this was the last available unit we could locate in Korea, so we cannot offer another replacement.\n"
   },
   {
     "code": "T26",
     "title": "Partial compensation",
-    "body": "Hello!\nWe understand that the condition of the part will require additional work on your side.\nAs an apology, we would like to offer a USD [AMOUNT] partial refund/compensation.\nPlease send us a PayPal payment request for USD [AMOUNT], and we will process the compensation.\nWe sincerely apologize for the inconvenience.\n",
     "kind": "Возврат и претензия",
     "trigger": "вопрос",
     "when": "Предлагаем частичную компенсацию",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Сумма компенсации не согласована с владельцем",
     "rules": [
       "53",
       "55"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nWe understand that the condition of the part will require additional work on your side.\nAs an apology, we would like to offer a USD [AMOUNT] partial refund/compensation.\nPlease send us a PayPal payment request for USD [AMOUNT], and we will process the compensation.\nWe sincerely apologize for the inconvenience.\n"
   },
   {
     "code": "T27",
     "title": "Used original part",
-    "body": "Hello!\nUnfortunately, the new genuine [PART NUMBER] is currently unavailable.\nHowever, we can offer a used original part for USD [PRICE], excluding shipping.\nUsed parts are sold in the condition shown in the photos, so we will send you actual photos before you decide.\nIf you are interested, please let us know and we will send the photos and calculate shipping.\n",
     "kind": "Наличие и цена",
     "trigger": "вопрос",
     "when": "Новой детали нет, есть б/у",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Новая деталь доступна: T33. Б/у вариант не найден: T34",
     "rules": [
       "20",
       "25"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nUnfortunately, the new genuine [PART NUMBER] is currently unavailable.\nHowever, we can offer a used original part for USD [PRICE], excluding shipping.\nUsed parts are sold in the condition shown in the photos, so we will send you actual photos before you decide.\nIf you are interested, please let us know and we will send the photos and calculate shipping.\n"
   },
   {
     "code": "T29",
     "title": "Cannot identify exact part from photo",
-    "body": "Hello!\nThank you for the photo.\nUnfortunately, we cannot reliably identify the exact OEM part number from the photo alone.\nPlease check the old part or its label for a Hyundai/Kia part number and send it to us as text.\nIf you cannot find the number, please send your vehicle VIN and the name of the part, and we will look it up in the catalogue.\nWe need the exact part number to avoid supplying the wrong item.\n",
     "kind": "Наличие и цена",
     "trigger": "вопрос",
     "when": "В блоке клиента есть фото и текст, номера детали текстом нет",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Номер детали или VIN есть в диалоге; в блоке только фото без текста: тогда «нужен человек», T29 в подсказке",
+    "mode": "base",
     "rules": [
       "11",
       "59"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThank you for the photo.\nUnfortunately, we cannot reliably identify the exact OEM part number from the photo alone.\nPlease check the old part or its label for a Hyundai/Kia part number and send it to us as text.\nIf you cannot find the number, please send your vehicle VIN and the name of the part, and we will look it up in the catalogue.\nWe need the exact part number to avoid supplying the wrong item.\n"
   },
   {
     "code": "T30",
     "title": "Engine / transmission — need address for shipping",
-    "body": "Hello!\nWe can supply [ENGINE / TRANSMISSION / PART NUMBER] for USD [PRICE], excluding shipping.\nThis is a large and heavy item, so international shipping may be expensive.\nIf the price is acceptable, please send your full delivery address, city, postal code and country.\nWe will check available shipping options and calculate the transportation cost.\n",
     "kind": "Наличие и цена",
     "trigger": "вопрос",
     "when": "Запрос на двигатель, коробку или другой тяжёлый узел",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Цена не определена. Адрес уже прислан",
     "rules": [
       "15"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nWe can supply [ENGINE / TRANSMISSION / PART NUMBER] for USD [PRICE], excluding shipping.\nThis is a large and heavy item, so international shipping may be expensive.\nIf the price is acceptable, please send your full delivery address, city, postal code and country.\nWe will check available shipping options and calculate the transportation cost.\n"
   },
   {
     "code": "T31",
     "title": "Thank you for your order — checking availability & VIN compatibility",
-    "body": "Hello!\nThank you very much for your order.\nWe have received your order and are now checking the availability of the requested parts and their compatibility with your vehicle VIN.\nMost parts are ordered from Hyundai Mobis Korea after the order is placed. It normally takes 5–10 business days for them to arrive at our warehouse, and the delivery time shown at checkout starts on the day we ship.\nOnce the check is complete, we will contact you with an update on availability, compatibility and expected processing time.\nThank you for choosing CRDI.ONLINE.\n",
     "kind": "Статус заказа",
     "trigger": "событие",
     "when": "Новый заказ принят в проверку",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "По заказу уже был ответ о проверке. Клиент спрашивает о статусе: T01",
     "rules": [
       "17",
       "30"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThank you very much for your order.\nWe have received your order and are now checking the availability of the requested parts and their compatibility with your vehicle VIN.\nMost parts are ordered from Hyundai Mobis Korea after the order is placed. It normally takes 5–10 business days for them to arrive at our warehouse, and the delivery time shown at checkout starts on the day we ship.\nOnce the check is complete, we will contact you with an update on availability, compatibility and expected processing time.\nThank you for choosing CRDI.ONLINE.\n"
   },
   {
     "code": "T32",
     "title": "Request VIN or exact OEM part number",
-    "body": "Hello!\nThank you for contacting us.\nTo check the correct part and avoid any mistakes, please send us either:\n• Your vehicle VIN number, or\n• The exact OEM part number you need.\nIf available, you can also send the vehicle model, year, engine type and a clear photo of the old part or label.\nPlease also tell us your delivery country.\nOnce received, we will check compatibility, availability and price.\n",
     "kind": "Наличие и цена",
     "trigger": "вопрос",
     "when": "Запрос детали без VIN и без номера детали",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "VIN или номер детали уже есть в диалоге; в сообщении есть неполный номер: тогда T35; вопрос о совместимости: тогда T36, T56 или T58",
+    "mode": "base",
     "rules": [
       "10",
       "16"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThank you for contacting us.\nTo check the correct part and avoid any mistakes, please send us either:\n• Your vehicle VIN number, or\n• The exact OEM part number you need.\nIf available, you can also send the vehicle model, year, engine type and a clear photo of the old part or label.\nPlease also tell us your delivery country.\nOnce received, we will check compatibility, availability and price.\n"
   },
   {
     "code": "T33",
     "title": "Part available — price and how to order",
-    "body": "Hello!\nThank you for your request.\n[PART NUMBER] — [DESCRIPTION]\nPrice: USD [PRICE], excluding shipping and import duties.\nYou can order it here: [PRODUCT LINK]\nAdd the part to your cart and enter your delivery address — the website will show the shipping cost before payment.\nWe order this part from Hyundai Mobis Korea after your order. It normally takes 5–10 business days to reach our warehouse, and the delivery time starts on the day we ship.\nIf you are not sure about the part number, please send us your VIN and we will check it before you order.\n",
     "kind": "Наличие и цена",
     "trigger": "вопрос",
     "when": "Клиент спрашивает цену или наличие новой детали и назвал один полный номер",
-    "unless": "Ссылка на товар на этом этапе недоступна. Помощник сообщает подтверждённую цену и наличие без ссылки, не подставляя главную страницу или поиск. Для Renault и списка артикулов применяется отдельный ответ.",
+    "fact": "Каталог Mobis ответил на оба запроса, о цене и о магазинах. Цена продажи положительная; если цены по маркам Hyundai и Kia различаются, берётся большая. Деталь есть хотя бы в одном магазине любой марки. Получено название детали",
+    "manager_note": "",
+    "review": "",
+    "active": true,
+    "unless": "Каталог не ответил или ответил только на один запрос. Цены продажи нет: «нужен человек». Нет названия детали, деталь из каталога Renault или в блоке несколько номеров: сгенерированный черновик с фактами каталога",
+    "mode": "fact",
     "rules": [
       "17",
       "18",
       "19"
     ],
-    "mode": "fact",
-    "fact": "API цены Mobis вернул english_name и положительную sale_usd_HYUNDAI или sale_usd_KIA; для того же артикула API наличия вернул хотя бы один магазин. Нужна также проверенная ссылка на товар.",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThank you for your request.\n[PART NUMBER] — [DESCRIPTION]\nPrice: USD [PRICE], excluding shipping and import duties.\nThis part is available from our suppliers in Korea. We order it from Hyundai Mobis Korea after your order. It normally takes 5–10 business days to reach our warehouse, and the delivery time starts on the day we ship.\nPlease confirm that you need this part, and we will send you a link to the product or a PayPal invoice.\nIf you are not sure about the part number, please send us your VIN and we will check it before you order.\n"
   },
   {
     "code": "T34",
     "title": "Part unavailable — what we can offer instead",
-    "body": "Hello!\nWe checked [PART NUMBER] with Hyundai Mobis Korea.\nUnfortunately, it is currently not available from the main Mobis warehouse.\nHere is what we can do for you:\n• search regional Hyundai Mobis dealers (this takes approximately 2–3 weeks);\n• look for a used original part with the same number: https://korean.parts/p/global?q=[PART NUMBER]\n• check by your VIN whether Mobis lists a replacement part number.\nPlease let us know which option you prefer.\n",
     "kind": "Наличие и цена",
     "trigger": "вопрос",
-    "when": "Клиент спрашивает о новой детали Mobis по полному артикулу; выполнено правило отсутствия детали.",
-    "unless": "Хотя бы один магазин: «В наличии у поставщиков». Оба списка пусты, но любое условие по году или цене не подтверждено: «Необходимо запросить информацию у поставщиков». Ошибка или неполный ответ API не подтверждают отсутствие.",
+    "when": "Клиент спрашивает цену или наличие новой детали и назвал один полный номер",
+    "fact": "Каталог Mobis ответил на оба запроса: списки магазинов обеих марок пусты. Самый поздний год выпуска среди моделей, связанных с номером, известен и не позже 2012. Цена продажи положительная и строго меньше 300 USD; если цены по маркам различаются, сравнивается большая",
+    "manager_note": "",
+    "review": "",
+    "active": true,
+    "unless": "Каталог не ответил или ответил только на один запрос: ошибка запроса магазинов не считается пустым списком. Год неизвестен или позже 2012, цена не подтверждена или равна 300 USD и больше: тогда T59. Номер в каталоге не найден: «нужен человек»",
+    "mode": "fact",
     "rules": [
       "20"
     ],
-    "mode": "fact",
-    "fact": "Для этого артикула обе марки в успешном ответе API наличия имеют пустые stores, год самой новой модели в глобальном каталоге ≤ 2012, положительная цена продажи из API строго меньше 300 USD.",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nWe checked [PART NUMBER] with Hyundai Mobis Korea.\nUnfortunately, this part is currently not available from Hyundai Mobis or its dealers in Korea.\nHere is what we can do for you:\n• look for a used original part with the same number: https://korean.parts/p/global?q=[PART NUMBER]\n• check by your VIN whether Mobis lists a replacement part number.\nPlease let us know which option you prefer.\n"
   },
   {
     "code": "T35",
     "title": "Incomplete part number",
-    "body": "Hello!\nThank you for your request.\nThe number you sent looks incomplete. A Hyundai/Kia part number usually has 10 characters, for example 28130-D3200. A 5-digit number is only the part group and is not enough to find the exact part.\nPlease send us the full part number from the old part or its label.\nIf you cannot find it, please send your vehicle VIN and the name of the part, and we will look it up in the catalogue.\n",
     "kind": "Наличие и цена",
     "trigger": "вопрос",
     "when": "В сообщении есть номер из 5–9 знаков, похожий на номер детали; полного номера и VIN в диалоге нет",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Это номер заказа; названа марка не Hyundai и не Kia; полный номер или VIN уже есть",
+    "mode": "base",
     "rules": [
       "12"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThank you for your request.\nThe number you sent looks incomplete. A Hyundai/Kia part number usually has 10 characters, for example 28130-D3200. A 5-digit number is only the part group and is not enough to find the exact part.\nPlease send us the full part number from the old part or its label.\nIf you cannot find it, please send your vehicle VIN and the name of the part, and we will look it up in the catalogue.\n"
   },
   {
     "code": "T36",
     "title": "Will this part fit — VIN and part number needed (new parts)",
-    "body": "Hello!\nThank you for your question.\nTo check whether the part matches your vehicle, please send us:\n• your vehicle VIN (17 characters);\n• If you haven’t already sent the part number or a link to the part, please send one.\n• if possible, a photo of the label on your old part.\nWe will compare the part number with the Hyundai/Kia catalogue for your VIN and reply with the result.\nPlease note that our catalogue does not recognize the VIN of some vehicles made for other markets. If that happens, we will tell you and ask for the part number from your old part.\n",
     "kind": "Совместимость",
     "trigger": "вопрос",
     "when": "Клиент спрашивает, подойдёт ли деталь; VIN в диалоге нет; деталь новая или не названа",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "VIN и номер детали уже есть: тогда «нужен человек» для сверки по каталогу; деталь б/у: тогда T56, а без ссылки и названия сайта — T58",
+    "mode": "base",
     "rules": [
       "13",
       "27",
       "28"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThank you for your question.\nTo check whether the part matches your vehicle, please send us:\n• your vehicle VIN (17 characters);\n• the part number or a link to the part, if you have not sent it yet;\n• if possible, a photo of the label on your old part.\nWe will compare the part number with the Hyundai/Kia catalogue for your VIN and reply with the result.\nPlease note that our catalogue does not recognize the VIN of some vehicles made for other markets. If that happens, we will tell you and ask for the part number from your old part.\n"
   },
   {
     "code": "T37",
     "title": "Used part available — price and how to order",
-    "body": "Hello!\nThank you for your request.\nUsed original part: [DESCRIPTION]\nPrice: USD [PRICE], excluding shipping and import duties.\nListing with actual photos: [PRODUCT LINK]\nAdd the part to your cart and enter your delivery address — the website will show the shipping cost before payment.\nUsed parts are sold as is, in the condition shown in the photos, and many of them have no part number. For this reason we cannot check or confirm that the part fits your vehicle. Before ordering, please show the photos from the listing to your mechanic.\nUsed parts are sold without warranty or returns for functional issues: https://korean.parts/p/global/returns\n",
     "kind": "Наличие и цена",
     "trigger": "вопрос",
     "when": "Клиент спрашивает о б/у детали, она есть в каталоге",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Объявление снято: T38. Клиент спрашивает только о совместимости: T56",
     "rules": [
       "19",
       "25",
       "S01"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThank you for your request.\nUsed original part: [DESCRIPTION]\nPrice: USD [PRICE], excluding shipping and import duties.\nListing with actual photos: [PRODUCT LINK]\nAdd the part to your cart and enter your delivery address — the website will show the shipping cost before payment.\nUsed parts are sold as is, in the condition shown in the photos, and many of them have no part number. For this reason we cannot check or confirm that the part fits your vehicle. Before ordering, please show the photos from the listing to your mechanic.\nUsed parts are sold without warranty or returns for functional issues: https://korean.parts/p/global/returns\n"
   },
   {
     "code": "T38",
     "title": "Used part no longer available",
-    "body": "Hello!\nThank you for your request.\nUnfortunately, the used part [PART NUMBER] is no longer available: our used parts inventory changes every day.\nYou can check other listings with the same number here: https://korean.parts/p/global?q=[PART NUMBER]\nIf nothing suitable is listed, we can check a new genuine part or ask our suppliers in Korea. Please let us know which you prefer.\n",
     "kind": "Наличие и цена",
     "trigger": "вопрос",
     "when": "Б/у детали в каталоге уже нет",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Объявление действует: T37. Клиент не назвал номер детали",
     "rules": [
       "20"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThank you for your request.\nUnfortunately, the used part [PART NUMBER] is no longer available: our used parts inventory changes every day.\nYou can check other listings with the same number here: https://korean.parts/p/global?q=[PART NUMBER]\nIf nothing suitable is listed, we can check a new genuine part or ask our suppliers in Korea. Please let us know which you prefer.\n"
   },
   {
     "code": "T39",
     "title": "Some parts in your order are unavailable — how to proceed",
-    "body": "Hello!\nWe have an update on your order #[ORDER NUMBER].\nReady or confirmed by the supplier:\n• [PART NUMBER] — [DESCRIPTION]\nUnfortunately, Hyundai Mobis cannot supply:\n• [PART NUMBER] — [DESCRIPTION]\nPlease choose how you would like to proceed:\n1. We ship the available parts now and refund the unavailable parts in full, together with any shipping difference.\n2. We search regional dealers for the missing parts (approximately 2–3 weeks) and ship everything together.\nParts that have already been supplied for your order cannot be returned to our supplier (Terms of Service, section 2), so they stay in the order.\nWe are sorry that we could not supply the complete order.\n",
     "kind": "Статус заказа",
     "trigger": "событие",
-    "when": "Часть позиций заказа Mobis не поставит",
-    "unless": "Отказ поставщика не подтверждён. Недоступны все позиции заказа",
+    "when": "Часть позиций заказа Mobis не поставит; каталог показывает недостающие детали хотя бы у одного дилера",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
+    "unless": "Отказ поставщика не подтверждён. Недоступны все позиции заказа. Каталог не показывает недостающую деталь ни у одного дилера: вариант 2 не предлагается, отвечает менеджер",
     "rules": [
+      "21",
       "35",
       "52"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nWe have an update on your order #[ORDER NUMBER].\nReady or confirmed by the supplier:\n• [PART NUMBER] — [DESCRIPTION]\nUnfortunately, Hyundai Mobis cannot supply:\n• [PART NUMBER] — [DESCRIPTION]\nPlease choose how you would like to proceed:\n1. We ship the available parts now and refund the unavailable parts in full, together with any shipping difference.\n2. We try to purchase the missing parts from a regional dealer that still has them in stock, with an additional USD 30 charge per part (approximately 4–12 business days), and ship everything together.\nParts that have already been supplied for your order cannot be returned to our supplier (Terms of Service, section 2), so they stay in the order.\nWe are sorry that we could not supply the complete order.\n"
   },
   {
     "code": "T40",
     "title": "Cancellation not possible for supplied parts",
-    "body": "Hello!\nThank you for your message. We understand your situation and are sorry for the inconvenience.\nWe checked your order #[ORDER NUMBER] with our supplier. The following parts were ordered specially for you and have already been supplied:\n• [PART NUMBER] — [DESCRIPTION]\nUnder our Terms of Service (section 2), parts that have been supplied cannot be cancelled or returned to the supplier: https://crdi.online/policies/terms-of-service\nWhat we can do:\n• ship the supplied parts to you;\n• refund in full any parts that have not been supplied.\nPlease confirm, and we will proceed.\n",
     "kind": "Возврат и претензия",
     "trigger": "вопрос",
     "when": "Клиент просит отменить заказ, детали уже поставлены",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Детали ещё не поставлены: T21",
     "rules": [
       "52",
       "53"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThank you for your message. We understand your situation and are sorry for the inconvenience.\nWe checked your order #[ORDER NUMBER] with our supplier. The following parts were ordered specially for you and have already been supplied:\n• [PART NUMBER] — [DESCRIPTION]\nUnder our Terms of Service (section 2), parts that have been supplied cannot be cancelled or returned to the supplier: https://crdi.online/policies/terms-of-service\nWhat we can do:\n• ship the supplied parts to you;\n• refund in full any parts that have not been supplied.\nPlease confirm, and we will proceed.\n"
   },
   {
     "code": "T41",
     "title": "Delivery time — preparation plus transit",
-    "body": "Hello!\nThe total time consists of two parts:\n1. Preparation. We order the part from Hyundai Mobis Korea after your order. It normally takes 5–10 business days to reach our warehouse. Rare parts can take longer, sometimes a month or more.\n2. Delivery. The delivery time shown at checkout starts on the day we ship, not on the day of the order.\nWe will send you the tracking number after dispatch.\nWe cannot promise an exact delivery date, because it depends on the supplier, the carrier and customs.\n",
     "kind": "Доставка",
     "trigger": "вопрос",
     "when": "Клиент спрашивает, сколько займёт подготовка или доставка, до заказа или сразу после него",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Вопрос о статусе конкретного заказа; клиент жалуется на задержку",
+    "mode": "base",
     "rules": [
       "30"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThe total time consists of two parts:\n1. Preparation. We order the part from Hyundai Mobis Korea after your order. It normally takes 5–10 business days to reach our warehouse. Rare parts can take longer, sometimes a month or more.\n2. Delivery. The delivery time shown at checkout starts on the day we ship, not on the day of the order.\nWe will send you the tracking number after dispatch.\nWe cannot promise an exact delivery date, because it depends on the supplier, the carrier and customs.\n"
   },
   {
     "code": "T42",
     "title": "Delivery details for a shipping quote or invoice",
-    "body": "Hello!\nTo calculate the shipping cost and prepare your invoice, please send us:\n1. Recipient's first and last name\n2. Country\n3. City\n4. Full delivery address\n5. Postal code\n6. Phone number in international format, starting with +\n7. Email address\nOnce we receive these details, we will calculate the shipping cost and send you the total amount.\n",
     "kind": "Оплата",
     "trigger": "вопрос",
     "when": "Клиент просит инвойс, проформу или оплату переводом; адреса и контактов в диалоге нет",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Данные уже присланы; деталь ещё не определена: сначала T32 или T35",
+    "mode": "base",
     "rules": [
       "14"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nTo calculate the shipping cost and prepare your invoice, please send us:\n1. Recipient's first and last name\n2. Country\n3. City\n4. Full delivery address\n5. Postal code\n6. Phone number in international format, starting with +\n7. Email address\nOnce we receive these details, we will calculate the shipping cost and send you the total amount.\n"
   },
   {
     "code": "T43",
     "title": "Large or heavy part — shipping cost before payment",
-    "body": "Hello!\nPlease note that this is a large part. International couriers charge by volumetric weight (the size of the box), so shipping may cost much more than for a small part of the same weight.\nThe shipping cost shown at checkout is an estimate. To avoid surprises, please send us your delivery country, city and postal code, and we will check the shipping cost for this part before you pay.\nIf you have a freight forwarder in South Korea, we can also deliver the order to their warehouse.\n",
     "kind": "Доставка",
     "trigger": "вопрос",
     "when": "Клиент спрашивает о заказе или доставке крупной детали: стойки, радиаторы, фары, рулевые рейки, глушители",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Деталь из T45, T46 или T47; двигатель или коробка: тогда «нужен человек», в подсказке T30",
+    "mode": "base",
     "rules": [
       "37",
       "39"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nPlease note that this is a large part. International couriers charge by volumetric weight (the size of the box), so shipping may cost much more than for a small part of the same weight.\nThe shipping cost shown at checkout is an estimate. To avoid surprises, please send us your delivery country, city and postal code, and we will check the shipping cost for this part before you pay.\nIf you have a freight forwarder in South Korea, we can also deliver the order to their warehouse.\n"
   },
   {
     "code": "T44",
     "title": "Bulky part in a paid order — possible extra shipping",
-    "body": "Hello!\nThank you for your order #[ORDER NUMBER]. We have received your payment.\nBefore we purchase the parts, we would like to warn you: [PART NUMBER] is a bulky item, and its volumetric weight may result in an additional shipping charge of approximately USD [AMOUNT].\nThe shipping cost at checkout is an estimate, and we can confirm the exact amount only after the parts are received and packed (Terms of Service, section 4).\nWould you be willing to pay the additional shipping cost if it is required, or would you prefer to cancel the order and receive a full refund?\n",
     "kind": "Доставка",
     "trigger": "событие",
     "when": "В оплаченном заказе есть крупная деталь, она ещё не закуплена",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Деталь уже закуплена: после упаковки T13. Заказ не оплачен: T43",
     "rules": [
       "39"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThank you for your order #[ORDER NUMBER]. We have received your payment.\nBefore we purchase the parts, we would like to warn you: [PART NUMBER] is a bulky item, and its volumetric weight may result in an additional shipping charge of approximately USD [AMOUNT].\nThe shipping cost at checkout is an estimate, and we can confirm the exact amount only after the parts are received and packed (Terms of Service, section 4).\nWould you be willing to pay the additional shipping cost if it is required, or would you prefer to cancel the order and receive a full refund?\n"
   },
   {
     "code": "T45",
     "title": "Large body parts — courier shipping not possible",
-    "body": "Hello!\nThank you for your request.\nUnfortunately, large body parts such as bumpers, hoods, doors and fenders are too large for our standard courier services (EMS, FedEx).\nIf you have a freight forwarder in South Korea, we can deliver the part to their warehouse, and they will arrange transportation to your country.\nSmaller parts can be shipped by courier as usual. Please let us know how you would like to proceed.\n",
     "kind": "Доставка",
     "trigger": "вопрос",
     "when": "Запрос на бампер, капот, дверь, крыло, крышку багажника",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Запрос на мелкую деталь этих узлов: ручку, датчик, кронштейн, молдинг",
+    "mode": "base",
     "rules": [
       "40"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThank you for your request.\nUnfortunately, large body parts such as bumpers, hoods, doors and fenders are too large for our standard courier services (EMS, FedEx).\nIf you have a freight forwarder in South Korea, we can deliver the part to their warehouse, and they will arrange transportation to your country.\nSmaller parts can be shipped by courier as usual. Please let us know how you would like to proceed.\n"
   },
   {
     "code": "T46",
     "title": "Airbags — cannot ship",
-    "body": "Hello!\nThank you for your request.\nUnfortunately, we cannot ship airbags by EMS, FedEx or other standard courier services. Airbags contain pyrotechnic components and are classified as dangerous goods for transportation, whatever the destination.\nIf you have a freight company in South Korea that is authorised to handle dangerous goods, we can check whether we can deliver the airbags to their warehouse.\nOther Hyundai/Kia parts without these restrictions can be shipped as usual.\n",
     "kind": "Доставка",
     "trigger": "вопрос",
     "when": "Запрос на подушку безопасности",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Запрос на блок управления, датчик или шлейф подушки",
+    "mode": "base",
     "rules": [
       "41"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThank you for your request.\nUnfortunately, we cannot ship airbags by EMS, FedEx or other standard courier services. Airbags contain pyrotechnic components and are classified as dangerous goods for transportation, whatever the destination.\nIf you have a freight company in South Korea that is authorised to handle dangerous goods, we can check whether we can deliver the airbags to their warehouse.\nOther Hyundai/Kia parts without these restrictions can be shipped as usual.\n"
   },
   {
     "code": "T47",
     "title": "Glass — cannot ship",
-    "body": "Hello!\nThank you for your request.\nUnfortunately, we cannot ship glass parts (windshields, door glass, sunroof glass and assemblies with glass) internationally by EMS or FedEx because of the high risk of damage during transportation.\nIf you have a freight forwarder in South Korea, we can check whether the part can be handed over to them.\nWe are sorry that we cannot offer courier delivery for this item.\n",
     "kind": "Доставка",
     "trigger": "вопрос",
     "when": "Запрос на лобовое, боковое или заднее стекло, стекло люка или люк в сборе",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Запрос на стеклоподъёмник, кнопку, уплотнитель",
+    "mode": "base",
     "rules": [
       "41"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThank you for your request.\nUnfortunately, we cannot ship glass parts (windshields, door glass, sunroof glass and assemblies with glass) internationally by EMS or FedEx because of the high risk of damage during transportation.\nIf you have a freight forwarder in South Korea, we can check whether the part can be handed over to them.\nWe are sorry that we cannot offer courier delivery for this item.\n"
   },
   {
     "code": "T48",
     "title": "Import duties and taxes — not included",
-    "body": "Hello!\nImport duties, taxes and customs clearance fees of the destination country are not included in our prices or shipping charges.\nThey are charged by the customs office or the carrier in your country and are paid by the recipient. The amount depends on local rules, so we recommend checking it with your customs office before ordering.\nBefore shipping, we will ask you to confirm that you agree to pay any applicable customs charges.\n",
     "kind": "Доставка",
     "trigger": "вопрос",
     "when": "Клиент спрашивает, входят ли пошлины и налоги в цену и сколько платить на таможне",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Страна доставки США: тогда T10; посылка уже на таможне или вернулась",
+    "mode": "base",
     "rules": [
       "42"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nImport duties, taxes and customs clearance fees of the destination country are not included in our prices or shipping charges.\nThey are charged by the customs office or the carrier in your country and are paid by the recipient. The amount depends on local rules, so we recommend checking it with your customs office before ordering.\nBefore shipping, we will ask you to confirm that you agree to pay any applicable customs charges.\n"
   },
   {
     "code": "T49",
     "title": "Payment methods",
-    "body": "Hello!\nYou can pay in one of the following ways:\n• On our website at checkout.\n• By PayPal invoice. In many countries a PayPal invoice can be paid with a credit or debit card without a PayPal account.\n• By international bank transfer (SWIFT) to our company account in South Korea, using a proforma invoice.\nWe do not accept Western Union or MoneyGram.\nPlease tell us which method you prefer. For an invoice we will need your delivery details.\n",
     "kind": "Оплата",
     "trigger": "вопрос",
     "when": "Клиент спрашивает, как оплатить, можно ли картой, переводом, без PayPal",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Клиент сообщает о неудачном или уже сделанном платеже",
+    "mode": "base",
     "rules": [
       "47"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nYou can pay in one of the following ways:\n• On our website at checkout.\n• By PayPal invoice. In many countries a PayPal invoice can be paid with a credit or debit card without a PayPal account.\n• By international bank transfer (SWIFT) to our company account in South Korea, using a proforma invoice.\nWe do not accept Western Union or MoneyGram.\nPlease tell us which method you prefer. For an invoice we will need your delivery details.\n"
   },
   {
     "code": "T50",
     "title": "Is it safe to order — company and reviews",
-    "body": "Hello!\nThank you for asking — we understand your concern about paying in advance to a company abroad.\nCRDI.ONLINE is operated by KORAVTO Co., Ltd., a company registered in South Korea. We ship genuine Hyundai/Kia parts worldwide and send a tracking number for every order.\nYou can read customer reviews here: https://www.trustpilot.com/review/crdi.online\nYou can pay on our website or by PayPal invoice.\nIf you have any questions before ordering, we will be glad to answer them.\n",
     "kind": "Оплата",
     "trigger": "вопрос",
     "when": "Клиент спрашивает, настоящая ли компания, или боится платить заранее",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "В диалоге есть оплаченный заказ и претензия",
+    "mode": "base",
     "rules": [
       "50"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThank you for asking — we understand your concern about paying in advance to a company abroad.\nCRDI.ONLINE is operated by KORAVTO Co., Ltd., a company registered in South Korea. We ship genuine Hyundai/Kia parts worldwide and send a tracking number for every order.\nYou can read customer reviews here: https://www.trustpilot.com/review/crdi.online\nYou can pay on our website or by PayPal invoice.\nIf you have any questions before ordering, we will be glad to answer them.\n"
   },
   {
     "code": "T51",
     "title": "Wholesale inquiry — first reply",
-    "body": "Hello!\nThank you for your interest in wholesale cooperation.\nWe supply new genuine Hyundai/Kia parts and used original parts from South Korea. We do not have a fixed wholesale price list: prices depend on the parts and quantities.\nTo prepare an offer, please send us:\n• the list of parts as \"part number × quantity\";\n• your delivery country;\n• whether you have a freight forwarder in South Korea.\nWe will check availability and prices and come back to you with an offer.\n",
     "kind": "Опт",
     "trigger": "вопрос",
     "when": "Первый запрос об опте или сотрудничестве без списка деталей",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Список номеров с количеством уже прислан; клиент спрашивает о документах, ценах или условиях оптовой поставки: тогда «нужен человек»",
+    "mode": "base",
     "rules": [
       "57"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThank you for your interest in wholesale cooperation.\nWe supply new genuine Hyundai/Kia parts and used original parts from South Korea. We do not have a fixed wholesale price list: prices depend on the parts and quantities.\nTo prepare an offer, please send us:\n• the list of parts as \"part number × quantity\";\n• your delivery country;\n• whether you have a freight forwarder in South Korea.\nWe will check availability and prices and come back to you with an offer.\n"
   },
   {
     "code": "T52",
     "title": "Complaint about a received part — photos and details",
-    "body": "Hello!\nWe are sorry to hear that there is a problem with your order.\nTo review it quickly, please send us:\n• your order number;\n• photos of the part, its label and the packaging;\n• a short description of the problem. If the part does not fit, please also send your VIN and a photo of the label on your old part.\nOur manager will review the details and reply to you with a solution.\n",
     "kind": "Возврат и претензия",
     "trigger": "вопрос",
     "when": "Клиент жалуется на полученную деталь",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Фото и описание уже присланы. Открыт спор PayPal",
     "rules": [
       "55"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nWe are sorry to hear that there is a problem with your order.\nTo review it quickly, please send us:\n• your order number;\n• photos of the part, its label and the packaging;\n• a short description of the problem. If the part does not fit, please also send your VIN and a photo of the label on your old part.\nOur manager will review the details and reply to you with a solution.\n"
   },
   {
     "code": "T53",
     "title": "Order received — review request",
-    "body": "Hello!\nThank you for letting us know — we are glad that your order arrived safely.\nIf you do not mind, we would be very grateful for a short review:\nTrustpilot: https://www.trustpilot.com/review/crdi.online\nGoogle: https://share.google/4dL9oVvKv36M7HJXq\nYour feedback helps other customers feel confident when ordering from us.\nWe will be happy to help you with any parts you need in the future.\n",
     "kind": "После доставки",
     "trigger": "событие",
     "when": "Клиент сообщил, что заказ получен, и доволен",
-    "unless": "В последних сообщениях есть претензия; ссылка на отзыв в этом диалоге уже отправлялась",
-    "rules": [],
-    "mode": "base",
     "fact": "",
+    "review": "",
     "active": true,
-    "review": ""
+    "unless": "В последних сообщениях есть претензия; ссылка на отзыв в этом диалоге уже отправлялась",
+    "mode": "base",
+    "rules": [],
+    "body": "Hello!\nThank you for letting us know — we are glad that your order arrived safely.\nIf you do not mind, we would be very grateful for a short review:\nTrustpilot: https://www.trustpilot.com/review/crdi.online\nGoogle: https://share.google/4dL9oVvKv36M7HJXq\nYour feedback helps other customers feel confident when ordering from us.\nWe will be happy to help you with any parts you need in the future.\n"
   },
   {
     "code": "T54",
     "title": "Shipping cost — shown at checkout before payment",
-    "body": "Hello!\nYou can see the shipping cost before you pay: add the part to your cart on our website and enter your delivery address at checkout. The website will show the available shipping methods and their cost.\nPlease note that this cost is an estimate. For large or heavy parts the final cost depends on the packed size and weight.\nIf you prefer, send us your delivery country, city and postal code, and we will check the shipping cost for you.\n",
     "kind": "Доставка",
     "trigger": "вопрос",
     "when": "Клиент спрашивает стоимость доставки, заказа ещё нет",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Заказ оформлен: тогда T14; деталь крупная: T43; деталь не отправляется: T45–T47; страна США: T10",
+    "mode": "base",
     "rules": [
       "37"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nYou can see the shipping cost before you pay: add the part to your cart on our website and enter your delivery address at checkout. The website will show the available shipping methods and their cost.\nPlease note that this cost is an estimate. For large or heavy parts the final cost depends on the packed size and weight.\nIf you prefer, send us your delivery country, city and postal code, and we will check the shipping cost for you.\n"
   },
   {
     "code": "T55",
     "title": "PayPal invoice sent — what happens next",
-    "body": "Hello!\nWe have sent you the PayPal invoice for your order. Total: USD [AMOUNT].\nIn many countries you can pay it with a credit or debit card without a PayPal account.\nBefore paying, please read our Terms of Service: https://crdi.online/policies/terms-of-service\nBy paying the invoice you accept these terms.\nAfter the payment we will order the parts from Hyundai Mobis Korea. It normally takes 5–10 business days for them to arrive at our warehouse, and the delivery time starts on the day we ship.\nPlease let us know once the payment is made.\n",
     "kind": "Оплата",
     "trigger": "событие",
     "when": "Менеджер отправил инвойс PayPal на заказ",
+    "fact": "",
+    "review": "",
+    "active": true,
+    "mode": "manual",
     "unless": "Инвойс ещё не отправлен. Оплата переводом по проформе",
     "rules": [
       "47",
       "49"
     ],
-    "mode": "manual",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nWe have sent you the PayPal invoice for your order. Total: USD [AMOUNT].\nIn many countries you can pay it with a credit or debit card without a PayPal account.\nBefore paying, please read our Terms of Service: https://crdi.online/policies/terms-of-service\nBy paying the invoice you accept these terms.\nAfter the payment we will order the parts from Hyundai Mobis Korea. It normally takes 5–10 business days for them to arrive at our warehouse, and the delivery time starts on the day we ship.\nPlease let us know once the payment is made.\n"
   },
   {
     "code": "T56",
     "title": "Used part from korean.parts — compatibility cannot be confirmed",
-    "body": "Hello!\nThank you for your question.\nUsed parts on korean.parts are sold as is, and many of them have no part number. For this reason we cannot check or confirm that this part fits your vehicle, including by VIN.\nBefore ordering, please show the photos from the listing to your mechanic and ask them to confirm that the part matches your car.\nUsed parts are sold in the condition shown in the photos, without warranty or returns for functional issues: https://korean.parts/p/global/returns\n",
     "kind": "Совместимость",
     "trigger": "вопрос",
     "when": "Клиент спрашивает, подойдёт ли конкретная б/у деталь с korean.parts, в том числе по VIN. Происхождение детали подтверждено: в текущем блоке клиента или в сообщении, которое он цитирует, есть ссылка на карточку товара korean.parts, либо клиент сам называет сайт korean.parts",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Клиент пишет «б/у» без ссылки и без названия сайта: тогда T58. Ссылка стоит в более раннем блоке или относится к другой детали: признака нет. Клиент спрашивает только цену или наличие: «нужен человек», в подсказке T37. Деталь новая или не названа: T36",
+    "mode": "base",
     "rules": [
       "S01",
       "25"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThank you for your question.\nUsed parts on korean.parts are sold as is, and many of them have no part number. For this reason we cannot check or confirm that this part fits your vehicle, including by VIN.\nBefore ordering, please show the photos from the listing to your mechanic and ask them to confirm that the part matches your car.\nUsed parts are sold in the condition shown in the photos, without warranty or returns for functional issues: https://korean.parts/p/global/returns\n"
   },
   {
     "code": "T57",
     "title": "Certificate of origin — not available for retail orders",
-    "body": "Hello!\nThank you for your message.\nUnfortunately, we cannot provide a certificate of origin. We ship retail orders, not wholesale batches, so we do not have this document and are not able to obtain it.\nIf you have any other questions about your order, we will be happy to help.\n",
     "kind": "Доставка",
     "trigger": "вопрос",
     "when": "Клиент просит сертификат происхождения (certificate of origin), до заказа или после покупки",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Запрос оптовый: тогда «нужен человек»; клиент просит другой документ: инвойс, упаковочный лист",
+    "mode": "base",
     "rules": [
       "S02",
       "57"
     ],
-    "mode": "base",
-    "fact": "",
-    "active": true,
-    "review": ""
+    "body": "Hello!\nThank you for your message.\nUnfortunately, we cannot provide a certificate of origin. We ship retail orders, not wholesale batches, so we do not have this document and are not able to obtain it.\nIf you have any other questions about your order, we will be happy to help.\n"
   },
   {
     "code": "T58",
     "title": "Used part — please send the listing link",
-    "body": "Hello!\nThank you for your question.\nCould you please send us the link to the used part you are asking about?\nIf you found it on our website korean.parts, please copy the link to the listing and send it here.\nWe need the link to see exactly which part you mean.\n",
     "kind": "Совместимость",
     "trigger": "вопрос",
     "when": "Клиент спрашивает, подойдёт ли б/у деталь; ссылки на карточку товара korean.parts в текущем блоке и в цитате нет, сайт клиент не называет",
+    "fact": "",
+    "review": "",
+    "active": true,
     "unless": "Ссылка на карточку есть или сайт назван: T56. Клиент просит подобрать б/у деталь и не спрашивает о совместимости: T32. Клиент прислал ссылку на другой сайт: «нужен человек». Деталь новая или не названа: T36",
+    "mode": "base",
     "rules": [
       "S01"
     ],
-    "mode": "base",
-    "fact": "",
+    "body": "Hello!\nThank you for your question.\nCould you please send us the link to the used part you are asking about?\nIf you found it on our website korean.parts, please copy the link to the listing and send it here.\nWe need the link to see exactly which part you mean.\n"
+  },
+  {
+    "code": "T59",
+    "title": "Availability check — we will reply with the result",
+    "kind": "Наличие и цена",
+    "trigger": "вопрос",
+    "when": "Клиент спрашивает цену или наличие новой детали и назвал один полный номер",
+    "fact": "Каталог Mobis ответил на оба запроса: списки магазинов обеих марок пусты, условия T34 не выполнены",
+    "manager_note": "запросить поставщиков",
+    "review": "",
     "active": true,
-    "review": ""
+    "unless": "Каталог не ответил или ответил только на один запрос. Номер в каталоге не найден. Деталь из каталога Renault: «нужен человек»",
+    "mode": "fact",
+    "rules": [
+      "20",
+      "21"
+    ],
+    "body": "Hello!\nThank you for your request.\nWe need to check the availability of [PART NUMBER] with our suppliers in Korea.\nWe will write to you here with the result within 2 business days.\n"
   }
 ]

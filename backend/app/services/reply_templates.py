@@ -25,6 +25,10 @@ REPEATS = {"T24": 1, "T39": 2, "T40": 1}
 DAYS = {"on " + day for day in ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")}
 
 
+def has_unfilled(*texts):
+    return any(UNFILLED.search(value) for value in texts if value)
+
+
 def layout(code, body):
     """Describe scalar slots and each independent repeated list in source order."""
     fields, groups = [], []
@@ -93,7 +97,7 @@ def render(code, body, values, groups, customer_name="", sender_name=""):
             previous = None
     result = "".join(lines)
     if customer_name and result.startswith("Hello!"):
-        result = "Hello " + customer_name + "," + result[len("Hello!"):]
+        result = "Hello " + customer_name + "!" + result[len("Hello!"):]
     if sender_name:
         result = result.rstrip("\n") + f"\n\nBest regards, {sender_name} CRDI.ONLINE\n"
     if UNFILLED.search(result):

@@ -18,3 +18,5 @@ boto3>=1.38,<2
 aiohttp>=3.12,<4
 
 langdetect==1.0.9
+Pillow>=13,<14
+pillow-heif>=1.4,<2

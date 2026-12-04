@@ -25,6 +25,7 @@ type Edition = {
   rules: string[];
   mode: string;
   fact: string;
+  manager_note?: string;
   active: boolean;
   review: string;
   responsible?: string;
@@ -198,6 +199,14 @@ function Editor({
             onChange={(e) => change("fact", e.currentTarget.value)}
           />
         )}
+        {form.mode === "fact" && (
+          <TextInput
+            label="Отметка менеджеру"
+            value={form.manager_note || ""}
+            maxLength={250}
+            onChange={(e) => change("manager_note", e.currentTarget.value)}
+          />
+        )}
         <Textarea
           label="Английский эталон"
           minRows={7}
@@ -269,6 +278,7 @@ function Editor({
               <p>
                 {v.rules.join(", ")} {v.fact}
               </p>
+              {v.manager_note && <p>Отметка менеджеру · {v.manager_note}</p>}
               {v.review && (
                 <p>
                   {v.review} · {v.responsible} · {v.review_due}
@@ -458,6 +468,7 @@ export function TemplateFill({
           <summary>Когда применять и английский эталон</summary>
           <p>{item.when}</p>
           <p>{item.unless}</p>
+          {item.manager_note && <p>Отметка менеджеру · {item.manager_note}</p>}
           <pre>{item.body}</pre>
         </details>
         <datalist id="template-orders">

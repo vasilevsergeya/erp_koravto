@@ -3,7 +3,7 @@ from alembic import op
 from sqlalchemy.orm import Session
 
 revision = "0022_templates"
-down_revision = "0021"
+down_revision = "0022"
 branch_labels = depends_on = None
 
 

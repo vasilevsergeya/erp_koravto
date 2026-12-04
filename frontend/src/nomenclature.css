@@ -26,3 +26,8 @@
 .nom-models th { white-space: nowrap; }
 .nom-models-heading { font-size: 16px; margin: 0 0 9px; }
 .nom-models-heading span { color: #657786; }
+.nom-directory-tools { display: flex; align-items: end; flex-wrap: wrap; gap: 12px 24px; }
+.nom-directory-tools select { min-width: 180px; }
+.nom-directory-tools [role="status"] { color: #536574; font-size: 13px; }
+.nom-directory { max-height: max(45vh, calc(100dvh - 290px)); }
+.nom-directory .nom-table { min-width: 600px; }

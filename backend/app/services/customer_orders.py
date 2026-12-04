@@ -20,18 +20,21 @@ def eligible_total(accounts, manual):
     orders = {}
     known_numbers = set()
     for owner, account in accounts.items():
-        details = account.get("orders", [])
-        if len(details) != len(account["realizations"]):
+        # Older 1C responses expose the same non-cancelled orders as numbers only.
+        details = account.get("orders")
+        if details is None:
+            details = [{"number": number} for number in account["realizations"]]
+        elif len(details) != len(account["realizations"]):
             return None
         for order in details:
             number = order["number"].strip()
             if not number or not all(
-                type(order.get(key)) is bool for key in ("cancelled", "fully_returned")
+                type(order.get(key, False)) is bool for key in ("cancelled", "fully_returned")
             ):
                 return None
             known_numbers.add(number)
             key = order.get("order_id") or (owner, number)
-            orders[key] = not (order["cancelled"] or order["fully_returned"])
+            orders[key] = not (order.get("cancelled", False) or order.get("fully_returned", False))
     return sum(orders.values()) + len({n.strip() for n in manual if n.strip()} - known_numbers)
 
 

@@ -42,6 +42,19 @@ const { chromium } = require("playwright");
       client_number: "C-00123", phone_country: "US", customer_id: null, translation: {translate_outgoing: false}};
     const mail = {...identity, id: "email-1", chat_type: "email", email: buyer, linked_dialogs: [{id:"wa-1", channel:"whatsapp", label:"WA"}]};
     const chat = {...identity, id: "wa-1", chat_type: "whatsapp", phone:"+12025550123", linked_dialogs:[{id:mail.id,channel:"email",label:buyer}]};
+    const contactsBefore = (prototype, count) => Array.from({length: count}, (_, i) => ({
+      ...prototype, id: prototype.id + "-before-" + i, linked_dialogs: [],
+    }));
+    const byMedium = {
+      chat: [...contactsBefore(chat, 125), chat],
+      email: [...contactsBefore(mail, 24), mail,
+        {...mail, id: "email-2", name: second, display_name: second, email: second, linked_dialogs: []},
+        {...mail, id:"email-3", name:onecOnly, display_name:onecOnly, email:onecOnly, linked_dialogs:[]}],
+    };
+    const draft = { id: "draft-1", state: "ready", decision: "pending", language: "en",
+      manager_language: "en", manager_text: "Test draft", body: "Test draft", policy: {}, tool_calls: [] };
+    const draftSends = [];
+    const offsets = [];
     const lookups = [];
     const sends = [];
     const profile = {
@@ -87,12 +100,25 @@ const { chromium } = require("playwright");
           csrf_token: "test",
           must_change_password: false,
         };
-      else if (p === "/api/conversations") json = url.searchParams.get("medium") === "email"
-        ? [mail, {...mail, id: "email-2", name: second, display_name: second, email: second, linked_dialogs: []},
-          {...mail, id:"email-3", name:onecOnly, display_name:onecOnly, email:onecOnly, linked_dialogs:[]}] : [chat];
+      else if (p === "/api/conversations" || p.endsWith("/position")) {
+        const medium = url.searchParams.get("medium");
+        const rows = byMedium[medium];
+        if (p.endsWith("/position")) {
+          const index = rows.findIndex((row) => row.id === p.split("/").at(-2));
+          json = {position: index < 0 ? null : index};
+        } else {
+          const offset = Number(url.searchParams.get("offset") || 0);
+          offsets.push([medium, offset]);
+          json = rows.slice(offset, offset + 50);
+        }
+      }
+      else if (p === "/api/drafts/draft-1/send") {
+        draftSends.push(route.request().postDataJSON());
+        json = {};
+      }
       else if(p === "/api/mail/status") json = {configured:true, mailbox:box, updated_at: new Date().toISOString()};
       else if (p.endsWith("/counts")) json = {all: 3};
-      else if (p.endsWith("/draft")) json = {enabled:true, configured:true, item:null};
+      else if (p.endsWith("/draft")) json = {enabled:true, configured:true, item:p.includes("/wa-1/") ? draft : null};
       else if (p === "/api/conversations/email-1/messages") {
         if(route.request().method() === "POST") {sends.push(route.request().postDataJSON()); json = {};}
         else json = letters.map((m,i)=>({...m, mail:m, created_at:dates[i], direction:m.outgoing?"out":"in",
@@ -138,10 +164,63 @@ const { chromium } = require("playwright");
     assert.equal(sends[0].quoted_message_id,"0");
     const header=page.locator(".crm-thread-header");
     assert.equal(await header.getByLabel("Клиент 1С",{exact:true}).count(),1);
+    async function checkLinkedRow(id) {
+      await page.waitForFunction((id) => {
+        const list = document.querySelector(".crm-dialog-list");
+        const row = list?.querySelector(".selected");
+        return row?.dataset.dialogId === id &&
+          Math.abs(row.getBoundingClientRect().top - list.getBoundingClientRect().top) <= 1;
+      }, id);
+      const mark = page.locator(`[data-dialog-id="${id}"] .crm-onec-mark`);
+      assert.deepEqual(await mark.evaluate((node) => [
+        getComputedStyle(node).color, getComputedStyle(node).backgroundColor,
+      ]), ["rgb(186, 23, 23)", "rgb(255, 218, 49)"]);
+    }
     await header.getByLabel("Диалог в WhatsApp",{exact:true}).click();
     await page.waitForURL("**/?conversation=wa-1");
+    await checkLinkedRow(chat.id);
+    assert.deepEqual(offsets.find(([medium]) => medium === "chat"), ["chat", 100]);
+
+    // Scroll up into the preceding page, then follow the contact's mail link.
+    const list = page.locator(".crm-dialog-list");
+    await list.evaluate((node) => { node.scrollTop = 0; });
+    await page.locator('[data-dialog-id="wa-1-before-50"]').waitFor({state:"attached"});
+    await page.waitForFunction(() => document.querySelector(".crm-dialog-list").scrollTop > 2000);
+    await page.setViewportSize({width: 1280, height: 600});
+    const options = page.getByRole("menuitem");
+    await page.locator(".crm-compose-actions").getByRole("button",{name:"Язык отправки"}).click();
+    await options.first().waitFor();
+    const composerLanguages = await options.allTextContents();
+    assert.equal(composerLanguages.length, 22);
+    await page.keyboard.press("Escape");
+    await page.locator(".ai-draft-toggle").click();
+    const panel = page.locator(".ai-draft-panel");
+    await panel.getByRole("button",{name:"Язык отправки"}).click();
+    await options.first().waitFor();
+    assert.deepEqual(await options.allTextContents(), composerLanguages);
+    const menu = page.locator(".crm-language-menu");
+    const bounds = await menu.boundingBox();
+    assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= 601);
+    await menu.hover();
+    await page.mouse.wheel(0, 1200);
+    await page.waitForFunction(() => document.querySelector(".crm-language-menu")?.scrollTop > 0);
+    await options.last().click();
+    await panel.getByRole("button",{name:"Отправить · нидерландский"}).waitFor();
+    await panel.getByRole("button",{name:"Язык отправки"}).click();
+    await options.first().waitFor();
+    await menu.hover();
+    await page.mouse.wheel(0, 1200);
+    await page.waitForFunction(() => document.querySelector(".crm-language-menu")?.scrollTop > 0);
+    await page.mouse.wheel(0, -1200);
+    await page.waitForFunction(() => document.querySelector(".crm-language-menu")?.scrollTop === 0);
+    await page.getByRole("menuitem", {name:"русский", exact:true}).click();
+    await panel.getByRole("button",{name:"Отправить · русский"}).click();
+    await page.waitForFunction(() => !document.querySelector(".ai-draft-panel"));
+    assert.deepEqual(draftSends, [{source_language:"en", target_language:"ru"}]);
+
     await header.getByLabel("Диалог в почте",{exact:true}).click();
     await page.waitForURL("**/mail?conversation=email-1");
+    await checkLinkedRow(mail.id);
     await cards.nth(2).waitFor();
     assert.deepEqual(errors,[]);
     console.log("Email grouping, timeline, reply composition, client details and bidirectional navigation passed.");

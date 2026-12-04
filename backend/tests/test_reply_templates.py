@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import func, select
 
 from app.core.db import SessionLocal
-from app.models import AIDraft, Message, QuickReply, QuickReplyRevision, uid
+from app.models import AIDraft, Customer, Message, now, QuickReply, QuickReplyRevision, uid
 from app.services.reply_templates import SEED, UNFILLED, render
 from tests import test_bilingual_dialogs as bilingual
 from tests import test_v1_completion as completion
@@ -17,7 +17,7 @@ class RenderTests(unittest.TestCase):
         self.items = {t["code"]: t for t in json.loads(SEED.read_text())}
 
     def test_seed_and_every_render(self):
-        self.assertEqual(set(self.items), {f"T{i:02}" for i in range(1, 59)} - {"T28"})
+        self.assertEqual(set(self.items), {f"T{i:02}" for i in range(1, 60)} - {"T28"})
         sample = dict(order_no="A1", part_no="P1", amount="100.00", tracking="TR1", date="2027-01-03",
                       ship_day="today", item="engine", dimensions="2 × 3 × 4 cm", description="test",
                       product_link="https://example.invalid/p/01", qty="1")
@@ -53,7 +53,7 @@ class AdminAcceptance(unittest.TestCase):
     def test_import_history_and_legacy(self):
         base="/api/reply-templates"
         self.assertEqual(self.manager_client.get(base+"/admin").status_code,403)
-        self.assertEqual(len([r for r in self.client.get(base+"/admin").json() if int(r["code"][1:])<=58]),57)
+        self.assertEqual(len([r for r in self.client.get(base+"/admin").json() if int(r["code"][1:])<=59]),58)
         legacy=self.client.post("/api/quick-replies",json={"title":"Test legacy","body":"{имя} {номер_заказа}"}).json()
         with SessionLocal() as db:
             before=db.scalar(select(func.count()).select_from(QuickReplyRevision))
@@ -89,7 +89,12 @@ class SendingAcceptance(unittest.TestCase):
         self.assertEqual(response.status_code,200)
         self.assertIn("within 3 business days",response.json()["text"])
         self.assertEqual(response.json()["text"].count("Best regards,"),1)
-        self.assertTrue(response.json()["text"].startswith("Hello Synthetic,"))
+        self.assertTrue(response.json()["text"].startswith("Hello! Thank you"))
+        with SessionLocal() as db:
+            customer = db.get(Customer, self.customer)
+            customer.name_manual = True
+            db.commit()
+        self.assertTrue(self.client.post(render_path,json=args).json()["text"].startswith("Hello Synthetic! Thank you"))
         with SessionLocal() as db:
             draft=db.get(AIDraft,self.did)
             draft.body="Test [PRICE]"; draft.language="en"; draft.manager_versions={}
@@ -107,3 +112,24 @@ class SendingAcceptance(unittest.TestCase):
                 self.assertEqual(db.get(AIDraft,self.did).decision,"pending")
             self.assertEqual(self.client.post(target,json={**payload,"text":response.json()["text"]}).status_code,201)
             transport.assert_not_called()
+
+    def test_auto_stops_before_enqueue_for_each_text(self):
+        from app.services.ai import queue_auto
+
+        for source, target in (("[PRICE]", "valid"), ("valid", "{part_no}")):
+            with self.subTest(source_has_marker=source.startswith("[")):
+                with SessionLocal() as db:
+                    draft = db.get(AIDraft, self.did)
+                    draft.state, draft.auto_at, draft.body = "ready", now(), target
+                    draft.manager_versions = {draft.manager_language: source}
+                    db.commit()
+                with patch("app.services.ai.auto_allowed", return_value=True):
+                    queue_auto()
+                with SessionLocal() as db:
+                    draft = db.get(AIDraft, self.did)
+                    self.assertIsNone(draft.message_id)
+                    self.assertIsNone(draft.auto_at)
+                    self.assertEqual(draft.decision, "pending")
+                    self.assertEqual(draft.reason, "unfilled_template")
+                    self.assertIsNone(db.scalar(select(Message.id).where(
+                        Message.conversation_id == self.cid, Message.direction == "out")))

@@ -55,7 +55,7 @@ from app.services.mail_dialogs import channel_links, connected_channel
 from app.services.message_content import rich_content
 from app.services.onec_customers import connection_settings, customer_snapshot, refresh_customer
 from app.services.outbox import emit, error_text
-from app.services.reply_templates import UNFILLED
+from app.services.reply_templates import has_unfilled
 from app.services.storage import MAX_FILE_SIZE, read_file, save_file
 
 router = APIRouter(prefix="/api", tags=["inbox"])
@@ -332,11 +332,9 @@ def client_filter(query, group, db):
     return query
 
 
-@router.get("/conversations")
-def conversations(
+def conversation_listing(
     user=Depends(current_user),
     db: Session = Depends(get_db),
-    offset: int = Query(0, ge=0),
     q: str = Query("", max_length=200),
     state: str = "",
     assignee: str = "",
@@ -425,12 +423,28 @@ def conversations(
             .scalar_subquery()
         )
         activity = func.coalesce(first_unanswered, activity)
-    rows = db.scalars(
-        query.order_by(activity.asc() if sort == "oldest" else activity.desc(), Conversation.id)
-        .offset(offset)
-        .limit(50)
-    )
-    dialogs = rows.all()
+    return query, (activity.asc() if sort == "oldest" else activity.desc(), Conversation.id)
+
+
+@router.get("/conversations/{conversation_id}/position")
+def conversation_position(conversation_id: str, listing=Depends(conversation_listing), db: Session = Depends(get_db)):
+    query, order = listing
+    ranked = query.with_only_columns(
+        Conversation.id, func.row_number().over(order_by=order).label("row_number")
+    ).subquery()
+    position = db.scalar(select(ranked.c.row_number - 1).where(ranked.c.id == conversation_id))
+    return {"position": position}
+
+
+@router.get("/conversations")
+def conversations(
+    offset: int = Query(0, ge=0),
+    listing=Depends(conversation_listing),
+    user=Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    query, order = listing
+    dialogs = db.scalars(query.order_by(*order).offset(offset).limit(50)).all()
     cards = customer_cards(db, {c.customer_id for c in dialogs if c.customer_id})
     settings = connection_settings(db)
     links = channel_links(db, dialogs, settings[1])
@@ -515,7 +529,8 @@ def conversation_images(
             Message.conversation_id == conversation_id, visible_to_user(user.id), ~Message.deleted,
             Message.mail_meta["provider_id"].astext.is_not(None), Message.attachment_id.is_(None))):
         for i, filename in enumerate(meta.get("attachments") or []):
-            if mimetypes.guess_type(filename)[0] in ("image/jpeg", "image/png", "image/gif", "image/webp"):
+            mime = (meta.get("image_mime_types") or {}).get(str(i)) or mimetypes.guess_type(filename)[0]
+            if mime in ("image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "image/avif", "image/x-icon", "image/vnd.microsoft.icon"):
                 gallery.append((at, {"id": f"{mid}:{i}", "name": filename,
                                      "url": f"/api/mail/messages/{mid}/attachments/{i}"}))
     return [item for _, item in sorted(gallery, key=lambda row: (row[0], row[1]["id"]))]
@@ -579,7 +594,7 @@ class NewConversation(MessageInput):
     name: str = Field("", max_length=200)
 
 
-def enqueue(db, conversation, body, user, *, prepared=None):
+def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None):
     mail = conversation.chat_type == "email"
     message_id = str(body.client_id)
     # A stable client UUID makes HTTP retries idempotent even after losing the response.
@@ -593,6 +608,7 @@ def enqueue(db, conversation, body, user, *, prepared=None):
             original_text = caption.body if caption else ""
         if (
             original_text != body.text
+            or (new_subject is not None and (existing.mail_meta or {}).get("subject") != new_subject)
             or existing.attachment_id != body.attachment_id
             or existing.quoted_message_id != body.quoted_message_id
             or existing.is_private_note != body.is_private_note
@@ -616,7 +632,7 @@ def enqueue(db, conversation, body, user, *, prepared=None):
                 409, "Содержание отправки изменилось. Обновите диалог перед повтором."
             )
         return existing
-    if not body.is_private_note and any(UNFILLED.search(value) for value in (body.text, prepared[0] if prepared else "")):
+    if not body.is_private_note and has_unfilled(body.text, prepared[0] if prepared else None, new_subject, user.mail_signature if mail else None):
         raise HTTPException(422, "Заполните все метки шаблона перед отправкой")
     if not body.text.strip() and not body.attachment_id:
         raise HTTPException(400, "Введите текст или выберите файл")
@@ -658,13 +674,18 @@ def enqueue(db, conversation, body, user, *, prepared=None):
         next_attempt_at=None if body.is_private_note else timestamp,
     )
 
-    if mail and not body.is_private_note:
+    if mail and new_subject is not None:
+        msg.mail_meta = {"subject": new_subject, "new_message": True}
+    elif mail and not body.is_private_note:
         parent = quoted or db.scalar(select(Message).where(
             Message.conversation_id == conversation.id, ~Message.is_private_note,
             Message.mail_meta.is_not(None), Message.direction.in_(("in", "out"))
         ).order_by(Message.timeline_at.desc(), Message.id.desc()).limit(1))
         metadata = (parent.mail_meta or {}) if parent else {}
         msg.mail_meta = {k: metadata.get(k) for k in ("subject", "thread_id", "references", "rfc_id", "reply_to")}
+
+    if mail and not body.is_private_note:
+        msg.mail_meta = {**msg.mail_meta, "signature": user.mail_signature or ""}
 
     def prepare(message):
         if prepared is None:
@@ -834,6 +855,31 @@ async def _new_conversation(body, user, db):
     return describe_conversation(conversation, db, user.id)
 
 
+class NewMailDialog(BaseModel):
+    client_id: uuid.UUID
+    email: str = Field(max_length=254, pattern=r"^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$")
+    subject: str = Field(min_length=1, max_length=250, pattern=r"^[^\r\n]+$")
+    text: str = Field(min_length=1, max_length=10000)
+
+
+@router.post("/mail/conversations", status_code=201)
+def new_mail_conversation(body: NewMailDialog, user=Depends(writer), db: Session = Depends(get_db)):
+    from app.services.mail_dialogs import contact_dialog
+    channel = connected_channel(db)
+    if not channel:
+        raise HTTPException(409, "Сначала подключите почтовый ящик")
+    if not body.subject.strip():
+        raise HTTPException(400, "Введите тему письма")
+    email = body.email.casefold()
+    structure_lock(db)
+    conversation = contact_dialog(db, channel, {"email": email}, now())
+    enqueue(db, conversation, MessageInput(client_id=body.client_id, text=body.text),
+            user, new_subject=body.subject.strip())
+    db.commit()
+    emit(conversations=[conversation.id])
+    return describe_conversation(conversation, db, user.id)
+
+
 class ConversationPatch(BaseModel):
     assignee_id: str | None = None
     state: Literal["waiting_us", "waiting_customer", "closed"] | None = None
@@ -901,21 +947,37 @@ def response_state(
         raise HTTPException(
             409, "Пришло новое сообщение. Обновите диалог перед изменением отметки."
         )
-    if not c.inbound_seq:
-        raise HTTPException(400, "В диалоге ещё нет сообщения клиента")
-    latest = db.scalar(
-        select(Message.inbound_seq)
-        .where(
-            Message.conversation_id == c.id,
-            Message.direction == "in",
-            Message.inbound_seq.is_not(None),
-            Message.deleted.is_(False),
+    if c.chat_type == "email":
+        from app.services.mail_jobs import queue_read_state
+        last_mail = db.scalar(select(Message).where(
+            Message.conversation_id == c.id, Message.direction == "in", ~Message.deleted,
+            ~Message.is_private_note, Message.mail_meta["provider_id"].astext.is_not(None)
+        ).order_by(Message.timeline_at.desc(), Message.id.desc()).limit(1))
+        if not last_mail:
+            raise HTTPException(400, "В диалоге нет входящих писем")
+        if connected_channel(db) != c.channel_id:
+            raise HTTPException(409, "Почтовый ящик изменился")
+        if last_mail.inbound_seq is None:
+            c.inbound_seq += 1
+            last_mail.inbound_seq = c.inbound_seq
+        latest = last_mail.inbound_seq
+        queue_read_state(db, c.channel_id, last_mail.mail_meta["provider_id"], body.required)
+    else:
+        if not c.inbound_seq:
+            raise HTTPException(400, "В диалоге ещё нет сообщения клиента")
+        latest = db.scalar(
+            select(Message.inbound_seq)
+            .where(
+                Message.conversation_id == c.id,
+                Message.direction == "in",
+                Message.inbound_seq.is_not(None),
+                Message.deleted.is_(False),
+            )
+            .order_by(Message.inbound_seq.desc())
+            .limit(1)
         )
-        .order_by(Message.inbound_seq.desc())
-        .limit(1)
-    )
-    if latest is None:
-        raise HTTPException(400, "В диалоге нет доступных сообщений клиента")
+        if latest is None:
+            raise HTTPException(400, "В диалоге нет доступных сообщений клиента")
     c.answered_seq = latest - 1 if body.required else c.inbound_seq
     refresh_unanswered(db, c)
     if not body.required:
@@ -954,7 +1016,7 @@ def retry(message_id: str, body: RetryInput, user=Depends(writer), db: Session =
         )
     if msg.send_started_at and now() - msg.send_started_at < timedelta(seconds=65):
         raise HTTPException(409, "Подождите минуту после предыдущей попытки")
-    if msg.error_code == "unfilled_template" or UNFILLED.search(msg.delivery_body or msg.body or ""):
+    if msg.error_code == "unfilled_template" or has_unfilled(msg.body, msg.delivery_body):
         raise HTTPException(422, "Заполните все метки шаблона и отправьте исправленный текст")
     msg.status, msg.error_code = "queued", None
     msg.send_started_at, msg.send_attempts, msg.next_attempt_at = None, 0, now()
@@ -1016,7 +1078,7 @@ def upload(file: UploadFile = File(), user=Depends(writer), db: Session = Depend
 
 
 @router.get("/files/{signature}")
-def download_file(signature: str, db: Session = Depends(get_db)):
+def download_file(signature: str, db: Session = Depends(get_db), preview: int | None = Query(None, ge=1, le=640)):
     try:
         attachment_id = file_signer().loads(signature, max_age=600)
     except (BadSignature, SignatureExpired):
@@ -1024,8 +1086,13 @@ def download_file(signature: str, db: Session = Depends(get_db)):
     item = db.get(Attachment, attachment_id)
     if not item:
         raise HTTPException(404, "Файл не найден")
-    content = read_file(item.storage_key, item.backend)
-    inline = item.mime in {
+    key, backend, mime, filename = item.storage_key, item.backend, item.mime, item.filename
+    db.rollback()
+    content = read_file(key, backend)
+    if preview:
+        from app.services.mail_images import thumbnail
+        return thumbnail(content, preview)
+    inline = mime in {
         "image/jpeg",
         "image/png",
         "image/webp",
@@ -1039,11 +1106,11 @@ def download_file(signature: str, db: Session = Depends(get_db)):
     }
     return Response(
         content,
-        media_type=item.mime if inline else "application/octet-stream",
+        media_type=mime if inline else "application/octet-stream",
         headers={
             "Content-Disposition": ("inline" if inline else "attachment")
             + "; filename*=UTF-8''"
-            + quote(item.filename),
+            + quote(filename),
             "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "default-src 'none'; sandbox",

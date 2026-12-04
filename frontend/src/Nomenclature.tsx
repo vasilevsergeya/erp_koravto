@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Loader, Modal, TextInput } from "@mantine/core";
+import { Alert, Button, Loader, Modal, NativeSelect, TextInput } from "@mantine/core";
 import { ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api } from "./api";
@@ -10,10 +10,11 @@ type Part = {
   part_number: string; nomenclature_type: string; english_name: string | null; korean_name: string | null;
   price_krw: number | null; sale_price_usd: number | null; hs_code: string | null;
   net_weight_kg: number | null; length_cm: number | null; width_cm: number | null;
-  height_cm: number | null; model_count: number; newest_year: number | null;
+  height_cm: number | null; cube_volume_cm3: number | null; model_count: number; newest_year: number | null;
 };
 type Model = { brand: string; model_code: string; name_en: string | null; name_ko: string | null; year: number | null };
-type Page = { items: Part[]; next: string | null };
+type PartKey = Pick<Part, "part_number" | "nomenclature_type">;
+type Page = { items: Part[]; next: string | null; next_type: string | null };
 const labels = {
   ru: {
     unit: "шт.",
@@ -21,7 +22,8 @@ const labels = {
     search: "Поиск по артикулу", placeholder: "Артикул целиком или первые символы",
     empty: "Артикулы не найдены", loading: "Загрузка…", error: "Не удалось загрузить каталог",
     retry: "Повторить", prev: "Назад", next: "Далее", page: "Страница", models: "Совместимые модели",
-    brand: "Марка", modelEn: "Модель EN", modelKo: "Модель KO", year: "Год", code: "Код Mobis",
+    brand: "Марка", modelEn: "Модель EN", modelKo: "Модель KO", year: "Год", code: "Код модели",
+    allBrands: "Все марки", modelCount: "Моделей", emptyDirectory: "В справочнике пока нет моделей", cube: "условный куб",
     noModels: "В каталоге нет данных о совместимых моделях", close: "Закрыть",
   },
   en: {
@@ -30,7 +32,8 @@ const labels = {
     search: "Search by part number", placeholder: "Full part number or first characters",
     empty: "No matching parts", loading: "Loading…", error: "Could not load the catalog",
     retry: "Retry", prev: "Previous", next: "Next", page: "Page", models: "Compatible models",
-    brand: "Brand", modelEn: "Model EN", modelKo: "Model KO", year: "Year", code: "Mobis code",
+    brand: "Brand", modelEn: "Model EN", modelKo: "Model KO", year: "Year", code: "Model code",
+    allBrands: "All makes", modelCount: "Models", emptyDirectory: "No models in the directory yet", cube: "equivalent cube",
     noModels: "No compatible models recorded", close: "Close",
   },
 };
@@ -51,13 +54,14 @@ export function NomenclatureCount() {
   return data ? ` (${data.unique_articles.toLocaleString(locale)}\u00a0${copy.unit})` : null;
 }
 
-function cells(p: Part, locale: string) {
+function cells(p: Part, locale: string, cube: string) {
   function num(v: number | null, digits?: number) {
     return v == null ? "—" : v.toLocaleString(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits ?? 4 });
   }
   const dims = [p.length_cm, p.width_cm, p.height_cm];
+  const size = dims.every(v => v == null) ? "—" : dims.map(v => num(v)).join(" × ");
   return [p.part_number, p.nomenclature_type, p.english_name || "—", p.korean_name || "—", num(p.price_krw), num(p.sale_price_usd, 2),
-    p.hs_code || "—", num(p.net_weight_kg), dims.every(v => v == null) ? "—" : dims.map(v => num(v)).join(" × "),
+    p.hs_code || "—", num(p.net_weight_kg), p.cube_volume_cm3 == null ? size : `${size} (${cube})`,
     num(p.model_count), p.newest_year ?? "—"];
 }
 
@@ -66,53 +70,85 @@ function ErrorState({ retry }: { retry: () => void }) {
   return <Alert color="red" title={copy.error}><Button variant="light" size="xs" onClick={retry}>{copy.retry}</Button></Alert>;
 }
 
-function PartCard({ number, close }: { number: string; close: () => void }) {
+function ModelTable({ models }: { models: Model[] }) {
+  const { copy } = useLabels();
+  return <table className="nom-table">
+    <thead><tr>{[copy.brand, copy.modelEn, copy.modelKo, copy.year, copy.code].map(h => <th key={h}>{h}</th>)}</tr></thead>
+    <tbody>{models.map(m => <tr key={JSON.stringify([m.brand, m.model_code])}>
+      <td>{m.brand}</td><td>{m.name_en || "—"}</td><td lang="ko">{m.name_ko || "—"}</td><td>{m.year ?? "—"}</td><td>{m.model_code}</td>
+    </tr>)}</tbody>
+  </table>;
+}
+
+export function CatalogModels() {
   const { copy, locale } = useLabels();
+  const [brand, setBrand] = useState("");
+  const result = useQuery({
+    queryKey: ["nomenclature", "models"],
+    queryFn: () => api<{ items: Model[] }>("/api/nomenclature/models"),
+    staleTime: 30_000,
+  });
+  if (result.isPending) return <Loader size="sm" aria-label={copy.loading} />;
+  if (result.isError) return <ErrorState retry={() => result.refetch()} />;
+  const models = result.data.items;
+  const brands = Array.from(new Set(models.map(model => model.brand)));
+  const visible = brand ? models.filter(model => model.brand === brand) : models;
+  return <section className="surface nom-section">
+    <div className="nom-search nom-directory-tools">
+      <NativeSelect label={copy.brand} value={brand} onChange={event => setBrand(event.currentTarget.value)}
+        data={[{ value: "", label: copy.allBrands }, ...brands.map(value => ({ value, label: value }))]} />
+      <span role="status">{copy.modelCount}: {visible.length.toLocaleString(locale)}</span>
+    </div>
+    {visible.length ? <div className="nom-scroll nom-directory"><ModelTable models={visible} /></div>
+      : <p className="nom-status">{copy.emptyDirectory}</p>}
+  </section>;
+}
+
+function PartCard({ part, close }: { part: PartKey; close: () => void }) {
+  const { copy, locale } = useLabels();
+  const { part_number: number, nomenclature_type } = part;
   const detail = useQuery({
-    queryKey: ["nomenclature", "article", number],
-    queryFn: () => api<{ article: Part; models: Model[] }>("/api/nomenclature/article?" + new URLSearchParams({ number })),
+    queryKey: ["nomenclature", "article", number, nomenclature_type],
+    queryFn: () => api<{ article: Part; models: Model[] }>("/api/nomenclature/article?" + new URLSearchParams({ number, nomenclature_type })),
   });
   const result = detail.data;
   return <Modal opened onClose={close} title={<strong className="nom-number">{number}</strong>}
     closeButtonProps={{ "aria-label": copy.close }} size="xl" centered>
     {detail.isPending ? <Loader aria-label={copy.loading} /> : detail.isError ? <ErrorState retry={() => detail.refetch()} /> : result && <>
-      <dl className="nom-facts">{cells(result.article, locale).slice(1).map((value, i) =>
+      <dl className="nom-facts">{cells(result.article, locale, copy.cube).slice(1).map((value, i) =>
         <div key={i}><dt>{copy.fields[i + 1]}</dt><dd>{value}</dd></div>)}</dl>
       <h3 className="nom-models-heading">{copy.models} <span>({result.models.length})</span></h3>
       {result.models.length === 0 ? <p>{copy.noModels}</p> : <div className="nom-scroll nom-models">
-        <table className="nom-table"><thead><tr>{[copy.brand, copy.modelEn, copy.modelKo, copy.year, copy.code].map(h => <th key={h}>{h}</th>)}</tr></thead>
-          <tbody>{result.models.map(m => <tr key={m.brand + "/" + m.model_code}>
-            <td>{m.brand}</td><td>{m.name_en || "—"}</td><td lang="ko">{m.name_ko || "—"}</td><td>{m.year ?? "—"}</td><td>{m.model_code}</td>
-          </tr>)}</tbody></table>
+        <ModelTable models={result.models} />
       </div>}
     </>}
   </Modal>;
 }
 
-function PartsTable({ query, open }: { query: string; open: (number: string) => void }) {
+function PartsTable({ query, open }: { query: string; open: (part: PartKey) => void }) {
   const { copy, locale } = useLabels();
-  const [pages, setPages] = useState([""]);
-  const after = pages[pages.length - 1];
+  const [pages, setPages] = useState([{ after: "", after_type: "" }]);
+  const cursor = pages[pages.length - 1];
   const result = useQuery({
-    queryKey: ["nomenclature", "list", query, after],
-    queryFn: () => api<Page>("/api/nomenclature?" + new URLSearchParams({ q: query, after })),
+    queryKey: ["nomenclature", "list", query, cursor],
+    queryFn: () => api<Page>("/api/nomenclature?" + new URLSearchParams({ q: query, ...cursor })),
   });
   if (result.isPending) return <div className="nom-status"><Loader size="sm" aria-label={copy.loading} /></div>;
   if (result.isError) return <ErrorState retry={() => result.refetch()} />;
-  const { items, next } = result.data;
+  const { items, next, next_type } = result.data;
   if (!items.length) return <p className="nom-status" role="status">{copy.empty}</p>;
   return <>
     <div className="nom-scroll nom-list"><table className="nom-table">
       <thead><tr>{copy.fields.map(h => <th key={h}>{h}</th>)}</tr></thead>
-      <tbody>{items.map(p => <tr key={p.part_number} onClick={() => open(p.part_number)}>
+      <tbody>{items.map(p => <tr key={JSON.stringify([p.part_number, p.nomenclature_type])} onClick={() => open(p)}>
         <td><button className="nom-part-link" type="button">{p.part_number}</button></td>
-        {cells(p, locale).slice(1).map((v, i) => <td key={i} lang={i === 2 ? "ko" : undefined}>{v}</td>)}
+        {cells(p, locale, copy.cube).slice(1).map((v, i) => <td key={i} lang={i === 2 ? "ko" : undefined}>{v}</td>)}
       </tr>)}</tbody></table></div>
     <div className="nom-pages"><span>{copy.page} {pages.length}</span>
       <Button size="xs" variant="default" disabled={pages.length === 1} leftSection={<ChevronLeft size={14} />}
         onClick={() => setPages(p => p.slice(0, -1))}>{copy.prev}</Button>
       <Button size="xs" variant="default" disabled={!next} rightSection={<ChevronRight size={14} />}
-        onClick={() => next && setPages(p => [...p, next])}>{copy.next}</Button>
+        onClick={() => next && next_type && setPages(p => [...p, { after: next, after_type: next_type }])}>{copy.next}</Button>
     </div>
   </>;
 }
@@ -121,7 +157,7 @@ export function Nomenclature() {
   const { copy } = useLabels();
   const [input, setInput] = useState("");
   const [query, setQuery] = useState("");
-  const [part, setPart] = useState<string | null>(null);
+  const [part, setPart] = useState<PartKey | null>(null);
   useEffect(() => {
     const timeout = window.setTimeout(() => setQuery(input.trim().toUpperCase()), 220);
     return () => window.clearTimeout(timeout);
@@ -130,6 +166,6 @@ export function Nomenclature() {
     <div className="nom-search"><TextInput type="search" label={copy.search} placeholder={copy.placeholder}
       leftSection={<Search size={16} />} maxLength={100} value={input} onChange={e => setInput(e.currentTarget.value)} /></div>
     <PartsTable key={query} query={query} open={setPart} />
-    {part && <PartCard number={part} close={() => setPart(null)} />}
+    {part && <PartCard part={part} close={() => setPart(null)} />}
   </section>;
 }
