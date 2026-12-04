@@ -48,6 +48,7 @@ export type Conversation = {
   updated_at: string;
   assignee_id: string | null;
   needs_human: boolean;
+  human_reason?: string;
   ai_mode: string;
   order_numbers: string[];
   unread_count: number;
@@ -155,7 +156,7 @@ async function readResponse(response: Response) {
     .catch(() => ({ detail: "Не удалось прочитать ответ сервера" }));
   if (!response.ok)
     throw new ApiError(
-      typeof data.detail === "string" ? data.detail : "Ошибка запроса",
+      typeof data.detail === "string" ? data.detail : data.detail?.code === "translation_values" ? `Перевод изменил значения.\nИсходный текст\n${data.detail.source}\nПеревод\n${data.detail.translation}` : "Ошибка запроса",
       response.status,
     );
   return data;

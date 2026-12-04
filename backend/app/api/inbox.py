@@ -55,6 +55,7 @@ from app.services.mail_dialogs import channel_links, connected_channel
 from app.services.message_content import rich_content
 from app.services.onec_customers import connection_settings, customer_snapshot, refresh_customer
 from app.services.outbox import emit, error_text
+from app.services.translation_values import changed
 from app.services.reply_templates import has_unfilled
 from app.services.storage import MAX_FILE_SIZE, read_file, save_file
 
@@ -194,6 +195,7 @@ def describe_conversation(c, db, user_id=None, *, cards=None, onec_settings=None
         else None,
         "assignee_id": c.assignee_id,
         "needs_human": c.needs_human,
+        "human_reason": c.human_reason,
         "ai_mode": c.ai_mode,
         "order_numbers": c.order_numbers,
         "unread_count": c.unread_count,
@@ -578,6 +580,7 @@ def messages(
 
 
 class MessageInput(BaseModel):
+    template_proofs:list[str]=Field(default_factory=list,max_length=30)
     client_id: uuid.UUID
     text: str = Field("", max_length=10000)
     attachment_id: str | None = None
@@ -632,6 +635,11 @@ def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None):
                 409, "Содержание отправки изменилось. Обновите диалог перед повтором."
             )
         return existing
+    if not body.is_private_note and body.template_proofs:
+        from app.services.translation_values import check_render_proofs
+        check_render_proofs(body.template_proofs,user.id,conversation.id,body.text)
+    if not body.is_private_note and prepared and changed(body.text, prepared[0]):
+        raise HTTPException(422, {"code":"translation_values", "source":body.text, "translation":prepared[0]})
     if not body.is_private_note and has_unfilled(body.text, prepared[0] if prepared else None, new_subject, user.mail_signature if mail else None):
         raise HTTPException(422, "Заполните все метки шаблона перед отправкой")
     if not body.text.strip() and not body.attachment_id:
@@ -910,6 +918,8 @@ def change_conversation(
         if any(not item.strip() or len(item) > 100 for item in body.order_numbers):
             raise HTTPException(400, "Некорректный номер заказа")
         values["order_numbers"] = list(dict.fromkeys(item.strip() for item in body.order_numbers))
+    if values.get("needs_human") is False:
+        c.human_reason = ""
     for key, value in values.items():
         setattr(c, key, value)
     db.add(AuditEvent(user_id=user.id, action="conversation.updated", target=c.id))

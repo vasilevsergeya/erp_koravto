@@ -1,0 +1,55 @@
+[
+  {
+    "code": "T34",
+    "title": "Part unavailable — what we can offer instead",
+    "kind": "Наличие и цена",
+    "trigger": "вопрос",
+    "when": "Клиент спрашивает цену или наличие новой детали и назвал один полный номер",
+    "fact": "Каталог Mobis ответил на оба запроса: списки магазинов обеих марок пусты. Год начала выпуска самой новой модели с этим номером (поле newest_year общего каталога) известен и не позже 2012. Цена продажи положительная и строго меньше 300 USD; если цены по маркам различаются, сравнивается большая",
+    "manager_note": "",
+    "review": "",
+    "active": true,
+    "unless": "Каталог не ответил или ответил только на один запрос: ошибка запроса магазинов не считается пустым списком. Год неизвестен или позже 2012 либо цена равна 300 USD и больше: тогда T59. Цены нет: T60 по правилам раздела 4 ТЗ",
+    "mode": "fact",
+    "rules": [
+      "20"
+    ],
+    "body": "Hello!\nWe checked [PART NUMBER] with Hyundai Mobis Korea.\nUnfortunately, this part is currently not available from Hyundai Mobis or its dealers in Korea.\nHere is what we can do for you:\n• look for a used original part with the same number: https://korean.parts/p/global?q=[PART NUMBER]\n• check by your VIN whether Mobis lists a replacement part number.\nPlease let us know which option you prefer.\n"
+  },
+  {
+    "code": "T59",
+    "title": "Availability check — we will reply with the result",
+    "kind": "Наличие и цена",
+    "trigger": "вопрос",
+    "when": "Клиент спрашивает цену или наличие новой детали и назвал один полный номер",
+    "fact": "Каталог Mobis ответил на оба запроса: цена продажи положительная, списки магазинов обеих марок пусты, условия T34 не выполнены",
+    "manager_note": "запросить поставщиков",
+    "review": "",
+    "active": true,
+    "unless": "Каталог не ответил или ответил только на один запрос. Цены нет: T60. Деталь из каталога Renault: «нужен человек»",
+    "mode": "fact",
+    "rules": [
+      "20",
+      "21"
+    ],
+    "body": "Hello!\nThank you for your request.\nWe need to check the availability of [PART NUMBER] with our suppliers in Korea.\nWe will write to you here with the result within 2 business days.\n"
+  },
+  {
+    "code": "T60",
+    "title": "Part most likely unavailable — we will check and reply",
+    "kind": "Наличие и цена",
+    "trigger": "вопрос",
+    "when": "Клиент спрашивает цену или наличие новой детали и назвал один полный номер",
+    "fact": "Каталог Mobis ответил на оба запроса без ошибки: цены продажи нет ни по одной марке, списки магазинов обеих марок пусты. Renault ответил, что номер не найден",
+    "manager_note": "запросить поставщиков",
+    "review": "",
+    "active": true,
+    "unless": "Каталог не ответил или ответил только на один запрос; запрос к Renault завершился ошибкой: «нужен человек». Номер найден в Renault: по правилам раздела 4 ТЗ",
+    "mode": "fact",
+    "rules": [
+      "20",
+      "21"
+    ],
+    "body": "Hello!\nThank you for your request.\n[PART NUMBER] is most likely not available at warehouses in Korea at the moment, but we will check with our suppliers.\nWe will write to you here with the result within 2 business days.\n"
+  }
+]

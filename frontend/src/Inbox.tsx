@@ -203,6 +203,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
   const [searchQuery, setSearchQuery] = useState(search);
   const initialDraft = useRef(loadDraft(user.id, selected));
   const [message, setMessage] = useState(initialDraft.current?.text || "");
+  const [templateProofs,setTemplateProofs]=useState<string[]>(initialDraft.current?.templateProofs || []);
   const [editingDraft, setEditingDraft] = useState<string | null>(
     initialDraft.current?.aiDraftId || null,
   );
@@ -283,6 +284,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
         note: boolean;
         quoted: Message | null;
         sendId: string;
+        templateProofs?:string[];
         aiDraftId?: string | null;
         sourceLanguage?: string;
         targetLanguage?: string | null;
@@ -300,7 +302,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
         note,
         quoted,
         sendId,
-        aiDraftId: editingDraft,
+        aiDraftId: editingDraft,templateProofs,
         sourceLanguage,
         targetLanguage: sendLanguage,
       });
@@ -313,7 +315,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
     note,
     quoted,
     sendId,
-    editingDraft,
+    editingDraft,templateProofs,
     sourceLanguage,
     sendLanguage,
   ]);
@@ -546,7 +548,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
           note,
           quoted,
           sendId,
-          aiDraftId: editingDraft,
+          aiDraftId: editingDraft,templateProofs,
           sourceLanguage,
           targetLanguage: sendLanguage,
         };
@@ -562,6 +564,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
       setOlder([]);
       setHasOlder(true);
       setMessage(draft?.text || "");
+      setTemplateProofs(draft?.templateProofs||[]);
       setEditingDraft(draft?.aiDraftId || null);
       setSourceLanguage(draft?.sourceLanguage || ownLanguage);
       setSendLanguage(draft?.targetLanguage || null);
@@ -583,7 +586,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
       quoted,
       sendId,
       user.id,
-      editingDraft,
+      editingDraft,templateProofs,
       sourceLanguage,
       sendLanguage,
       ownLanguage,
@@ -657,6 +660,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
       } else {
         await api("/api/conversations/" + target + "/messages", "POST", {
           client_id: sendId,
+          template_proofs:templateProofs,
           text: message,
           attachment_id: attachmentId,
           quoted_message_id: quoted?.id || null,
@@ -669,6 +673,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
       removeDraft(user.id, target);
       if (selectedRef.current === target) {
         setMessage("");
+        setTemplateProofs([]);
         setFile(null);
         setAttachment(null);
         setQuoted(null);
@@ -1233,6 +1238,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
               </div>
               <div className="crm-dialog-line">
                 <p>{item.last_message || " "}</p>
+                {item.needs_human && item.human_reason && <small>{item.human_reason}</small>}
                 <span className="crm-row-marks" onClick={(event) => event.stopPropagation()}>
                   <CustomerMarks c={item} compact />
                 </span>
@@ -1699,7 +1705,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                   conversation={c}
                   text={message}
                   sourceLanguage={sourceLanguage}
-                  onInsert={(value,language)=>{setMessage(value);if(language)setSourceLanguage(language);}}
+                  onInsert={(value,language,proof)=>{if(proof)setTemplateProofs(p=>[...p,proof]);setMessage(value);if(language)setSourceLanguage(language);}}
                 />
               )}
             </div>
@@ -1755,7 +1761,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                     aria-label={t("message")}
                     placeholder={note ? t("noteHint") : t("messageHint")}
                     value={message}
-                    onChange={(event) => setMessage(event.currentTarget.value)}
+                    onChange={(event) => {if(!event.currentTarget.value)setTemplateProofs([]);setMessage(event.currentTarget.value)}}
                     autosize
                     minRows={1}
                     maxRows={7}

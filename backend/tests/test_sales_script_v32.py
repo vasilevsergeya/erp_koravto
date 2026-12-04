@@ -1,0 +1,356 @@
+import asyncio
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from decimal import Decimal
+from threading import Barrier
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy import func, select, text
+
+from app.api.ai import describe
+from app.core.db import SessionLocal
+from app.integrations.openai import AIError
+from app.models import (
+    AIDraft,
+    AIUsage,
+    Conversation,
+    Message,
+    Notification,
+    QuickReply,
+    QuickReplyRevision,
+    User,
+    now,
+    uid,
+)
+from app.services.ai_budget import reserve, settle
+from app.services.ai_config import AIConfig
+from app.services.draft_assembly import verified_order
+from app.services.sales_drafts import assemble
+from app.services.sales_script import General, Situation, activate, active, save
+from app.services.supplier_facts import outcome
+from app.services.translation_values import changed
+from tests.sales_acceptance import CARDS, CASES, SCRIPT, fixture
+from tests.test_bilingual_dialogs import BilingualAcceptance
+
+
+def output(data):
+    return [{"type": "message", "content": [{"type": "output_text", "text": json.dumps(data)}]}]
+
+
+def decision(**kwargs):
+    return dict(
+        dict(
+            topics=1,
+            templates=[],
+            rules=[],
+            prohibitions=[],
+            facts=[],
+            parts=[],
+            language="en",
+            price_request="none",
+            orders=[],
+            no_reply=False,
+            delay_complaint=False,
+            uncovered_topic="",
+        ),
+        **kwargs,
+    )
+
+
+def test_rule_word_boundaries():
+    fields = dict(SCRIPT["situations"]["S02"])
+    for k in ("answer", "avoid", "scope", "reason"):
+        fields[k] = "one"
+    fields["situation"] = " ".join(["word"] * 96)
+    Situation(**fields)
+    with pytest.raises(ValidationError):
+        Situation(**{**fields, "situation": fields["situation"] + " word"})
+    rules = [{**r, "rule": "one"} for r in SCRIPT["general"]]
+    rules[0]["rule"] = " ".join(["one"] * (1200 - 65))
+    General(rules=rules, effective_date="2026-12-04")
+    rules[0]["rule"] += " word"
+    with pytest.raises(ValidationError):
+        General(rules=rules, effective_date="2026-12-04")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"invalid": True},
+        decision(templates=["T999"]),
+        decision(rules=["S99"]),
+        decision(no_reply="true"),
+    ],
+)
+def test_one_retry_only_for_invalid_classification(bad):
+    model = AsyncMock()
+    model.response.return_value = output(bad)
+    cfg, ctx, lookup, queries = fixture(CASES[0])
+    result = asyncio.run(assemble(model, cfg, ctx, lookup=lookup))
+    assert result["kind"] == "human" and result["reason"] == "invalid_classification"
+    assert model.response.await_count == 2 and queries == []
+    assert all(c.kwargs["purpose"] == "classification" for c in model.response.await_args_list)
+
+
+@pytest.mark.parametrize(
+    "a,b",
+    [
+        ("USD 20 and USD 40", "USD 40 и USD 20"),
+        ("20.00 USD", "20 USD"),
+        ("-10%", "10%"),
+        ("https://example.invalid/a", "https://example.invalid/b"),
+        ("AB1234", "AB1235"),
+        ("Order #1007", "Заказ #1008"),
+        ("USD 10.00", "EUR 10.00"),
+        ("2 and 2", "2"),
+    ],
+)
+def test_translation_rejects_altered_values(a, b):
+    assert changed(a, b)
+
+
+def test_translated_decimal_and_currency_position():
+    assert not changed("Price: USD 27.50", "Цена: 27,50 USD")
+
+
+@pytest.mark.parametrize(
+    "i,code",
+    [
+        (36, "T34"),
+        (37, "T59"),
+        (39, "T60"),
+        (55, "T59"),
+        (56, "T59"),
+        (58, "T33"),
+        (59, "T33"),
+        (63, "T60"),
+        (64, None),
+    ],
+)
+def test_verified_catalog_and_no_generation(i, code):
+    cfg, ctx, lookup, queries = fixture(CASES[i - 1])
+    model = AsyncMock()
+    model.response.return_value = output(
+        decision(facts=["price"] if i != 59 else [], templates=["T33"])
+    )
+    result = asyncio.run(assemble(model, cfg, ctx, lookup=lookup))
+    assert len(queries) == 1 and model.response.await_count == 1
+    assert result["kind"] == ("template" if code else "human")
+    if code:
+        assert set(result["basis"]["templates"]) == {code}
+    if i == 58:
+        assert "43.75" in result["text"] and "41.20" not in result["text"]
+    if code in ("T60", "T59"):
+        assert result["manager_note"] == "запросить поставщиков"
+    if code == "T60":
+        facts = result["basis"]["facts"]
+        assert {"Mobis", "Renault", "MOBS"} == {f["source"] for f in facts}
+        assert any(f["kind"] == "found" and f["value"] == (i == 63) for f in facts)
+
+
+def test_threshold_dotted_number_and_wrong_order():
+    old = {
+        "number": "97133L1100",
+        "mobis": {
+            "price": {"state": "ok", "usd": "299.99"},
+            "stores": {"state": "ok", "available": False},
+        },
+        "mobs_catalog": {"found": True, "year": 2012},
+    }
+    assert outcome(old, 2012, 300) == ("T34", "")
+    assert outcome({"number": "12.345", "renault": {"state": "not_found"}}, 2012, 300) == (
+        "human",
+        "part_not_found",
+    )
+    assert (
+        verified_order(
+            {
+                "status": "matched",
+                "clients": [
+                    {"orders": [{"number": "AA1", "number_1c": "222", "shipping_number": "X"}]}
+                ],
+            },
+            ["222"],
+        )[0]
+        == {}
+    )
+    assert verified_order({"status": "multiple"}, ["1"])[0] == {}
+
+
+def test_missing_catalog_never_confirms_warehouse():
+    cfg, ctx, lookup, _ = fixture(CASES[59])
+    model = AsyncMock()
+    model.response.return_value = output(
+        decision(templates=["T33"], facts=["price", "supplier_availability"])
+    )
+    result = asyncio.run(assemble(model, cfg, ctx, lookup=lookup))
+    assert result["kind"] == "human" and not result["text"]
+    ctx["features"]["parts"] = []
+    model.response.return_value = output(
+        decision(facts=["warehouse_stock", "order_amount", "order_status", "shipping_cost"])
+    )
+    result = asyncio.run(assemble(model, cfg, ctx, lookup=lookup))
+    assert result["kind"] == "human" and not result["text"]
+
+
+isolated = pytest.mark.skipif(
+    os.getenv("CRM_INTEGRATION_TEST") != "1", reason="isolated PostgreSQL only"
+)
+
+
+@isolated
+def test_revisions_and_canonical_template_cards():
+    with SessionLocal() as db:
+        assert "S01" in active(db) and "S02" in active(db)
+        assert (
+            len(db.scalars(select(QuickReply).where(QuickReply.template_code.is_not(None))).all())
+            >= 59
+        )
+        for code in ("T34", "T59", "T60"):
+            row = db.scalar(select(QuickReply).where(QuickReply.template_code == code))
+            version = 2 if code != "T60" else 1
+            edition = db.get(QuickReplyRevision, (row.id, version))
+            assert edition.snapshot == {k: v for k, v in CARDS[code].items() if k != "version"}
+        data = {"rules": SCRIPT["general"], "effective_date": "2026-12-04"}
+        activate(db, "general", 1, None)
+        assert active(db)["general"]["version"] == 1
+        data = {**data, "effective_date": "2026-12-05"}
+        ver = save(db, "general", data, None)
+        assert active(db)["general"]["version"] == 1
+        activate(db, "general", ver, None)
+        activate(db, "general", 1, None)
+        assert active(db)["general"]["version"] == 1
+        assert (
+            db.scalar(
+                text("select count(*) from ai_script_events where code='general' and version=1")
+            )
+            >= 2
+        )
+        activate(db, "S02", 1, None, "disable")
+        assert "S02" not in active(db)
+        assert (
+            db.scalar(
+                text("select content from ai_script_revisions where code='S01' and version=1")
+            )
+            == SCRIPT["situations"]["S01"]
+        )
+        db.rollback()
+
+
+@isolated
+def test_concurrent_budget_reservation_and_warning():
+    # A unique rate-independent spend baseline permits two threads to contend for the last operation.
+    with SessionLocal() as db:
+        spent = Decimal(db.scalar(select(func.coalesce(func.sum(AIUsage.cost_usd), 0))))
+        who = uid()
+        db.add(User(id=who, email=who + "@example.invalid", role="admin", password_hash="unused"))
+        db.commit()
+    body = {"model": "synthetic", "max_output_tokens": 1000, "input": "one"}
+    cfg = AIConfig(monthly_limit=float(spent + Decimal(".0015")), rates={"synthetic": [0, 1]})
+    sync = Barrier(2)
+
+    def acquire(_):
+        sync.wait()
+        try:
+            return reserve(body)
+        except AIError as e:
+            return str(e)
+
+    with patch("app.services.ai_budget.settings", return_value=cfg):
+        with ThreadPoolExecutor(2) as pool:
+            holds = list(pool.map(acquire, range(2)))
+        assert holds.count("monthly_budget") == 1
+        hold = next(h for h in holds if not isinstance(h, str))
+        settle(hold, None, "synthetic", "classification", {"output_tokens": 1000}, None)
+        cfg.monthly_limit = float(spent + Decimal(".001"))
+        with pytest.raises(AIError, match="monthly_budget"):
+            reserve(body)
+        cfg.monthly_limit = float(spent + Decimal(".002"))
+        hold = reserve(body)
+        settle(hold, None, "synthetic", "generation", {"output_tokens": 1000}, None)
+    with SessionLocal.begin() as db:
+        assert (
+            db.scalar(
+                select(func.count(Notification.id)).where(
+                    Notification.user_id == who, Notification.kind == "ai.budget"
+                )
+            )
+            == 1
+        )
+        assert db.scalar(text("SELECT count(*) FROM ai_budget_reservations")) == 0
+
+
+@isolated
+class TestSyntheticDialog:
+    def test_worker_note_queue_and_source_visibility(self):
+        # Create a completely synthetic conversation using the existing authenticated test transport.
+        fixture_case = BilingualAcceptance("runTest")
+        fixture_case.setUp()
+        try:
+            from app.services import ai
+            from app.services.ai import process_draft
+
+            with SessionLocal.begin() as db:
+                row = db.get(AIDraft, fixture_case.did)
+                row.state, row.decision = "queued", "pending"
+                message = db.get(Message, row.inbound_id)
+                message.body = "Do you have 97133-L1100?"
+                row.source_hash = ai.source_hash(message)
+                activate(db, "general", 1, None)
+            cfg, ctx, lookup, _ = fixture(CASES[62])
+            model = AsyncMock()
+            model.response.return_value = output(decision(facts=["price"], templates=["T33"]))
+
+            async def using_fixture(a, c, x, checking):
+                return await assemble(a, c, x, lookup=lookup, checking=checking)
+
+            with (
+                patch("app.services.ai.get_setting", return_value="synthetic-key"),
+                patch("app.services.sales_drafts.collect", return_value=ctx),
+                patch("app.integrations.openai.OpenAIAdapter.billed", return_value=model),
+                patch("app.services.sales_drafts.assemble", new=using_fixture),
+                patch(
+                    "app.services.outbox.WazzupAdapter.send_message", new_callable=AsyncMock
+                ) as transport,
+            ):
+                asyncio.run(process_draft({}, fixture_case.did))
+                with SessionLocal() as db:
+                    row = db.get(AIDraft, fixture_case.did)
+                    c = db.get(Conversation, fixture_case.cid)
+                    assert (
+                        row.state == "ready"
+                        and c.needs_human
+                        and c.human_reason == "запросить поставщиков"
+                    )
+                    assert row.auto_at is None and not db.scalar(
+                        select(Message.id).where(
+                            Message.conversation_id == c.id, Message.direction == "out"
+                        )
+                    )
+                    assert "tool_calls" not in describe(row)
+                    stale = dict(row.policy)
+                    basis = dict(stale["basis"])
+                    basis["facts"] = [
+                        {**f, "checked_at": (now() - timedelta(hours=49)).isoformat()}
+                        for f in basis["facts"]
+                    ]
+                    row.policy = {**stale, "basis": basis}
+                    assert describe(row)["catalog_stale"]
+                    assert "found" in {f["kind"] for f in basis["facts"]}
+                sent = fixture_case.client.post(
+                    "/api/drafts/" + fixture_case.did + "/send",
+                    json={"source_language": "en", "target_language": "original"},
+                )
+                assert sent.status_code == 200 or sent.status_code == 201
+                with SessionLocal() as db:
+                    assert (
+                        db.get(Conversation, fixture_case.cid).human_reason
+                        == "запросить поставщиков"
+                    )
+                transport.assert_not_called()
+        finally:
+            fixture_case.tearDown()

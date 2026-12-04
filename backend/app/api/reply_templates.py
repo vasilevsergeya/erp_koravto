@@ -1,4 +1,3 @@
-import re
 from datetime import date
 from typing import Literal
 
@@ -153,20 +152,16 @@ async def fill(code: str, data: RenderInput, user=Depends(current_user), db: Ses
             raise ValueError("Текст превышает лимит сообщения")
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
+    from app.services.translation_values import render_proof
+    proof=render_proof(user.id,conversation.id,code,revision.version,result)
     db.rollback()
     if data.language != "en":
         try:
             translated = await translate_text(result, "en", data.language)
         except AIError:
             raise HTTPException(502, "Не удалось подготовить перевод шаблона") from None
-        # Item IDs, URLs and numbers retain order and multiplicity. Comma is a
-        # permitted decimal separator in the translated view.
-        tokens = re.compile(r"https?://[^\s]+|[A-Za-z0-9]+(?:[-.][A-Za-z0-9]+)+|[+-]?\d+(?:[.,]\d+)?")
-        def grounded(value):
-            parts = (match.group().rstrip(".,") for match in tokens.finditer(value))
-            return [p.replace(",", ".") if re.fullmatch(r"[+-]?\d+[.,]\d+", p) else p
-                    for p in parts if any(c.isdigit() for c in p) or p.startswith("http")]
-        if UNFILLED.search(translated) or grounded(translated) != grounded(result):
-            raise HTTPException(422, "Перевод изменил значения. Выберите английский эталон.")
+        from app.services.translation_values import changed
+        if UNFILLED.search(translated) or changed(result, translated):
+            raise HTTPException(422, {"code":"translation_values", "source":result, "translation":translated})
         result = translated
-    return {"text": result, "language": data.language}
+    return {"text": result, "language": data.language, "template_proof":proof}

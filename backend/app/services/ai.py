@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import random
 import re
 from datetime import timedelta
 from typing import Literal
@@ -22,7 +21,6 @@ from app.integrations.openai import AIError, OpenAIAdapter, output_json
 from app.integrations.parts import normalize_part_number
 from app.models import (
     AIDraft,
-    AIPrompt,
     AIUsage,
     ApprovedExample,
     Conversation,
@@ -33,12 +31,10 @@ from app.models import (
     Task,
     User,
     now,
-    uid,
 )
 from app.services.ai_config import (
     BASE_PROMPT,
     INTENTS,
-    applied_mode,
     config_version,
     settings,
     working_time,
@@ -645,191 +641,57 @@ async def process_draft(ctx, draft_id):
             db.commit()
             emit("ai.changed", conversations=[conversation.id])
             return
-        context = context_snapshot(db, conversation, cfg)
-        prompt = db.scalar(select(AIPrompt).where(AIPrompt.active))
-        draft.prompt_id = prompt.id if prompt else None
-        prompt_body = prompt.body if prompt else ""
-        draft.state = "generating"
-        draft.lease_until = now() + timedelta(seconds=LOOKUP_SECONDS + 105)
-        draft.updated_at = now()
+        from app.services.sales_drafts import assemble,collect
+        context=collect(db,conversation,cfg)
+        draft.state="generating"
+        draft.lease_until=now()+timedelta(seconds=LOOKUP_SECONDS+240)
+        draft.updated_at=now()
+        cid=conversation.id
         db.commit()
-    adapter = OpenAIAdapter(
-        key,
-        lambda model, purpose, usage, error: record_usage(
-            draft_id, cfg, model, purpose, usage, error
-        ),
-    )
+    def checking():
+        with SessionLocal.begin() as db:
+            row=db.get(AIDraft,draft_id)
+            if row and row.decision=="pending":
+                row.reason="checking_catalog"
+        emit("ai.changed",conversations=[cid])
     try:
-        examples = []
-        with SessionLocal() as db:
-            has_examples = db.scalar(
-                select(ApprovedExample.id)
-                .where(
-                    ApprovedExample.embedding.is_not(None),
-                    ApprovedExample.embedding_model == cfg.embedding_model,
-                )
-                .limit(1)
-            )
-        if has_examples:
-            vector = await adapter.embedding(cfg.embedding_model, context["messages"][-1]["text"])
-            with SessionLocal() as db:
-                rows = db.scalars(
-                    select(ApprovedExample)
-                    .where(
-                        ApprovedExample.embedding.is_not(None),
-                        ApprovedExample.embedding_model == cfg.embedding_model,
-                    )
-                    .order_by(ApprovedExample.embedding.op("<=>")(vector))
-                    .limit(20)
-                ).all()
-                examples = [
-                    {
-                        "question": r.question,
-                        "reply": r.reply,
-                        "language": r.language,
-                        "intent": r.intent,
-                    }
-                    for r in rows
-                ]
-        async with asyncio.timeout(20) as deadline:
-            classified, answer, calls = await generate(
-                adapter, cfg, context, prompt_body, examples, deadline
-            )
-        policy = policy_check(
-            cfg, classified.model_copy(update={"language": answer["language"]}), answer, calls
-        )
-        # Keep the manager's request across generation/retries and later flag changes.
-        policy["manual_requested"] = manual_requested
-        if answer.get("catalog_formula") is not None:
-            policy["catalog_formula"] = answer["catalog_formula"]
-        if answer.get("greeting_corrected"):
-            policy["reasons"] = list(dict.fromkeys([*policy["reasons"], "greeting_name_mismatch"]))
-            policy["passed"] = False
-        reading_language = context.get("manager_language", "en")
+        adapter=OpenAIAdapter.billed(key,draft_id=draft_id)
+        result=await assemble(adapter,cfg,context,checking=checking)
+        reading=context['manager_language']
         from app.services.translations import translate_text
-
-        try:
-            reading_text = await translate_text(
-                answer["text"], answer["language"], reading_language
-            )
-        except AIError:
-            reading_text = ""
-            policy["reasons"] = list(
-                dict.fromkeys([*policy["reasons"], "manager_translation_failed"])
-            )
-            policy["passed"] = False
-        with SessionLocal() as db:
-            # All workflow writers lock conversation before draft; no await inside this transaction.
-            conversation = db.scalar(
-                select(Conversation)
-                .where(Conversation.id == draft.conversation_id)
-                .with_for_update()
-            )
-            row = db.scalar(select(AIDraft).where(AIDraft.id == draft_id).with_for_update())
-            assert row is not None and conversation is not None
-            if row.decision != "pending" or not current(db, row, conversation):
-                row.decision = "superseded"
-                row.reason = "new_message"
-                row.state = "ready"
-                db.commit()
+        from app.services.translation_values import changed
+        body=result["text"]
+        readable=body
+        if body and result['language']!=reading:
+            readable=await translate_text(body,result['language'],reading)
+            if changed(body,readable):
+                result.update(kind="human", reason="translation_values")
+                result["translation_comparison"]={"source":body,"translation":readable}
+                body=readable=""
+        with SessionLocal.begin() as db:
+            conversation=db.scalar(select(Conversation).where(Conversation.id==cid).with_for_update())
+            row=db.scalar(select(AIDraft).where(AIDraft.id==draft_id).with_for_update())
+            if not row or row.decision!="pending": return
+            if not current(db,row,conversation):
+                row.decision,row.reason="superseded","new_message"
                 return
-            live = settings(db)
-            row.intent, row.language, row.entities = (
-                classified.intent,
-                answer["language"],
-                classified.model_dump(),
-            )
-            row.body, row.tool_calls, row.policy = answer["text"][:10000], calls, policy
-            row.manager_language = reading_language
-            row.manager_versions = {reading_language: reading_text} if reading_text else {}
-            row.state = "ready"
-            row.updated_at = now()
-            row.lease_until = None
-            row.mode = applied_mode(live, classified.intent, conversation, now())
-            if manual_requested and row.mode != "off":
-                row.mode = "draft"
-            if row.mode == "off":
-                row.state = "off"
-                row.body = ""
-            customer = (
-                db.get(Customer, conversation.customer_id) if conversation.customer_id else None
-            )
-            if customer and customer.language != classified.language:
-                customer.language = classified.language
-                customer.version += 1
-                customer.updated_at = now()
-            last_text = context["messages"][-1]["text"].casefold()
-            human = (
-                classified.intent in ("payment", "return_complaint")
-                or classified.tone == "unhappy"
-                or classified.escalation
-                or classified.exact_date
-                or classified.bot_question
-            )
-            human = (
-                human
-                or any(s.casefold() in last_text for s in live.keywords)
-                or bool(set(live.human_tags) & set(context["customer"]["tags"]))
-            )
-            previous = db.scalar(
-                select(AIDraft)
-                .where(
-                    AIDraft.conversation_id == conversation.id,
-                    AIDraft.id != row.id,
-                    AIDraft.state == "ready",
-                )
-                .order_by(AIDraft.created_at.desc())
-                .limit(1)
-            )
-            if previous and (
-                (
-                    not policy["facts"]
-                    and "no_source_facts" in previous.policy.get("reasons", [])
-                    and classified.intent in ("order_status", "availability_price")
-                )
-                or (previous.decision == "auto_sent" and previous.intent == row.intent)
-            ):
-                human = True
-            if human:
-                alert(db, conversation, "AI: требуется проверка менеджера", live)
-                row.state = "escalated"
-                row.reason = "human_required"
-            spend = month_spend(db, live)
-            if spend >= live.monthly_limit:
-                row.policy = {
-                    **policy,
-                    "reasons": [*policy["reasons"], "monthly_budget"],
-                    "passed": False,
-                }
-                budget_key = "ai-budget:" + now().strftime("%Y-%m")
-                from sqlalchemy.dialects.postgresql import insert
-
-                for admin in db.scalars(select(User).where(User.active, User.role == "admin")):
-                    db.execute(
-                        insert(Notification)
-                        .values(
-                            id=uid(),
-                            user_id=admin.id,
-                            kind="ai.budget",
-                            payload={
-                                "title": "Лимит AI",
-                                "text": "Автоответы остановлены до следующего месяца или изменения лимита. Черновики продолжают работать.",
-                            },
-                            dedupe_key=budget_key + ":" + admin.id,
-                            created_at=now(),
-                        )
-                        .on_conflict_do_nothing(index_elements=["dedupe_key"])
-                    )
-            if (
-                row.state == "ready"
-                and row.mode == "auto"
-                and row.policy["passed"]
-                and config_version(live) == config_version(cfg)
-            ):
-                row.auto_at = now() + timedelta(
-                    seconds=random.randint(live.delay_min, live.delay_max)
-                )
-            db.commit()
+            row.mode="draft"
+            row.state={"human":"escalated","no_reply":"off"}.get(result["kind"],"ready")
+            row.reason=result["reason"]
+            row.body,row.language=body,result["language"]
+            row.manager_language=reading
+            row.manager_versions={reading:readable} if readable else {}
+            row.tool_calls=[]
+            row.auto_at=None
+            row.lease_until=None
+            row.updated_at=now()
+            row.policy={"manual_requested":manual_requested,"passed":row.state=="ready",
+                "reasons":[row.reason] if row.reason else [],**{k:v for k,v in result.items() if k not in ("text","reason","language")}}
+            if result.get("manager_note"):
+                conversation.human_reason=result["manager_note"]
+                alert(db,conversation,conversation.human_reason,cfg)
+            elif result["kind"]=="human":
+                alert(db,conversation,"AI: требуется проверка менеджера",cfg)
     except Exception as error:
         code = (
             str(error)
@@ -850,110 +712,18 @@ async def process_draft(ctx, draft_id):
 
 
 def auto_allowed(db, draft, conversation):
-    cfg = settings(db)
-    prompt_id = db.scalar(select(AIPrompt.id).where(AIPrompt.active))
-    if "catalog_formula" in draft.policy and draft.policy["catalog_formula"] != pricing_expression(
-        db
-    ):
-        return False
-    if draft.prompt_id != prompt_id:
-        return False
-    if (
-        conversation.needs_human
-        or draft.policy.get("manual_requested", False)
-        or not current(db, draft, conversation)
-        or applied_mode(cfg, draft.intent, conversation, now()) != "auto"
-    ):
-        return False
-    if (
-        draft.policy.get("config_version") != config_version(cfg)
-        or not draft.policy.get("passed")
-        or month_spend(db, cfg) >= cfg.monthly_limit
-    ):
-        return False
-    start = (
-        now().astimezone(ZoneInfo(cfg.timezone)).replace(hour=0, minute=0, second=0, microsecond=0)
-    )
-    count = db.scalar(
-        select(func.count())
-        .select_from(AIDraft)
-        .where(
-            AIDraft.conversation_id == conversation.id,
-            AIDraft.decision == "auto_sent",
-            AIDraft.decided_at >= start,
-            AIDraft.id != draft.id,
-        )
-    )
-    return count < cfg.daily_limit
+    # Stage one prepares drafts for explicit manager approval, including after a worker restart.
+    return False
 
 
 def queue_auto():
-    with SessionLocal() as db:
-        ids = db.scalars(
-            select(AIDraft.id)
-            .where(
-                AIDraft.auto_at <= now(), AIDraft.decision == "pending", AIDraft.state == "ready"
-            )
-            .limit(20)
-        ).all()
-    for draft_id in ids:
-        with SessionLocal() as db:
-            draft = db.get(AIDraft, draft_id)
-            assert draft is not None
-            c = db.scalar(
-                select(Conversation)
-                .where(Conversation.id == draft.conversation_id)
-                .with_for_update()
-            )
-            draft = db.scalar(
-                select(AIDraft)
-                .where(AIDraft.id == draft_id)
-                .with_for_update()
-                .execution_options(populate_existing=True)
-            )
-            assert draft is not None and c is not None
-            if draft.decision != "pending":
-                continue
-            if not auto_allowed(db, draft, c):
-                draft.auto_at = None
-                db.commit()
-                continue
-            manager_text = draft.manager_versions.get(draft.manager_language) or draft.body
-            if has_unfilled(manager_text, draft.body):
-                draft.auto_at = None
-                draft.state = "escalated"
-                draft.reason = "unfilled_template"
-                alert(db, c, "Заполните метки в черновике", settings(db))
-                db.commit()
-                emit("ai.changed", conversations=[c.id])
-                continue
-            mid = uid()
-            msg = Message(
-                id=mid,
-                conversation_id=c.id,
-                channel_id=c.channel_id,
-                external_id="local:" + mid,
-                direction="out",
-                author_type="ai",
-                body=manager_text,
-                delivery_body=draft.body,
-                delivery_source_language=draft.manager_language
-                if draft.manager_versions.get(draft.manager_language)
-                else draft.language,
-                delivery_target_language=draft.language,
-                kind="text",
-                status="queued",
-                next_attempt_at=now(),
-                reply_through_seq=c.inbound_seq,
-            )
-            db.add(msg)
-            db.flush()
-            draft.message_id = mid
-            draft.decision = "auto_sent"
-            draft.decided_at = now()
-            draft.auto_at = None
-            db.commit()
-            emit("ai.changed", conversations=[c.id])
+    # Reconcile scheduled drafts left by the preceding release without enqueueing a message.
+    with SessionLocal.begin() as db:
+        rows=db.scalars(select(AIDraft).where(AIDraft.auto_at.is_not(None),AIDraft.decision=="pending").with_for_update(skip_locked=True))
+        for row in rows:
+            row.auto_at=None
+            if has_unfilled(row.body,*row.manager_versions.values()):
+                row.state,row.reason="escalated","unfilled_template"
 
 
 async def index_example(ctx, example_id):
@@ -974,12 +744,7 @@ async def index_example(ctx, example_id):
         db.commit()
         draft_id = row.draft_id
         value = row.question
-    adapter = OpenAIAdapter(
-        key,
-        lambda model, purpose, usage, error: record_usage(
-            draft_id, cfg, model, purpose, usage, error
-        ),
-    )
+    adapter = OpenAIAdapter.billed(key, draft_id=draft_id)
     try:
         vector = await adapter.embedding(cfg.embedding_model, value)
     except Exception:
@@ -993,9 +758,9 @@ async def index_example(ctx, example_id):
 
 
 async def recovery(ctx):
+    await asyncio.to_thread(queue_auto)
     while True:
         try:
-            await asyncio.to_thread(queue_auto)
             with SessionLocal() as db:
                 db.execute(
                     update(AIDraft)

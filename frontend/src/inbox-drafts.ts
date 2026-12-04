@@ -7,6 +7,7 @@ export type ComposerDraft = {
   note: boolean;
   quoted: Message | null;
   sendId: string;
+  templateProofs?:string[];
   aiDraftId?: string | null;
   sourceLanguage?: string;
   targetLanguage?: string | null;

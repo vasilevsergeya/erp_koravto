@@ -17,6 +17,7 @@ from app.integrations.channels.wazzup import IntegrationError, WazzupAdapter
 from app.models import Conversation, DeliveryReceipt, Message, now, uid
 
 ERRORS = {
+    "translation_values": "Перевод изменил значения. Проверьте оба текста.",
     "unfilled_template": "Заполните все метки шаблона перед отправкой.",
     "gmail_auth": "Проверьте подключение Gmail и право отправки.",
     "gmail_rejected": "Gmail отклонил отправку письма.",
@@ -100,6 +101,12 @@ async def deliver_message(ctx, message_id):
                 .execution_options(populate_existing=True)
             )
             if not msg or msg.status not in ("queued", "retry"):
+                return
+            from app.services.translation_values import changed
+            if msg.delivery_body is not None and changed(msg.body,msg.delivery_body):
+                msg.status,msg.error_code,msg.next_attempt_at="error","translation_values",None
+                db.commit()
+                emit(conversations=[msg.conversation_id])
                 return
             if has_unfilled(msg.body, msg.delivery_body):
                 msg.status, msg.error_code, msg.next_attempt_at = "error", "unfilled_template", None

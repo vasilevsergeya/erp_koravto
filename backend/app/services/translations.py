@@ -14,7 +14,6 @@ from app.core.settings import get_setting
 from app.integrations.openai import AIError, OpenAIAdapter, output_json
 from app.models import Conversation, Customer, Message, MessageTranslation, now, uid
 from app.services.reply_templates import has_unfilled
-from app.services.ai import month_spend, record_usage
 from app.services.ai_config import settings
 from app.services.catalog_quotes import STOCK_LABELS
 from app.services.dialog_languages import client_language, incoming_enabled, manager_language
@@ -204,18 +203,30 @@ async def translate_text(value, source, target):
         key = get_setting(db, "openai.api_key", "")
         if not key:
             raise AIError("not_configured")
-        rates = cfg.rates.get(cfg.model)
-        if not rates:
-            raise AIError("unknown_price")
-        # Conservative reserve for this bounded request, including maximum output.
-        reserve = (len(value) * 4 * rates[0] + 16000 * rates[1]) / 1000000
-        if month_spend(db, cfg) + reserve > cfg.monthly_limit:
-            raise AIError("monthly_budget")
-    adapter = OpenAIAdapter(key, lambda m, p, u, e: record_usage(None, cfg, m, p, u, e))
+    adapter = OpenAIAdapter.billed(key, role="translation")
+    translated=await translate_wire(adapter,cfg.translation_model,value,source,target)
+    for marker, row in rows.items():
+        if translated.count(marker) != 1:
+            raise AIError("invalid_translation")
+        translated = translated.replace(marker, row)
+    if len(translated) > 10000:
+        raise AIError("invalid_translation")
+    return translated
+
+
+async def translate_wire(adapter,model,value,source,target):
+    from app.services.translation_values import TOKEN
+    preserved={}
+    def protect_value(match):
+        key="[[v"+uuid4().hex+"]]"
+        preserved[key]=match.group()
+        return key
+    # Existing protected catalog lines are already placeholders.
+    value=re.sub(r'\[\[[^\]]+\]\]|[^\[]+|.',lambda m:m.group() if m.group().startswith("[[") else TOKEN.sub(protect_value,m.group()),value)
     response = await adapter.request(
         "responses",
         {
-            "model": cfg.model,
+            "model": model,
             "store": False,
             "instructions": (
                 f"Translate the following message from {source} to {target}. "
@@ -248,12 +259,10 @@ async def translate_text(value, source, target):
     translated = output_json(response.get("output", [])).get("text")
     if not isinstance(translated, str) or not translated.strip() or len(translated) > 10000:
         raise AIError("invalid_translation")
-    for marker, row in rows.items():
-        if translated.count(marker) != 1:
+    for key,original in preserved.items():
+        if translated.count(key)!=1:
             raise AIError("invalid_translation")
-        translated = translated.replace(marker, row)
-    if len(translated) > 10000:
-        raise AIError("invalid_translation")
+        translated=translated.replace(key,original)
     return translated
 
 

@@ -206,6 +206,9 @@ class AIAcceptance(unittest.TestCase):
             put_setting(db, "ai.config", self.cfg.model_dump(), False, self.user)
             put_setting(db, "openai.api_key", "synthetic-not-a-real-key", True, self.user)
             db.commit()
+        from app.services.sales_script import activate
+        with SessionLocal.begin() as db:
+            activate(db,"general",1,self.user)
         invalidate_settings()
         self.client = self.session(self.user)
         self.staff_client = self.session(self.staff)
@@ -250,17 +253,12 @@ class AIAcceptance(unittest.TestCase):
         invalidate_settings()
 
     def generate(self, intent="shipping", **kw):
-        reply = "Our manager can explain the available shipping options and help with your delivery question."
-        with patch.object(
-            OpenAIAdapter,
-            "response",
-            AsyncMock(
-                side_effect=[
-                    output(classification(intent, **kw)),
-                    output({"text": reply, "language": "en"}),
-                ]
-            ),
-        ):
+        from tests.test_sales_script_v32 import decision
+        facts={"order_status":["order_status"],"availability_price":["price"]}.get(intent,[])
+        labels=decision(facts=facts,prohibitions=[55] if intent=="return_complaint" else [],
+                        parts=kw.get("parts",[]),price_request=kw.get("price_request","none"))
+        reply="Please confirm that you would like our manager to check the available shipping options."
+        with patch.object(OpenAIAdapter,"response",AsyncMock(side_effect=[output(labels),output({"text":reply})])):
             asyncio.run(process_draft({}, self.did))
         with SessionLocal() as db:
             return db.get(AIDraft, self.did)
@@ -299,63 +297,21 @@ class AIAcceptance(unittest.TestCase):
             self.assertEqual(db.scalar(select(func.count()).select_from(Message)), count)
             self.assertEqual(db.get(AIDraft, self.did).decision, "pending")
 
-    def test_catalog_quote_reaches_outbox_and_formula_change_stops_old_quote(self):
-        self.configure(modes={**self.cfg.modes, "availability_price": ["auto", "auto"]})
-        self.addCleanup(self.clear_test_formula)
-        part = "1147112920"
-        with SessionLocal() as db:
-            c = db.get(Conversation, self.cid)
-            message = Message(
-                conversation_id=c.id,
-                channel_id=c.channel_id,
-                external_id=uid(),
-                direction="in",
-                author_type="customer",
-                body=f"What is the price of {part}?",
-                status="inbound",
-                created_at=now() + timedelta(milliseconds=1),
-            )
-            db.add(message)
-            db.flush()
-            queue_inbound(db, c, message)
-            db.flush()
-            self.did = db.scalar(select(AIDraft.id).where(AIDraft.inbound_id == message.id))
-            put_setting(db, FORMULA_KEY, "0.01*W+0*EXP(-W/1)", False, self.user)
-            db.commit()
-
-        with (
-            patch.object(
-                PartsClient,
-                "mobis_price",
-                AsyncMock(
-                    return_value={"part_number": part, "price_HYUNDAI": None, "price_KIA": None}
-                ),
-            ),
-            patch.object(
-                PartsClient,
-                "renault_parts",
-                AsyncMock(return_value={"items": [{"part_number": part, "price": 1100}]}),
-            ),
-            patch(
-                "app.services.catalog_quotes.assistant_parts_client",
-                lambda: PartsClient(mobis_auth=("m", "test"), renault_auth=("r", "test")),
-            ),
-        ):
-            row = self.generate("availability_price", parts=[part], price_request="price")
-        self.assertIsNotNone(row.auto_at, row.policy)
-        self.assertIn(f"{part} · Renault — 11.00 USD", row.body)
-        with SessionLocal() as db:
-            db.get(AIDraft, self.did).auto_at = now() - timedelta(seconds=1)
-            db.commit()
+    def test_supplier_quote_is_shown_without_entering_the_outbox(self):
+        self.configure(modes={**self.cfg.modes,"availability_price":["auto","auto"]})
+        from tests.sales_acceptance import CASES,fixture
+        _,context,lookup,_=fixture(CASES[57])
+        from app.services.sales_drafts import assemble
+        async def assemble_test(adapter,cfg,collected,checking):
+            return await assemble(adapter,cfg,collected,checking=checking,lookup=lookup)
+        with patch("app.services.sales_drafts.collect",return_value=context),patch("app.services.sales_drafts.assemble",new=assemble_test):
+            row=self.generate("availability_price",price_request="price")
+        self.assertIn("43.75",row.body)
+        self.assertIsNone(row.auto_at)
         queue_auto()
         with SessionLocal() as db:
-            draft = db.get(AIDraft, self.did)
-            conversation = db.get(Conversation, self.cid)
-            self.assertEqual(draft.decision, "auto_sent")
-            self.assertEqual(db.get(Message, draft.message_id).delivery_body, row.body)
-            put_setting(db, FORMULA_KEY, "0.02*W+0*EXP(-W/1)", False, self.user)
-            db.commit()
-            self.assertFalse(auto_allowed(db, draft, conversation))
+            self.assertIsNone(db.get(AIDraft,self.did).message_id)
+            self.assertFalse(auto_allowed(db,row,db.get(Conversation,self.cid)))
 
     def clear_test_formula(self):
         with SessionLocal() as db:
@@ -477,11 +433,11 @@ class AIAcceptance(unittest.TestCase):
         self.configure(modes={**self.cfg.modes, "order_status": ["auto", "auto"]})
         row = self.generate("order_status")
         self.assertIsNone(row.auto_at)
-        self.assertIn("no_source_facts", row.policy["reasons"])
+        self.assertIn(row.reason, ("missing_order","onec_unavailable"))
         with SessionLocal() as db:
             db.get(AIDraft, self.did).state = "queued"
             db.commit()
-        row = self.generate("payment")
+        row = self.generate("return_complaint")
         self.assertEqual(row.state, "escalated")
         with SessionLocal() as db:
             self.assertTrue(db.get(Conversation, self.cid).needs_human)
@@ -508,9 +464,15 @@ class AIAcceptance(unittest.TestCase):
         queue_auto()
         with SessionLocal() as db:
             d = db.get(AIDraft, self.did)
-            self.assertEqual(d.decision, "auto_sent")
-            outgoing = d.message_id
-            c = db.get(Conversation, self.cid)
+            self.assertEqual(d.decision,"pending")
+            self.assertIsNone(d.message_id)
+            c=db.get(Conversation,self.cid)
+            # A pre-upgrade auto message may already be queued when the new worker starts.
+            old=Message(conversation_id=c.id,channel_id=c.channel_id,external_id="local:"+uid(),
+                direction="out",author_type="ai",body="Legacy fixture",kind="text",status="queued")
+            db.add(old)
+            db.flush()
+            outgoing=old.id
             event = WebhookEvent(
                 payload={
                     "messages": [
@@ -599,7 +561,7 @@ class AIAcceptance(unittest.TestCase):
             d = db.get(AIDraft, self.did)
             c = db.get(Conversation, self.cid)
             d.policy = {**d.policy, "passed": True, "config_version": config_version(self.cfg)}
-            self.assertTrue(auto_allowed(db, d, c), (d.state, d.reason, d.policy))
+            self.assertFalse(auto_allowed(db, d, c), (d.state, d.reason, d.policy))
             db.add(AIUsage(model="test", purpose="test", cost_usd=2))
             db.flush()
             self.assertFalse(auto_allowed(db, d, c))

@@ -37,7 +37,6 @@ from app.services.ai import (
     current,
     latest_inbound,
     month_spend,
-    record_usage,
     source_hash,
     supersede,
 )
@@ -67,7 +66,6 @@ def describe(d, reading_language=None):
             "rejection_category",
             "mode",
             "policy",
-            "tool_calls",
             "created_at",
             "decided_at",
             "auto_at",
@@ -75,6 +73,12 @@ def describe(d, reading_language=None):
         ]
     }
 
+    basis=(d.policy or {}).get("basis",{})
+    result["client_language"] = (d.policy or {}).get("client_language") or d.language
+    if basis:
+        from datetime import datetime
+        stamps=[datetime.fromisoformat(f["checked_at"]) for f in basis["facts"] if f["source"] in ("Mobis","Renault")]
+        result["catalog_stale"]=bool(stamps and (now()-min(stamps)).total_seconds()>3600*basis["catalog_ttl_hours"])
     language = reading_language or d.manager_language
     result.update(
         manager_language=language,
@@ -160,10 +164,7 @@ async def check_ai(user=Depends(admin_user), db: Session = Depends(get_db)):
     db.rollback()
     if not key:
         raise HTTPException(400, "Сначала сохраните ключ OpenAI")
-    adapter = OpenAIAdapter(
-        key,
-        lambda model, purpose, usage, error: record_usage(None, cfg, model, purpose, usage, error),
-    )
+    adapter = OpenAIAdapter.billed(key, role="check")
     try:
         # Small synthetic capability checks; no customer data is sent by this action.
         schema = {
@@ -204,8 +205,7 @@ class PromptInput(BaseModel):
 @router.post("/ai/prompts", status_code=201)
 def add_prompt(body: PromptInput, user=Depends(admin_user), db: Session = Depends(get_db)):
     db.execute(text("SELECT pg_advisory_xact_lock(734020)"))
-    db.execute(update(AIPrompt).values(active=False))
-    row = AIPrompt(body=body.body, created_by=user.id, active=True)
+    row = AIPrompt(body=body.body, created_by=user.id, active=False)
     db.add(row)
     db.flush()
     db.add(AuditEvent(user_id=user.id, action="ai.prompt.created", target=row.id))
@@ -284,12 +284,9 @@ def conversation_summary(
     db.rollback()  # Release the database connection while waiting for the provider.
     if not batches:
         raise HTTPException(400, "В диалоге пока нет сообщений для сводки")
-    adapter = OpenAIAdapter(
-        key,
-        lambda model, purpose, usage, error: record_usage(None, cfg, model, "summary", usage, error),
-    )
+    adapter = OpenAIAdapter.billed(key, role="summary")
     try:
-        return asyncio.run(summarize(adapter, cfg.model, body.language, batches))
+        return asyncio.run(summarize(adapter, cfg.summary_model, body.language, batches))
     except AIError:
         raise HTTPException(502, "AI не смог подготовить сводку. Попробуйте ещё раз.") from None
 
@@ -388,7 +385,7 @@ async def _send_draft(draft_id, body, user, db):
     target = (
         reading_language
         if body.target_language == "original"
-        else body.target_language or (client_language(profile, row.language) if profile and profile.translate_outgoing else reading_language)
+        else body.target_language or (client_language(profile, (row.policy or {}).get("client_language") or row.language) if profile and profile.translate_outgoing else reading_language)
     )
     if not target:
         raise HTTPException(409, "Выберите язык отправки")
@@ -412,6 +409,15 @@ async def _send_draft(draft_id, body, user, db):
     else:
         manager_text = body.final_text
         final = await translate_before_send(manager_text, reading_language, target)
+    if row.policy.get("basis") and row.policy.get("kind") in ("template","options"):
+        from app.services.translation_values import changed
+        references=[original_body] if row.policy["kind"]=="template" else [o["text"] for o in row.policy.get("options",[])]
+        if references and all(changed(ref,manager_text) for ref in references):
+            raise HTTPException(422,{"code":"translation_values","source":references[0],"translation":manager_text})
+    if row.policy.get("basis") and manager_text.strip():
+        signature=f"Best regards, {user.name} CRDI.ONLINE"
+        manager_text=manager_text.rstrip().removesuffix(signature).rstrip()+"\n\n"+signature
+        final=final.rstrip().removesuffix(signature).rstrip()+"\n\n"+signature
     if not manager_text.strip():
         raise HTTPException(400, "Введите ответ")
     conversation = locked_conversation(db, cid)

@@ -30,6 +30,7 @@ from app.api import (
     quick_replies,
     sales_report,
     reply_templates,
+    sales_script,
     settings,
     shopify_checkouts,
     tasks,
@@ -82,6 +83,7 @@ for router in (
     integration_health.router,
     quick_replies.router,
     reply_templates.router,
+    sales_script.router,
 ):
     app.include_router(router)
 

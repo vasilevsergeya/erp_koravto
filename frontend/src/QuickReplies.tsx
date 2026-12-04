@@ -146,7 +146,7 @@ export function QuickReplyPicker({
   conversation: Conversation;
   text: string;
   sourceLanguage: string;
-  onInsert: (text: string, language?: string) => void;
+  onInsert: (text: string, language?: string,proof?:string) => void;
 }) {
   const { t } = useTranslation("v1");
   const data = useReplies();
@@ -259,9 +259,9 @@ export function QuickReplyPicker({
       </Popover.Dropdown>
     </Popover>
     {item && <TemplateFill key={item.code} item={item} conversation={conversation} sourceLanguage={sourceLanguage}
-      onClose={()=>setFillCode(null)} onInsert={(value,language)=>{
+      onClose={()=>setFillCode(null)} onInsert={(value,language,proof)=>{
         if (!slash && text.trim() && sourceLanguage!==language) return;
-        onInsert((slash || !text ? "" : text+"\n")+value,language);setFillCode(null);setOpen(false);
+        onInsert((slash || !text ? "" : text+"\n")+value,language,proof);setFillCode(null);setOpen(false);
       }} lockLanguage={!slash && !!text.trim()}/>}
     </>
   );

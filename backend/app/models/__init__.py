@@ -126,6 +126,7 @@ class Conversation(Base):
     state: Mapped[str] = mapped_column(String(30), default="waiting_us")
     assignee_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
     needs_human: Mapped[bool] = mapped_column(Boolean, default=False)
+    human_reason: Mapped[str] = mapped_column(String(100), default="")
     ai_mode: Mapped[str] = mapped_column(String(20), default="default")
     order_numbers: Mapped[list] = mapped_column(JSONB, default=list)
     onec_clients: Mapped[list] = mapped_column(JSONB, default=list)

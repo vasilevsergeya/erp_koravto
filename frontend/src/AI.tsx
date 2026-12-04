@@ -12,7 +12,6 @@ import {
   Select,
   Table,
   TagsInput,
-  Textarea,
   TextInput,
 } from "@mantine/core";
 import { useTranslation } from "react-i18next";
@@ -77,15 +76,21 @@ type Draft = {
   decision: string;
   intent: string;
   language: string;
+  client_language?: string;
   body: string;
   final_text: string;
   manager_text: string | null;
   manager_language: string;
   reason: string;
-  policy: { passed?: boolean; reasons?: string[] };
+  policy: { passed?: boolean; reasons?: string[]; manager_note?: string; uncovered?: string;
+    suggestions?: string[]; options?: {code:string;text:string}[]; translation_comparison?: {source:string;translation:string};
+    basis?: {script_version:number|null;templates:Record<string,number>;rules:Record<string,number>;examples:string[];
+      facts:{source:string;kind:string;value:string|boolean|number;checked_at:string;number:string}[];
+      removed:Record<string,string>;photo:boolean} };
+  catalog_stale?: boolean;
   auto_at: string | null;
   created_at: string;
-  tool_calls: { name: string; arguments?: { part_number?: string }; result: unknown }[];
+
 };
 function refresh(query: ReturnType<typeof useQueryClient>) {
   for (const key of [
@@ -99,48 +104,14 @@ function refresh(query: ReturnType<typeof useQueryClient>) {
     void query.invalidateQueries({ queryKey: [key] });
 }
 
-function sourceSummary(name: string, result: unknown): string {
-  const value =
-    result && typeof result === "object"
-      ? (result as Record<string, unknown>)
-      : {};
-  const labels: Record<string, string> = {
-    get_stock: "Остатки",
-    get_orders: "Заказы клиента",
-    get_order: "Заказ",
-    get_customer_context: "Данные клиента",
-    quote_price: "Расчёт цены",
-    catalog_price: "Цена детали",
-    search_examples: "Примеры ответов",
-    get_policies: "Правила компании",
-  };
-  const label = labels[name] || "Источник";
-  if (name === "catalog_price") {
-    if (value.status === "ok") return `Цена за штуку · ${value.source}`;
-    if (value.status === "not_found") return "Артикул не найден в Mobis и Renault";
-    if (value.status === "no_price") return "В каталоге отсутствует цена";
-    return "Не удалось проверить цену в каталоге";
-  }
-  if (value.status === "source_not_connected") {
-    const numbers = Array.isArray(value.known_order_numbers)
-      ? value.known_order_numbers.filter(
-          (v): v is string => typeof v === "string",
-        )
-      : [];
-    return name === "get_stock"
-      ? "Остатки: источник 1С не подключён"
-      : numbers.length
-        ? `${label}: известны номера ${numbers.join(", ")}; подробности недоступны`
-        : `${label}: не найдены; источник подробностей не подключён`;
-  }
-  if (value.status === "ok") return `${label}: данные получены`;
-  return `${label}: данные недоступны`;
+function factLabel(kind:string) {
+  const labels:Record<string,string>={usd:"Цена USD",name:"Название",available:"Есть у поставщика",found:"Номер в общем каталоге",year:"Год начала выпуска",tracking:"Трек-номер",status:"Результат",price_status:"Проверка цены",stores_status:"Проверка магазинов"};
+  return labels[kind] || kind;
 }
 
 export function DraftPanel({
   conversationId,
   canWrite,
-  isAdmin = false,
   managerLanguage,
   clientLanguage,
   translateOutgoing,
@@ -359,7 +330,7 @@ export function DraftPanel({
                     value={sendLanguage}
                     onChange={setSendLanguage}
                     managerLanguage={managerLanguage}
-                    clientLanguage={translateOutgoing ? clientLanguage || d.language : managerLanguage}
+                    clientLanguage={translateOutgoing ? (clientLanguage && clientLanguage !== "auto" ? clientLanguage : d.client_language || d.language) : managerLanguage}
                     dropdownRef={languageMenu}
                     disabled={busy}
                   />
@@ -454,35 +425,25 @@ export function DraftPanel({
                 </Button>
               </div>
             )}
-          {!!d?.tool_calls.length && (
-            <details>
-              <summary>{t("sources")}</summary>
-              {d.tool_calls.map((call, index) => (
-                <div key={index}>
-                  <p>
-                    {call.name === "catalog_price" && call.arguments?.part_number
-                      ? `${call.arguments.part_number} · `
-                      : ""}
-                    {sourceSummary(call.name, call.result)}
-                  </p>
-                  {isAdmin && (
-                    <details>
-                      <summary>Подробности</summary>
-                      <pre
-                        style={{
-                          whiteSpace: "pre-wrap",
-                          overflowWrap: "anywhere",
-                          fontSize: 12,
-                        }}
-                      >
-                        {JSON.stringify(call.result, null, 2)}
-                      </pre>
-                    </details>
-                  )}
-                </div>
-              ))}
-            </details>
-          )}
+          {d?.reason === "checking_catalog" && <p>Проверяется каталог поставщиков…</p>}
+          {d?.policy.manager_note && <p>{d.policy.manager_note}</p>}
+          {d?.policy.suggestions?.length ? <p>Подсказки: {d.policy.suggestions.join(", ")}</p> : null}
+          {d?.policy.options?.map(option => <div key={option.code}>
+            <b>{option.code}</b><p style={{whiteSpace:"pre-wrap"}}>{option.text}</p>
+            {canWrite && pending && <Button size="xs" onClick={()=>{onEdit(d.id,option.text,"en",sendLanguage);setOpened(false)}}>Выбрать</Button>}
+          </div>)}
+          {d?.policy.uncovered && <p>{d.policy.uncovered}</p>}
+          {d?.policy.translation_comparison && <div><p>{d.policy.translation_comparison.source}</p><p>{d.policy.translation_comparison.translation}</p></div>}
+          {d?.catalog_stale && <div>Проверка каталога устарела. <Button size="xs" onClick={regenerate} disabled={busy}>Проверить заново</Button></div>}
+          {d?.policy.basis && <details>
+            <summary>На чём основан ответ</summary>
+            {d.policy.basis.photo && <p>Клиент прислал фото</p>}
+            <p>Редакция скрипта {d.policy.basis.script_version ?? "не утверждена"}</p>
+            {Object.entries({...d.policy.basis.rules,...d.policy.basis.templates}).map(([code,version])=><p key={code}>{code} · ред. {version}</p>)}
+            <p>Примеров {d.policy.basis.examples.length}</p>
+            {d.policy.basis.facts.map((f,i)=><p key={i}>{f.number} · {f.source} · {factLabel(f.kind)} · {typeof f.value==="boolean"?(f.value?"да":"нет"):String(f.value)} · {new Date(f.checked_at).toLocaleString()}</p>)}
+            {Object.entries(d.policy.basis.removed).map(([code,reason])=><p key={code}>{code} · {reason}</p>)}
+          </details>}
           {canWrite &&
             data.data?.configured &&
             data.data.enabled &&
@@ -510,6 +471,12 @@ type Config = {
   model: string;
   classifier: string;
   embedding_model: string;
+  translation_model:string;
+  summary_model:string;
+  tracking_enabled:boolean;
+  catalog_year_limit:number;
+  catalog_price_limit:number;
+  catalog_ttl_hours:number;
   monthly_limit: number;
   timezone: string;
   hours: Record<string, string[]>;
@@ -555,7 +522,7 @@ export function AISettings({ keyControl }: { keyControl: ReactNode }) {
       ) : (
         <Loader />
       )}
-      <PromptSettings />
+
     </section>
   );
 }
@@ -607,14 +574,14 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
         onChange={(e) => change("enabled", e.currentTarget.checked)}
       />
       <div className="ai-grid">
-        {(["model", "classifier", "embedding_model"] as const).map((key, i) => (
+        {(["model", "classifier", "embedding_model","translation_model","summary_model"] as const).map((key, i) => (
           <TextInput
             key={key}
             label={
               [
                 "Основная модель",
                 "Модель классификатора",
-                "Модель эмбеддингов",
+                "Модель эмбеддингов","Модель перевода","Модель сводки",
               ][i]
             }
             value={c[key]}
@@ -622,8 +589,8 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
           />
         ))}
         <NumberInput
-          label="Месячный лимит автоответов, USD"
-          description="Лимит расходов: после достижения останутся только черновики"
+          label="Месячный лимит AI, USD"
+          description="Общий лимит для всех платных операций"
           value={c.monthly_limit}
           min={0}
           onChange={(v) => change("monthly_limit", Number(v))}
@@ -762,42 +729,12 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
         />
       </details>
       <details>
-        <summary>Стиль и справочная информация</summary>
-        <Textarea
-          label="Правила стиля"
-          autosize
-          minRows={3}
-          value={c.style}
-          onChange={(e) => change("style", e.currentTarget.value)}
-        />
-        <TagsInput
-          label="Запрещённые фразы и обещания"
-          value={c.forbidden}
-          onChange={(v) => change("forbidden", v)}
-        />
-        <TextInput
-          label="Подпись"
-          value={c.signature}
-          onChange={(e) => change("signature", e.currentTarget.value)}
-        />
-        {Object.entries({
-          shipping: "Доставка",
-          payment: "Оплата",
-          timing: "Сроки",
-          warranty: "Гарантия",
-          about: "О компании",
-        }).map(([k, v]) => (
-          <Textarea
-            key={k}
-            label={v}
-            autosize
-            minRows={3}
-            value={c.policies[k] || ""}
-            onChange={(e) =>
-              change("policies", { ...c.policies, [k]: e.currentTarget.value })
-            }
-          />
-        ))}
+        <summary>Факты и проверка ответа</summary>
+        <Checkbox label="Предлагать T19 по трек-номеру подтверждённого заказа" checked={c.tracking_enabled} onChange={(e)=>change("tracking_enabled",e.currentTarget.checked)}/>
+        <NumberInput label="Порог T34 по году начала выпуска" value={c.catalog_year_limit} min={1900} max={2100} onChange={v=>change("catalog_year_limit",Number(v))}/>
+        <NumberInput label="Порог T34 по цене, USD" value={c.catalog_price_limit} min={0.01} onChange={v=>change("catalog_price_limit",Number(v))}/>
+        <NumberInput label="Срок годности проверки каталога, часы" value={c.catalog_ttl_hours} min={1} max={720} onChange={v=>change("catalog_ttl_hours",Number(v))}/>
+        <TagsInput label="Запрещённые фразы и обещания" value={c.forbidden} onChange={v=>change("forbidden",v)}/>
       </details>
       <details>
         <summary>Тарифы моделей для учёта расходов</summary>
@@ -805,7 +742,7 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
           USD за миллион токенов. При смене модели укажите её тариф. Расчёт без
           скидки за кэш, счёт провайдера может отличаться.
         </p>
-        {[...new Set([c.model, c.classifier, c.embedding_model])].map(
+        {[...new Set([c.model, c.classifier, c.embedding_model,c.translation_model,c.summary_model])].map(
           (model) => (
             <div className="ai-grid" key={model}>
               <b>{model}</b>
@@ -850,81 +787,6 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
     </div>
   );
 }
-function PromptSettings() {
-  const query = useQueryClient();
-  const data = useQuery({
-    queryKey: ["ai-prompts"],
-    queryFn: () =>
-      api<{
-        base: string;
-        items: {
-          id: string;
-          body: string;
-          active: boolean;
-          created_at: string;
-        }[];
-      }>("/api/ai/prompts"),
-  });
-  const [body, setBody] = useState(""),
-    [error, setError] = useState(""),
-    [busy, setBusy] = useState(false);
-  async function act(path: string, value?: unknown) {
-    setBusy(true);
-    setError("");
-    try {
-      await api(path, "POST", value);
-      setBody("");
-      await query.invalidateQueries({ queryKey: ["ai-prompts"] });
-    } catch (e) {
-      setError(fail(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <details className="ai-prompts">
-      <summary>Системный промпт · версии и откат</summary>
-      <p className="muted">
-        Дополнительные инструкции дополняют встроенные правила достоверности и
-        передачи менеджеру.
-      </p>
-      {error && <Alert color="red">{error}</Alert>}
-      <Textarea
-        label="Новая версия инструкций"
-        value={body}
-        onChange={(e) => setBody(e.currentTarget.value)}
-        autosize
-        minRows={4}
-      />
-      <Button
-        disabled={!body.trim()}
-        loading={busy}
-        onClick={() => void act("/api/ai/prompts", { body })}
-      >
-        Сохранить и включить версию
-      </Button>
-      {data.data?.items.map((p) => (
-        <details key={p.id}>
-          <summary>
-            {new Date(p.created_at).toLocaleString()}{" "}
-            {p.active ? "· Действующая" : ""}
-          </summary>
-          <pre>{p.body}</pre>
-          {!p.active && (
-            <Button
-              variant="light"
-              loading={busy}
-              onClick={() => void act("/api/ai/prompts/" + p.id + "/activate")}
-            >
-              Вернуться к этой версии
-            </Button>
-          )}
-        </details>
-      ))}
-    </details>
-  );
-}
-
 export function AIReport() {
   const data = useQuery({
     queryKey: ["ai-report"],
