@@ -1007,6 +1007,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
             key={c.customer_id}
             id={c.customer_id}
             write={canWrite}
+            checkedAt={onec?.checked_at}
           />
         )}
       </section>

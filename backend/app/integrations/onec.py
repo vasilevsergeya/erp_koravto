@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import re
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -57,6 +58,13 @@ def phone_digits(phone: str) -> str:
     return exact_phone(phone).lstrip("+")
 
 
+def whatsapp_lookup_id(phone: str, chat_id: str) -> str:
+    """An opaque personal chat ID can be stored verbatim in a 1C phone field."""
+    if re.fullmatch(r"[1-9][0-9]{7,14}", chat_id or "") and phone in (chat_id, "+" + chat_id):
+        return chat_id
+    return ""
+
+
 def phone_country(phone: str) -> str:
     canonical = exact_phone(phone)
     if not canonical:
@@ -78,6 +86,19 @@ class OneCAdapter:
 
     async def customers_by_email(self, email: str) -> list[dict]:
         return await self._lookup({"email": email, "match": "exact"})
+
+    async def customers_by_whatsapp_id(self, chat_id: str) -> list[dict]:
+        if not whatsapp_lookup_id(chat_id, chat_id):
+            raise OneCError("invalid_phone")
+        accounts = await self._lookup({"phone": chat_id, "match": "exact"})
+        return [
+            account
+            for account in accounts
+            if any(
+                whatsapp_lookup_id(value, chat_id)
+                for value in [*account.get("phones", []), account.get("matched_phone", "")]
+            )
+        ]
 
     async def _lookup(self, params: dict[str, str]) -> list[dict]:
         url = customer_endpoint(self.base_url)
@@ -136,6 +157,8 @@ class OneCAdapter:
                     matched = exact_phone(item["matched_phone"])
                     if matched:
                         customer["matched_phone"] = matched
+                    elif whatsapp_lookup_id(item["matched_phone"], params.get("phone", "")):
+                        customer["matched_phone"] = item["matched_phone"]
                 for key in (
                     "country",
                     "email",

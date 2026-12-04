@@ -812,8 +812,8 @@ def counterparties(customer_id: str, user=Depends(current_user), db: Session = D
     for c in related(db, db.get(Customer, customer_id)):
         for account in customer_snapshot(c, db)["clients"]:
             ref = account.get("counterparty_id")
-            if ref:
-                result[ref] = {"id": ref, "name": account["name"], "phone": c.phone}
+            key = ref or (c.chat_type, c.onec_phone)
+            result[key] = {"id": ref or None, "name": account["name"], "phone": c.phone or c.chat_id}
     for link in db.scalars(
         select(CustomerOneCLink).where(
             CustomerOneCLink.customer_id == customer_id, CustomerOneCLink.config == config

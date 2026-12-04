@@ -20,7 +20,7 @@ from app.core.settings import invalidate_settings, put_setting
 from app.integrations.onec import OneCAdapter, OneCError, customer_endpoint
 from app.main import app
 from app.models import Conversation, LoginSession, User, now, uid
-from app.services.onec_customers import refresh_customer
+from app.services.onec_customers import lookup_phone, refresh_customer
 
 
 class OneCContractTests(unittest.IsolatedAsyncioTestCase):
@@ -98,6 +98,28 @@ class OneCContractTests(unittest.IsolatedAsyncioTestCase):
                 "12025550123"
             )
         self.assertEqual(result, clients)
+
+    async def test_whatsapp_id_requires_an_exact_chat_and_returned_contact(self):
+        chat_id = "39999999999991"
+        phone = "+" + chat_id
+        account = {"name": "Legacy", "realizations": [], "phones": [phone]}
+        other = {"name": "Other", "realizations": [], "phones": [phone[:-1]]}
+        matched = {"name": "Also matched", "realizations": [], "matched_phone": chat_id}
+
+        def respond(request):
+            self.assertEqual(dict(request.url.params), {"phone": chat_id, "match": "exact"})
+            return httpx.Response(200, json={"clients": [other, account, matched]})
+
+        chat = Conversation(chat_type="whatsapp", chat_id=chat_id, phone=phone)
+        self.assertEqual(lookup_phone(chat), chat_id)
+        for invalid in (chat_id + "@g.us", chat_id + "@lid", chat_id[:-1]):
+            chat.chat_id = invalid
+            self.assertEqual(lookup_phone(chat), "")
+        adapter = OneCAdapter("http://onec.invalid/prod", "u", "p")
+        with self.transport(respond):
+            self.assertEqual(await adapter.customers_by_whatsapp_id(chat_id), [account, matched])
+        with self.assertRaises(OneCError):
+            await adapter.customers(phone)
 
     async def test_invalid_details_cannot_be_attached_to_other_orders(self):
         order = {"number": "000123", "amount": 12.34, "shipping_number": "0001", "project": "Web"}
@@ -404,6 +426,29 @@ class OneCAcceptance(unittest.TestCase):
         for term in ("Test Customer", "#TEST-42", "000001"):
             response = self.client.get("/api/conversations", params={"q": term})
             self.assertIn(self.cid, [c["id"] for c in response.json()])
+
+    def test_numeric_whatsapp_chat_displays_legacy_account_badge_and_orders(self):
+        from app.services.customers import attach_conversation, structure_lock
+
+        chat_id = "39999999999991"
+        with SessionLocal() as db:
+            structure_lock(db)
+            c = db.get(Conversation, self.cid)
+            c.chat_id, c.phone, c.order_numbers = chat_id, "+" + chat_id, []
+            owner = attach_conversation(db, c)
+            db.commit()
+            customer_id = owner.id
+        path = "/api/conversations/" + self.cid
+        account = {"name": "Legacy account", "phones": ["+" + chat_id], "realizations": ["A", "B"]}
+        with patch.object(OneCAdapter, "customers_by_whatsapp_id", new_callable=AsyncMock) as lookup:
+            lookup.return_value = [account]
+            self.assertEqual(self.client.post(path + "/customer/refresh").json()["status"], "matched")
+            lookup.assert_awaited_once_with(chat_id)
+        row = next(r for r in self.client.get("/api/conversations").json() if r["id"] == self.cid)
+        self.assertTrue(row["is_onec_customer"])
+        self.assertEqual(row["order_count"], 2)
+        self.assertEqual(self.client.get("/api/customers/" + customer_id + "/counterparties").json(),
+                         [{"id": None, "name": "Legacy account", "phone": "+" + chat_id}])
 
     def test_outage_keeps_cache_marked_stale_and_retry_recovers(self):
         path = "/api/conversations/" + self.cid + "/customer"
