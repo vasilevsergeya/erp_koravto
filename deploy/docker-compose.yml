@@ -42,7 +42,7 @@ services:
     <<: *common
     image: koravto-crm-api:${CRM_RELEASE:-current}
     build: ../backend
-    mem_limit: 256m
+    mem_limit: 384m
     environment: *app-env
     volumes:
       - ../data/files:/data/files
@@ -82,6 +82,7 @@ services:
     environment: *app-env
     volumes:
       - ../data/logs/app:/var/log/crm
+      - ../data/nomenclature:/data/nomenclature:ro
       - ../data/secrets/parts/mobis.ini:/run/config/mobis.ini:ro
       - ../data/secrets/parts/renault.ini:/run/config/renault.ini:ro
     depends_on:

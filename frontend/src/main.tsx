@@ -59,7 +59,7 @@ import { SalesReport } from "./SalesReport";
 import { InboxReport } from "./InboxReport";
 import { invalidateTeamQueries } from "./team";
 import { TeamAdmin, AccessLink } from "./TeamAdmin";
-import { TemplateAdmin } from "./ReplyTemplates";
+import { AssistantTraining } from "./SalesScript";
 import { QuickReplySettings } from "./QuickReplies";
 import { IntegrationQueue } from "./IntegrationQueue";
 import { AISettings, AIReport } from "./AI";
@@ -1093,7 +1093,7 @@ function Workspace({
           ) : page === "employees" ? (
             <TeamAdmin user={user} />
           ) : page === "assistantTraining" ? (
-            user.role === "admin" && <TemplateAdmin />
+            user.role === "admin" && <AssistantTraining />
           ) : page === "aiReport" ? (
             <AIReport />
           ) : (

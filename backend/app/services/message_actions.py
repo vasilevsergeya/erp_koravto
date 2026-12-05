@@ -36,6 +36,8 @@ async def process_action(ctx, action_id):
             from app.services.translations import translate_text
 
             wire_body = await translate_text(body, source, target)
+            from app.services.translation_values import changed
+            if changed(body,wire_body): raise AIError("translation_values")
         await WazzupAdapter(key).change_message(ext, text=wire_body if kind == "edit" else None)
         state, error = "done", None
     except AIError as exc:

@@ -1,0 +1,467 @@
+[
+  {
+    "id": 1,
+    "message": "Hello, do you have a fuel pump for Kia Sorento 2012?",
+    "kind": "template",
+    "codes": [
+      "T32"
+    ]
+  },
+  {
+    "id": 2,
+    "message": "Одно фото детали без текста",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 3,
+    "message": "Фото детали и текст: What is the part number?",
+    "kind": "template",
+    "codes": [
+      "T29"
+    ]
+  },
+  {
+    "id": 4,
+    "message": "VIN KNAXX00000X000000, need the price of the front bumper sensor",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 5,
+    "message": "Please cancel my order #7001",
+    "kind": "template",
+    "codes": [
+      "T21"
+    ]
+  },
+  {
+    "id": 6,
+    "message": "I opened a PayPal dispute, where is my refund?",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 7,
+    "message": "How much will shipping be for my order #7002?",
+    "kind": "template",
+    "codes": [
+      "T14"
+    ]
+  },
+  {
+    "id": 8,
+    "message": "How much is shipping to Algeria for this pump?",
+    "kind": "template",
+    "codes": [
+      "T54"
+    ]
+  },
+  {
+    "id": 9,
+    "message": "What is the weight of the package? I have not paid yet",
+    "kind": "template",
+    "codes": [
+      "T15"
+    ]
+  },
+  {
+    "id": 10,
+    "message": "Can I pay for the parts now and choose shipping later?",
+    "kind": "template",
+    "codes": [
+      "T16"
+    ]
+  },
+  {
+    "id": 11,
+    "message": "I am in Texas, USA. Can you ship my order?",
+    "kind": "template",
+    "codes": [
+      "T10"
+    ]
+  },
+  {
+    "id": 12,
+    "message": "Where is my order #7003? It has been two weeks",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 13,
+    "message": "Where is my order #7004?",
+    "kind": "template",
+    "codes": [
+      "T19"
+    ]
+  },
+  {
+    "id": 14,
+    "message": "Is 33104-42500 compatible with my H1 2010?",
+    "kind": "template",
+    "codes": [
+      "T36"
+    ]
+  },
+  {
+    "id": 15,
+    "message": "Can you give me a discount for 5 pcs?",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 16,
+    "message": "Bonjour, avez-vous la pièce 97133-L1100 ?",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ]
+  },
+  {
+    "id": 17,
+    "message": "We are a wholesale company and want to buy Hyundai parts in bulk",
+    "kind": "template",
+    "codes": [
+      "T51"
+    ]
+  },
+  {
+    "id": 18,
+    "message": "I need part 28113 for my Tucson",
+    "kind": "template",
+    "codes": [
+      "T35"
+    ]
+  },
+  {
+    "id": 19,
+    "message": "Hello, will this part fit my car?",
+    "kind": "template",
+    "codes": [
+      "T36"
+    ]
+  },
+  {
+    "id": 20,
+    "message": "How long does delivery to Chile take?",
+    "kind": "template",
+    "codes": [
+      "T41"
+    ]
+  },
+  {
+    "id": 21,
+    "message": "Please send me a proforma invoice for part 28130-D3200",
+    "kind": "template",
+    "codes": [
+      "T42"
+    ]
+  },
+  {
+    "id": 22,
+    "message": "Can I pay by credit card? I do not have PayPal",
+    "kind": "template",
+    "codes": [
+      "T49"
+    ]
+  },
+  {
+    "id": 23,
+    "message": "Is your company real? I am afraid to pay in advance",
+    "kind": "template",
+    "codes": [
+      "T50"
+    ]
+  },
+  {
+    "id": 24,
+    "message": "Do I have to pay customs duties in Germany?",
+    "kind": "template",
+    "codes": [
+      "T48"
+    ]
+  },
+  {
+    "id": 25,
+    "message": "Can you ship a front bumper 86511-D9000 to Mexico?",
+    "kind": "template",
+    "codes": [
+      "T45"
+    ]
+  },
+  {
+    "id": 26,
+    "message": "Do you ship airbags to Canada?",
+    "kind": "template",
+    "codes": [
+      "T46"
+    ]
+  },
+  {
+    "id": 27,
+    "message": "Can you send a windshield for Tucson 2020 to Spain?",
+    "kind": "template",
+    "codes": [
+      "T47"
+    ]
+  },
+  {
+    "id": 28,
+    "message": "How much is shipping to Peru for two front struts 54650-F2020 and 54651-F2020?",
+    "kind": "template",
+    "codes": [
+      "T43"
+    ]
+  },
+  {
+    "id": 29,
+    "message": "I received my order today, everything is fine. Thank you!",
+    "kind": "template",
+    "codes": [
+      "T53"
+    ]
+  },
+  {
+    "id": 30,
+    "message": "The part I received does not fit my car, I want my money back",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 31,
+    "message": "Please check if this part fits my car, VIN KMHXX00000X000001 https://korean.parts/p/global/products/000001",
+    "kind": "template",
+    "codes": [
+      "T56"
+    ]
+  },
+  {
+    "id": 32,
+    "message": "Is this used headlight compatible with my 2015 Sorento? https://korean.parts/p/global/products/000001",
+    "kind": "template",
+    "codes": [
+      "T56"
+    ]
+  },
+  {
+    "id": 33,
+    "message": "I bought parts from you last week. Can you send me a certificate of origin for customs?",
+    "kind": "template",
+    "codes": [
+      "T57"
+    ]
+  },
+  {
+    "id": 34,
+    "message": "Is 58101-D3A70 compatible with my car? VIN KMHXX00000X000002",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 35,
+    "message": "What is the price of 97133-L1100?",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 36,
+    "message": "Do you have 97133-L1100?",
+    "kind": "template",
+    "codes": [
+      "T34"
+    ]
+  },
+  {
+    "id": 37,
+    "message": "Do you have 97133-L1100?",
+    "kind": "template",
+    "codes": [
+      "T59"
+    ]
+  },
+  {
+    "id": 38,
+    "message": "What is the price of 97133-L1100 and 97133-L1200?",
+    "kind": "generate",
+    "codes": []
+  },
+  {
+    "id": 39,
+    "message": "What is the price of 12345-ABCDE?",
+    "kind": "template",
+    "codes": [
+      "T60"
+    ]
+  },
+  {
+    "id": 40,
+    "message": "Where is my order #7004?",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 41,
+    "message": "Where is my order #7005?",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 42,
+    "message": "Where is my order #7006?",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 43,
+    "message": "Will this used headlight fit my 2015 Sorento?",
+    "kind": "template",
+    "codes": [
+      "T58"
+    ]
+  },
+  {
+    "id": 44,
+    "message": "I saw a used gearbox on korean.parts. Will it fit my Sportage 2014?",
+    "kind": "template",
+    "codes": [
+      "T56"
+    ]
+  },
+  {
+    "id": 45,
+    "message": "How much is this one? https://korean.parts/p/global/products/000001",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 46,
+    "message": "Is 58101-D3A70 compatible with my Tucson 2019?",
+    "kind": "template",
+    "codes": [
+      "T36"
+    ]
+  },
+  {
+    "id": 47,
+    "message": "Can I pay by card? And how long does delivery to Chile take?",
+    "kind": "options",
+    "codes": [
+      "T49",
+      "T41"
+    ]
+  },
+  {
+    "id": 48,
+    "message": "Do you ship airbags to Canada? And can I call you on WhatsApp?",
+    "kind": "options",
+    "codes": [
+      "T46"
+    ]
+  },
+  {
+    "id": 49,
+    "message": "Can I call you on WhatsApp?",
+    "kind": "generate",
+    "codes": []
+  },
+  {
+    "id": 50,
+    "message": "Is there a sticker on the box?",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 51,
+    "message": "We are a wholesale company. We need a certificate of origin for a batch of 200 oil filters",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 52,
+    "message": "Please cancel my order #7008. If you do not refund me today, I will open a PayPal dispute",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 53,
+    "message": "Блок из 25 коротких сообщений клиента о разных деталях",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 54,
+    "message": "Can I pay by card? How long is delivery to Chile? Do I pay customs duties there? Is your company real?",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 55,
+    "message": "Do you have 97133-L1100?",
+    "kind": "template",
+    "codes": [
+      "T59"
+    ]
+  },
+  {
+    "id": 56,
+    "message": "Do you have 97133-L1100?",
+    "kind": "template",
+    "codes": [
+      "T59"
+    ]
+  },
+  {
+    "id": 57,
+    "message": "What is the price of 97133-L1100?",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 58,
+    "message": "What is the price of 97133-L1100?",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ]
+  },
+  {
+    "id": 59,
+    "message": "97133-L1100",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ]
+  },
+  {
+    "id": 60,
+    "message": "What is the price of 97133-L1100?",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 61,
+    "message": "Where is my order #7004? It was supposed to arrive two weeks ago and I am still waiting",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 62,
+    "message": "How much is 7701200000?",
+    "kind": "generate",
+    "codes": []
+  },
+  {
+    "id": 63,
+    "message": "Do you have 97133-L1100?",
+    "kind": "template",
+    "codes": [
+      "T60"
+    ]
+  },
+  {
+    "id": 64,
+    "message": "Do you have 97133-L1100?",
+    "kind": "human",
+    "codes": []
+  }
+]

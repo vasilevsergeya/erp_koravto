@@ -3,6 +3,7 @@
 import argparse
 import math
 import sqlite3
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -71,6 +72,37 @@ def import_renault(catalog: Path, source: Path):
                 SELECT part_number, model_id, 'RENAULT' FROM fitment WHERE true
                 ON CONFLICT(part_number, nomenclature_type, model_id) DO NOTHING
             """)
+            # Reimporting a marked Renault part must keep the sale price consistent
+            # with the saved catalog formula when the supplier purchase price changes.
+            columns = {r[1] for r in db.execute("PRAGMA table_info(articles)")}
+            marked_filter = """nomenclature_type='RENAULT' AND extra_markup_krw<>0
+                AND part_number IN (SELECT part_no FROM epc.details)"""
+            if (
+                "extra_markup_krw" in columns
+                and db.execute(
+                    "SELECT 1 FROM articles WHERE " + marked_filter + " LIMIT 1"
+                ).fetchone()
+            ):
+                sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend"))
+                from app.services.parts_pricing import SaleFormula, amount_usd
+
+                saved = db.execute(
+                    "SELECT formula FROM catalog_pricing WHERE id=1"
+                ).fetchone()
+                if saved is None:
+                    raise ValueError(
+                        "Missing pricing formula for marked Renault articles"
+                    )
+                formula = SaleFormula.parse(saved[0])
+                db.create_function(
+                    "marked_price",
+                    2,
+                    lambda won, markup: amount_usd(formula, won, markup),
+                )
+                db.execute(
+                    "UPDATE articles SET sale_price_usd=marked_price(price_krw,extra_markup_krw) WHERE "
+                    + marked_filter
+                )
             links = db.execute("SELECT COUNT(*) FROM fitment").fetchone()[0]
             return expected, links
 

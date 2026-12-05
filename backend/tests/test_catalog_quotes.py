@@ -18,6 +18,11 @@ MOBIS = "58310G7A30"
 RENAULT = "1147112920"
 
 
+@pytest.fixture(autouse=True)
+def empty_local_catalog(monkeypatch):
+    monkeypatch.setattr("app.services.catalog_quotes.catalog_articles", lambda _: {})
+
+
 def supplier(handler):
     return PartsClient(
         mobis_auth=("m", "test"), renault_auth=("r", "test"), transport=httpx.MockTransport(handler)
@@ -107,8 +112,7 @@ def test_price_draft_uses_saved_formula_for_mobis_and_renault():
     assert policy["passed"], policy["reasons"]
     assert len(seen) == 3 and len(calls) == 2
     assert answer["text"].splitlines()[1:] == [
-        f"{MOBIS} · HYUNDAI — 10.00 USD per piece",
-        f"{MOBIS} · KIA — 12.00 USD per piece",
+        f"{MOBIS} — 12.00 USD per piece",
         f"{RENAULT} · Renault — 2.20 USD per piece",
         "Nina",
     ]
@@ -212,7 +216,6 @@ def test_catalog_rows_survive_translation():
         patch("app.services.translations.SessionLocal"),
         patch("app.services.translations.settings", return_value=AIConfig()),
         patch("app.services.translations.get_setting", return_value="test"),
-        patch("app.services.translations.month_spend", return_value=0),
         patch("app.services.translations.OpenAIAdapter.request", side_effect=translate),
     ):
         assert asyncio.run(translate_text("Unit price\n" + row, "en", "ru")) == "Цена\n" + row
@@ -259,10 +262,8 @@ def test_availability_only_checks_both_catalogs_and_labels_each_item(lang, phras
     )
     rows = answer["text"].splitlines()
     unit = "per piece" if lang == "en" else "за штуку"
-    assert any(f"{known} · HYUNDAI — 2.00 USD {unit} · {phrase}" in line for line in rows)
-    assert any(
-        f"{known} · KIA — 1.80 USD {unit} · " in line and phrase not in line for line in rows
-    )
+    assert any(f"{known} — 2.00 USD {unit} · " in line and phrase not in line for line in rows)
+    assert all("1.80 USD" not in line for line in rows)
     assert any(
         f"{absent} · Renault — 2.40 USD {unit} · " in line and "37" not in line for line in rows
     )

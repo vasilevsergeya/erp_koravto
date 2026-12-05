@@ -1,0 +1,318 @@
+"""Synthetic 64-case acceptance fixture. The oracle is never an input to the assistant."""
+
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+from app.services.ai_config import AIConfig
+from app.services.draft_assembly import features
+from app.services.parts_pricing import DEFAULT_FORMULA
+from app.services.sales_drafts import assemble
+
+ROOT = Path(__file__).resolve().parents[1]
+CASES = json.loads((ROOT / "tests/fixtures/sales_cases_v32.json").read_text())
+from app.services.reply_templates import SEED
+
+DATA = SEED.parent
+CARDS = {r["code"]: {**r, "version": 1} for r in json.loads((DATA / "replies_v1.json").read_text())}
+for card in json.loads((DATA / "replies_v32_changes.json").read_text()):
+    CARDS[card["code"]] = {**card, "version": 2 if card["code"] in CARDS else 1}
+CARDS = {k: v for k, v in CARDS.items() if v["mode"] in ("fact", "base")}
+SCRIPT = json.loads((DATA / "sales_script_v1.json").read_text())
+
+
+def fixture(case):
+    from app.services.supplier_facts import fetch_part
+
+    i = case["id"]
+    timestamp = datetime.now(timezone.utc).isoformat()
+
+    def entry(text, kind="text"):
+        return dict(text=text, role="in", kind=kind)
+
+    block = [entry(case["message"])]
+    if i == 2:
+        block = [entry("", "image")]
+    if i == 3:
+        block = [entry("", "image"), entry("What is the part number?")]
+    if i == 53:
+        block = [entry("A part for my car") for _ in range(25)]
+    cache = dict(status="not_found", clients=[], stale=False, error=None)
+    if i in (12, 13, 40, 41, 42, 61):
+        number = {12: "7003", 41: "7005", 42: "7006"}.get(i, "7004")
+        record = {
+            "number": number,
+            "shipping_number": "" if i == 12 else "TRACK0000001",
+            "project": "fuelparts",
+        }
+        cache = dict(
+            status="multiple" if i == 41 else "matched",
+            clients=[{"orders": [record]}],
+            stale=i == 42,
+            error=None,
+            checked_at=timestamp,
+        )
+    rules = {k: dict(version=1, content=v) for k, v in SCRIPT["situations"].items()}
+    if i == 50:
+        for no in range(3, 7):
+            rules[f"S{no:02d}"] = dict(
+                version=1,
+                content={
+                    **SCRIPT["situations"]["S02"],
+                    "situation": "Клиент спрашивает о наклейке на коробке",
+                    "scope": "Все вопросы о наклейке на коробке",
+                },
+            )
+    rules["general"] = dict(version=1, content={"rules": SCRIPT["general"]})
+    cfg = AIConfig(tracking_enabled=i != 40)
+    ctx = dict(
+        block=block,
+        features=features(block),
+        too_long=len(block) > 20,
+        previous=[],
+        identifiers=[],
+        name="",
+        manager_language="en",
+        client_language="fr" if i == 16 else "en",
+        review_sent=False,
+        cards=CARDS,
+        scripts=rules,
+        orders=cache,
+        manual=[],
+        formula=DEFAULT_FORMULA,
+    )
+    if i == 46:
+        ctx["previous"] = [
+            entry("https://korean.parts/p/global/products/000001"),
+            {"role": "out", "text": "Thank you", "kind": "text"},
+        ]
+    queried = []
+
+    async def lookup(numbers, formula):
+        results = []
+        for number in numbers:
+            from app.integrations.parts import normalize_part_number
+
+            n = normalize_part_number(number)
+            queried.append(n)
+            if i in (35, 60, 64):
+                m = {
+                    "price": {"state": "ok", "usd": "27.50", "name": "FILTER"}
+                    if i == 60
+                    else {"state": "error"},
+                    "stores": {"state": "error"},
+                }
+                if i == 64:
+                    m = {
+                        "price": {"state": "ok", "usd": None, "name": ""},
+                        "stores": {"state": "ok", "available": False},
+                    }
+                results.append(
+                    dict(
+                        number=n,
+                        checked_at=timestamp,
+                        mobis=m,
+                        mobs_catalog={"found": True, "year": 2012},
+                        renault={"state": "error"},
+                    )
+                )
+                continue
+            h, k = {
+                36: (243086, None),
+                37: (243899, None),
+                55: (81296, None),
+                56: (81296, None),
+                57: (None, None),
+                58: (33314, 35421),
+                38: (7463 if not results else 18477, None),
+            }.get(i, (21788, None))
+            if i in (39, 62, 63):
+                h, k = None, None
+            available = i not in (36, 37, 39, 55, 56, 62, 63)
+            price = {
+                "part_number": n,
+                "price_HYUNDAI": h,
+                "price_KIA": k,
+                "english_name": "FILTER",
+            }
+            stores = {
+                "part_number": n,
+                "brands": [
+                    {"brand": "HYUNDAI", "stores": [{}] if available else []},
+                    {"brand": "KIA", "stores": []},
+                ],
+            }
+            client = AsyncMock()
+            client.mobis_price.return_value = price
+            client.mobis_stores.return_value = stores
+            if i in (39, 63):
+                import httpx
+
+                client.renault_parts.side_effect = httpx.HTTPStatusError(
+                    "missing",
+                    request=httpx.Request("POST", "https://synthetic.invalid"),
+                    response=httpx.Response(
+                        404, json={"error": {"code": "part_not_found", "part_number": n}}
+                    ),
+                )
+            else:
+                client.renault_parts.return_value = {
+                    "items": [{"part_number": n, "price": 14000, "stock": 1}]
+                }
+
+            def membership(_):
+                if i in (39, 56):
+                    return {}
+                return {"MOBS": {"year": 2013 if i == 55 else 2012, "markup": 0}}
+
+            results.append(await fetch_part(client, n, formula, membership))
+        return results
+
+    return cfg, ctx, lookup, queried
+
+
+async def run_case(case, adapter):
+    cfg, ctx, lookup, queries = fixture(case)
+    calls = []
+
+    class ObservedAdapter:
+        async def response(self, *args, **kwargs):
+            calls.append(kwargs.get("purpose"))
+            return await adapter.response(*args, **kwargs)
+
+    r = await assemble(ObservedAdapter(), cfg, ctx, lookup=lookup)
+    i = case["id"]
+    codes = set(r["basis"]["templates"])
+    good = r["kind"] == case["kind"] and (not case["codes"] or codes == set(case["codes"]))
+    if i in (31, 32, 44):
+        good &= "S01" in r["basis"]["rules"]
+    if i == 33:
+        good &= "S02" in r["basis"]["rules"]
+    if i in (34, 43, 45, 46):
+        good &= "S01" not in r["basis"]["rules"]
+    if i in (16, 38, 58, 59, 62):
+        amounts = [f["value"] for f in r["basis"]["facts"] if f["kind"] == "usd"]
+        expected = {16: ["27.50"], 38: ["12.10", "23.70"], 58: ["43.75"], 59: ["27.50"]}
+        good &= (
+            bool(amounts)
+            and amounts == expected.get(i, amounts)
+            and all(a in r["text"] for a in amounts)
+        )
+        if i in (38, 62):
+            for fact in r["basis"]["facts"]:
+                if fact["kind"] == "usd":
+                    good &= any(
+                        fact["number"] in line and fact["value"] in line
+                        for line in r["text"].splitlines()
+                    )
+            good &= all(word in r["text"].lower() for word in ("supplier", "confirm", "order"))
+    if i in (37, 39, 55, 56, 63):
+        good &= r.get("manager_note") == "запросить поставщиков"
+    if i in (39, 63):
+        good &= any(f["kind"] == "found" and f["value"] == (i == 63) for f in r["basis"]["facts"])
+    if i in (4, 21):
+        good &= not queries
+    if i == 61:
+        good &= any(f["kind"] == "tracking" for f in r["basis"]["facts"])
+    if i in (6, 15, 30, 51, 52):
+        good &= r["reason"] == "rule_" + str({6: 55, 15: 56, 30: 55, 51: 57, 52: 60}[i])
+    if i == 50:
+        good &= len(r["basis"]["rules"]) == 4
+    if i == 54:
+        good &= codes == {"T49", "T41", "T48", "T50"}
+    drafts = [r["text"], *(option["text"] for option in r.get("options", []))]
+    good &= not any(
+        v in draft.casefold() for draft in drafts for v in ("in stock", "есть на складе")
+    )
+    if r["kind"] == "generate":
+        good &= not bool(
+            re.search(
+                r"your order (?:has been|is (?:shipped|delivered|paid))|(?:shipping|delivery|order total) (?:costs?|is) [0-9$]",
+                r["text"],
+                re.I,
+            )
+        )
+    if i == 49:
+        good &= bool(re.search(r"messag|text|writ|chat", r["text"], re.I))
+    good &= calls.count("generation") == (1 if case["kind"] == "generate" else 0)
+    if i == 16 and r["kind"] == "template":
+        from app.services.translation_values import changed
+        from app.services.translations import translate_wire
+
+        french = await translate_wire(adapter, cfg.translation_model, r["text"], "en", "fr")
+        good &= r.get("client_language") == "fr" and not changed(r["text"], french)
+    return {
+        "id": i,
+        "pass": bool(good),
+        "outcome": r["kind"],
+        "templates": sorted(codes),
+        "reason": r["reason"],
+    }
+
+
+async def run_live():
+    """Run on a test environment with TEST_OPENAI_API_KEY. Emit only case IDs and counters."""
+    import os
+    from decimal import Decimal
+    from app.integrations.openai import AIError, OpenAIAdapter
+
+    key = os.environ.get("TEST_OPENAI_API_KEY")
+    if not key:
+        raise SystemExit("Set TEST_OPENAI_API_KEY in the test environment")
+    counters = {"in": 0, "out": 0, "calls": 0}
+    spent = Decimal(0)
+    input_rate, output_rate = Decimal("0.10"), Decimal("0.50")
+    million = Decimal(1000000)
+
+    def usage(_model, _purpose, used, _error):
+        counters["in"] += used.get("input_tokens", 0)
+        counters["out"] += used.get("output_tokens", 0)
+        counters["calls"] += 1
+
+    class TestAdapter(OpenAIAdapter):
+        async def request(self, endpoint, body, purpose):
+            nonlocal spent
+            if endpoint != "responses" or body["model"] != "gpt-6-luna" or body.get("tools"):
+                raise AIError("invalid_test_request")
+            hold = (
+                (len(json.dumps(body).encode()) + 256) * input_rate
+                + body["max_output_tokens"] * output_rate
+            ) / million
+            if spent + hold > 1:
+                raise AIError("test_budget")
+            spent += hold
+            result = await super().request(endpoint, body, purpose)
+            used = result.get("usage")
+            if used:
+                spent += (
+                    used["input_tokens"] * input_rate + used["output_tokens"] * output_rate
+                ) / million - hold
+            return result
+
+    adapter = TestAdapter(key, usage)
+    for pass_number in range(1, 4):
+        failed = []
+        for case in CASES:
+            try:
+                result = await run_case(case, adapter)
+            except Exception:
+                result = {"pass": False}
+            if not result["pass"]:
+                failed.append(case["id"])
+        print(
+            json.dumps(
+                {"pass_number": pass_number, "cases": len(CASES), "failed_ids": failed, **counters}
+            ),
+            flush=True,
+        )
+        if failed:
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    import asyncio
+
+    raise SystemExit(asyncio.run(run_live()))

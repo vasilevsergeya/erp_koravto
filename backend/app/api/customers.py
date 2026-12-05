@@ -153,6 +153,9 @@ def summary(db, customer, chats=None):
         "customer_type": customer.customer_type,
         "client_number": display_number(db, customer.id),
         **{field: getattr(customer, field) for field in Profile.model_fields},
+        "detected_language": customer.language,
+        "language": customer.language if customer.translation_client_language == "auto" else customer.translation_client_language,
+        "language_source": customer.language_origin if customer.translation_client_language == "auto" else "manual",
         "display_name": display_name or (phones[0].value if phones else "Без имени"),
         "name_manual": customer.name_manual,
         "phones": [{"id": p.id, "value": p.value, "verified": p.verified} for p in phones],
@@ -335,7 +338,7 @@ def export_customers(
             [
                 s["display_name"],
                 "; ".join(p["value"] for p in s["phones"]),
-                c.language,
+                s["language"],
                 c.segment,
                 c.country,
                 "; ".join(c.tags),
@@ -375,7 +378,9 @@ def create_customer(body: CreateCustomer, user=Depends(writer), db: Session = De
     customer = Customer(
         id=str(body.client_id),
         name_manual=bool(body.name),
-        **body.model_dump(exclude={"client_id", "phone", "phone_country"}),
+        language="en",
+        translation_client_language=(body.language or body.translation_client_language) if "translation_client_language" not in body.model_fields_set else body.translation_client_language,
+        **body.model_dump(exclude={"client_id", "phone", "phone_country", "language", "translation_client_language"}),
     )
     customer.country = customer.country or country
     db.add(customer)
@@ -420,6 +425,9 @@ def edit_customer(
     structure_lock(db)
     c = customer_row(db, customer_id, version=body.version)
     values = body.model_dump(exclude_unset=True, exclude={"version"})
+    if "language" in values:
+        values.setdefault("translation_client_language", values["language"] or "auto")
+        del values["language"]
     check_owner(db, values.get("default_owner_id"))
     if "translate_incoming" in values and "incoming_translation_auto" not in values:
         values["incoming_translation_auto"] = False
@@ -529,7 +537,11 @@ def merge_customer(
         select(CustomerEvent).where(CustomerEvent.customer_id == source.id)
     ):
         old_event.customer_id = target.id
-    for field in ["name", "language", "segment", "country", "default_owner_id"]:
+    if target.language_origin == "default" and source.language_origin != "default":
+        target.language, target.language_origin = source.language, source.language_origin
+    if target.translation_client_language == "auto" and source.translation_client_language != "auto":
+        target.translation_client_language = source.translation_client_language
+    for field in ["name", "segment", "country", "default_owner_id"]:
         if not getattr(target, field) and getattr(source, field):
             setattr(target, field, getattr(source, field))
             if field == "name":
@@ -598,6 +610,8 @@ def detach_identity(
         name=body.name or source.name,
         name_manual=bool(body.name) or source.name_manual,
         language=source.language,
+        language_origin=source.language_origin,
+        translation_client_language=source.translation_client_language,
         country=phone_identity(identity.value)[1],
         segment=source.segment,
         tags=list(source.tags),

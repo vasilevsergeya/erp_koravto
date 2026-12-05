@@ -380,7 +380,7 @@ export function TemplateFill({
   conversation: Conversation;
   sourceLanguage: string;
   lockLanguage: boolean;
-  onInsert: (value: string, language: string) => void;
+  onInsert: (value: string, language: string, proof:string) => void;
   onClose: () => void;
 }) {
   const [values, setValues] = useState<Values>(
@@ -393,6 +393,7 @@ export function TemplateFill({
   const [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [language, setLanguage] = useState(sourceLanguage || "en");
+  const [proof,setProof]=useState("");
   const [preview, setPreview] = useState<string | null>(null);
   function scalar(k: string, v: string) {
     setPreview(null);
@@ -443,11 +444,12 @@ export function TemplateFill({
         groups,
         language,
       };
-      const r = await api<{ text: string }>(
+      const r = await api<{ text: string; template_proof:string }>(
         base + "/" + item.code + "/render",
         "POST",
         payload,
       );
+      setProof(r.template_proof);
       setPreview(r.text);
     } catch (e) {
       setError(errorText(e));
@@ -566,7 +568,7 @@ export function TemplateFill({
             Подготовить текст
           </Button>
         ) : (
-          <Button onClick={() => onInsert(preview, language)}>
+          <Button onClick={() => onInsert(preview, language,proof)}>
             Вставить в редактор
           </Button>
         )}

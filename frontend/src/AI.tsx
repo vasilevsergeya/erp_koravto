@@ -12,7 +12,6 @@ import {
   Select,
   Table,
   TagsInput,
-  Textarea,
   TextInput,
 } from "@mantine/core";
 import { useTranslation } from "react-i18next";
@@ -48,8 +47,54 @@ const states: Record<string, string> = {
   disabled: "AI выключен",
   off: "Выключен для этого вопроса",
   escalated: "Нужен ответ менеджера",
+  awaiting_script: "Общая редакция скрипта ещё не утверждена",
 };
 const reasons: Record<string, string> = {
+  rule_55: "Претензия к детали, требование возврата, компенсации или открытый спор — решает менеджер",
+  rule_56: "Клиент просит скидку или промокод — решает менеджер",
+  rule_57: "Оптовый запрос о деталях, документах, ценах или условиях поставки — решает менеджер",
+  rule_60: "Резкое обращение, угроза спора или повторные сообщения без ответа — нужен менеджер",
+  script_not_approved: "Общая редакция скрипта ещё не утверждена",
+  photo_only: "Клиент прислал изображение без пояснения",
+  block_too_long: "Блок сообщений превышает допустимый объём",
+  invalid_classification: "Не удалось определить вопрос после повторной классификации",
+  invalid_generated_reply: "Черновик не прошёл проверку фактов и формата",
+  missing_fact_slot: "В ответе отсутствует место для подтверждённого значения",
+  unfilled_or_forbidden: "Остались незаполненные поля или запрещённая формулировка",
+  situation_rules: "Подошло слишком много правил или между ними есть противоречие",
+  delay_complaint: "Клиент жалуется на задержку заказа",
+  product_page_price: "Цена на странице товара требует проверки",
+  catalog_unavailable: "Не удалось получить подтверждение от каталога",
+  catalog_incomplete: "Цена или результат проверки магазинов Mobis не получены",
+  missing_price: "Нет подтверждённой цены",
+  stock_unconfirmed: "Наличие у поставщика не подтверждено",
+  part_not_found: "Каталог не нашёл деталь по этому номеру",
+  mixed_catalog_results: "Детали в запросе требуют разных ответов поставщиков",
+  tracking_disabled: "Показ трек-номера по данным 1С выключен",
+  missing_order: "Принадлежность заказа клиенту не подтверждена",
+  missing_tracking: "У подтверждённого заказа нет трек-номера",
+  ambiguous_order: "В 1С несколько возможных совпадений по заказу",
+  onec_stale: "Данные заказа в 1С устарели",
+  onec_unavailable: "Данные 1С недоступны",
+  card_unavailable: "Нет действующей редакции шаблона",
+  card_requires_review: "Шаблон требует проверки менеджером",
+  condition_T29: "Для этого шаблона нужны фото с пояснением и отсутствие VIN и артикула",
+  condition_T32: "В диалоге уже есть VIN, артикул или часть номера",
+  condition_T35: "Шаблон подходит для неполного номера, когда нет VIN или полного артикула",
+  condition_T36: "VIN уже указан в диалоге",
+  condition_T14: "В сообщении нет номера заказа",
+  condition_T56: "Нужен вопрос о совместимости б/у детали korean.parts со ссылкой на товар или названием сайта",
+  condition_T58: "Клиент уже указал ссылку или название сайта",
+  condition_T57: "Шаблон относится к запросу сертификата происхождения для розничного заказа",
+  condition_T53: "Ссылку на отзыв уже отправляли",
+  condition_not_met: "Условия применения шаблона не выполнены",
+  too_many_templates: "Подошло больше трёх шаблонов",
+  translation_values: "Перевод изменил значения",
+  template_values: "В тексте изменены значения шаблона",
+  checking_catalog: "Проверяются данные поставщиков",
+  invalid_structured_output: "Модель вернула ответ в неверном формате",
+  provider_unavailable: "Сервис модели недоступен",
+  incomplete_response: "Модель вернула неполный ответ",
   length: "Проверьте длину ответа",
   language: "Проверьте язык ответа",
   forbidden_phrase: "Обнаружена запрещённая фраза",
@@ -71,21 +116,35 @@ const reasons: Record<string, string> = {
   generation_failed: "Не удалось подготовить ответ",
   policy_or_message_changed: "Условия отправки изменились",
 };
+function reasonLabel(code: string): string {
+  if (reasons[code]) return reasons[code];
+  const facts: Record<string,string> = {price:"цена",supplier_availability:"наличие у поставщика",warehouse_stock:"наличие на складе",order_status:"статус заказа",tracking:"трек-номер",order_amount:"сумма заказа",shipping_cost:"стоимость доставки",date:"дата",compatibility:"совместимость"};
+  if (code.startsWith("missing_")) return "Нет подтверждения — " + code.slice(8).split(",").map(key=>facts[key] || "сведения по запросу").join(", ");
+  if (code.startsWith("provider_http_")) return "Сервис модели отклонил запрос";
+  return "Черновик требует проверки менеджера";
+}
 type Draft = {
   id: string;
   state: string;
   decision: string;
   intent: string;
   language: string;
+  client_language?: string;
+  client_text?: string;
   body: string;
   final_text: string;
   manager_text: string | null;
   manager_language: string;
   reason: string;
-  policy: { passed?: boolean; reasons?: string[] };
+  policy: { kind?: string; passed?: boolean; reasons?: string[]; manager_note?: string; uncovered?: string;
+    suggestions?: string[]; options?: {code:string;text:string}[]; translation_comparison?: {source:string;translation:string};
+    basis?: {script_version:number|null;templates:Record<string,number>;rules:Record<string,number>;examples:string[];
+      facts:{source:string;kind:string;value:string|boolean|number;checked_at:string;number:string}[];
+      template_titles?:Record<string,string>;removed:Record<string,string>;photo:boolean} };
+  catalog_stale?: boolean;
   auto_at: string | null;
   created_at: string;
-  tool_calls: { name: string; arguments?: { part_number?: string }; result: unknown }[];
+
 };
 function refresh(query: ReturnType<typeof useQueryClient>) {
   for (const key of [
@@ -99,48 +158,14 @@ function refresh(query: ReturnType<typeof useQueryClient>) {
     void query.invalidateQueries({ queryKey: [key] });
 }
 
-function sourceSummary(name: string, result: unknown): string {
-  const value =
-    result && typeof result === "object"
-      ? (result as Record<string, unknown>)
-      : {};
-  const labels: Record<string, string> = {
-    get_stock: "Остатки",
-    get_orders: "Заказы клиента",
-    get_order: "Заказ",
-    get_customer_context: "Данные клиента",
-    quote_price: "Расчёт цены",
-    catalog_price: "Цена детали",
-    search_examples: "Примеры ответов",
-    get_policies: "Правила компании",
-  };
-  const label = labels[name] || "Источник";
-  if (name === "catalog_price") {
-    if (value.status === "ok") return `Цена за штуку · ${value.source}`;
-    if (value.status === "not_found") return "Артикул не найден в Mobis и Renault";
-    if (value.status === "no_price") return "В каталоге отсутствует цена";
-    return "Не удалось проверить цену в каталоге";
-  }
-  if (value.status === "source_not_connected") {
-    const numbers = Array.isArray(value.known_order_numbers)
-      ? value.known_order_numbers.filter(
-          (v): v is string => typeof v === "string",
-        )
-      : [];
-    return name === "get_stock"
-      ? "Остатки: источник 1С не подключён"
-      : numbers.length
-        ? `${label}: известны номера ${numbers.join(", ")}; подробности недоступны`
-        : `${label}: не найдены; источник подробностей не подключён`;
-  }
-  if (value.status === "ok") return `${label}: данные получены`;
-  return `${label}: данные недоступны`;
+function factLabel(kind:string) {
+  const labels:Record<string,string>={extra_markup_krw:"Учтённая доп. наценка, ₩",usd:"Цена USD",name:"Название",available:"Есть у поставщика",found:"Номер в общем каталоге",year:"Год начала выпуска",tracking:"Трек-номер",status:"Результат",price_status:"Проверка цены",stores_status:"Проверка магазинов"};
+  return labels[kind] || kind;
 }
 
 export function DraftPanel({
   conversationId,
   canWrite,
-  isAdmin = false,
   managerLanguage,
   clientLanguage,
   translateOutgoing,
@@ -164,7 +189,7 @@ export function DraftPanel({
   const data = useQuery({
     queryKey: ["ai-draft", conversationId],
     queryFn: () =>
-      api<{ item: Draft | null; configured: boolean; enabled: boolean }>(
+      api<{ item: Draft | null; configured: boolean; enabled: boolean; script_approved: boolean }>(
         "/api/conversations/" + conversationId + "/draft",
       ),
     refetchInterval: 4000,
@@ -208,7 +233,7 @@ export function DraftPanel({
   const target =
     sendLanguage === "original"
       ? managerLanguage
-      : sendLanguage || (translateOutgoing ? clientLanguage || d?.language || "" : managerLanguage);
+      : sendLanguage === "client" ? clientLanguage || "en" : sendLanguage || (translateOutgoing ? clientLanguage || d?.language || "" : managerLanguage);
   const state = data.isLoading
     ? "Загрузка…"
     : !pending
@@ -218,7 +243,7 @@ export function DraftPanel({
     ...new Set(
       [...(d?.policy.reasons || []), d?.reason || ""]
         .filter(Boolean)
-        .map((value) => reasons[value] || value),
+        .map((value) => reasonLabel(value)),
     ),
   ];
   async function act(path: string, body?: unknown) {
@@ -291,6 +316,8 @@ export function DraftPanel({
               автоматическую отправку.
             </Alert>
           )}
+          {data.data?.script_approved === false && !warnings.includes(reasonLabel("script_not_approved")) && <p>{reasonLabel("script_not_approved")}</p>}
+          {pending && !d?.body && warnings.map(label => <p key={label}>{label}</p>)}
           {d?.body && pending && (
             <>
               {warnings.map((label) => (
@@ -318,14 +345,20 @@ export function DraftPanel({
                   </Button>
                 </Alert>
               )}
-              {d.language !== managerLanguage && (
+              {d.policy.kind === "template" && d.language === "en" && d.language !== managerLanguage && (
+                <div className="ai-client-version"><b>Английский эталон</b><p dir="auto" style={{whiteSpace:"pre-wrap"}}>{d.body}</p></div>
+              )}
+              {d.policy.kind === "template" && d.client_text && d.client_language && d.client_language !== "en" && d.client_language !== managerLanguage && (
+                <div className="ai-client-version"><b>Клиенту · {languageName(d.client_language)}</b><p dir="auto" style={{whiteSpace:"pre-wrap"}}>{d.client_text}</p></div>
+              )}
+              {d.policy.kind !== "template" && d.language !== managerLanguage && (
                 <div className="ai-client-version">
                   <button
                     type="button"
                     aria-expanded={clientExpanded}
                     onClick={() => setClientExpanded(!clientExpanded)}
                   >
-                    Клиенту · {languageName(d.language)}{" "}
+                    {d.language === (clientLanguage || d.client_language) ? "Клиенту" : "Оригинал"} · {languageName(d.language)}{" "}
                     {clientExpanded ? "▴" : "▾"}
                   </button>
                   <p dir="auto" className={clientExpanded ? "" : "is-clamped"}>
@@ -344,7 +377,7 @@ export function DraftPanel({
                   <Button
                     size="xs"
                     loading={busy}
-                    disabled={!readable || !target}
+                    disabled={(!readable && d.policy.kind !== "template") || !target}
                     title={"Отправить · " + languageName(target || "en")}
                     onClick={() =>
                       void act("/api/drafts/" + d.id + "/send", {
@@ -359,7 +392,8 @@ export function DraftPanel({
                     value={sendLanguage}
                     onChange={setSendLanguage}
                     managerLanguage={managerLanguage}
-                    clientLanguage={translateOutgoing ? clientLanguage || d.language : managerLanguage}
+                    clientLanguage={clientLanguage || d.client_language || "en"}
+                    defaultLanguage={translateOutgoing ? (clientLanguage && clientLanguage !== "auto" ? clientLanguage : d.client_language || d.language) : managerLanguage}
                     dropdownRef={languageMenu}
                     disabled={busy}
                   />
@@ -454,35 +488,25 @@ export function DraftPanel({
                 </Button>
               </div>
             )}
-          {!!d?.tool_calls.length && (
-            <details>
-              <summary>{t("sources")}</summary>
-              {d.tool_calls.map((call, index) => (
-                <div key={index}>
-                  <p>
-                    {call.name === "catalog_price" && call.arguments?.part_number
-                      ? `${call.arguments.part_number} · `
-                      : ""}
-                    {sourceSummary(call.name, call.result)}
-                  </p>
-                  {isAdmin && (
-                    <details>
-                      <summary>Подробности</summary>
-                      <pre
-                        style={{
-                          whiteSpace: "pre-wrap",
-                          overflowWrap: "anywhere",
-                          fontSize: 12,
-                        }}
-                      >
-                        {JSON.stringify(call.result, null, 2)}
-                      </pre>
-                    </details>
-                  )}
-                </div>
-              ))}
-            </details>
-          )}
+          {d?.reason === "checking_catalog" && <p>Проверяется каталог поставщиков…</p>}
+          {d?.policy.manager_note && <p>{d.policy.manager_note}</p>}
+          {d?.policy.suggestions?.length ? <p>Подсказки: {d.policy.suggestions.map(code => [code,d.policy.basis?.template_titles?.[code]].filter(Boolean).join(" · ")).join(", ")}</p> : null}
+          {d?.policy.options?.map(option => <div key={option.code}>
+            <b>{[option.code,d.policy.basis?.template_titles?.[option.code]].filter(Boolean).join(" · ")}</b><p style={{whiteSpace:"pre-wrap"}}>{option.text}</p>
+            {canWrite && pending && <Button size="xs" onClick={()=>{onEdit(d.id,option.text,"en",sendLanguage);setOpened(false)}}>Выбрать</Button>}
+          </div>)}
+          {d?.policy.uncovered && <p>{d.policy.uncovered}</p>}
+          {d?.policy.translation_comparison && <div><p>{d.policy.translation_comparison.source}</p><p>{d.policy.translation_comparison.translation}</p></div>}
+          {d?.catalog_stale && <div>Проверка каталога устарела. <Button size="xs" onClick={regenerate} disabled={busy}>Проверить заново</Button></div>}
+          {d?.policy.basis && <details>
+            <summary>На чём основан ответ</summary>
+            {d.policy.basis.photo && <p>Клиент прислал фото</p>}
+            <p>Редакция скрипта {d.policy.basis.script_version ?? "не утверждена"}</p>
+            {Object.entries({...d.policy.basis.rules,...d.policy.basis.templates}).map(([code,version])=><p key={code}>{code} · ред. {version}</p>)}
+            <p>Примеров {d.policy.basis.examples.length}</p>
+            {d.policy.basis.facts.map((f,i)=><p key={i}>{f.number} · {f.source} · {factLabel(f.kind)} · {typeof f.value==="boolean"?(f.value?"да":"нет"):String(f.value)} · {new Date(f.checked_at).toLocaleString()}</p>)}
+            {Object.entries(d.policy.basis.removed).map(([code,reason])=><p key={code}>{code} · {d.policy.basis?.template_titles?.[code]} · {reasonLabel(reason)}</p>)}
+          </details>}
           {canWrite &&
             data.data?.configured &&
             data.data.enabled &&
@@ -510,6 +534,12 @@ type Config = {
   model: string;
   classifier: string;
   embedding_model: string;
+  translation_model:string;
+  summary_model:string;
+  tracking_enabled:boolean;
+  catalog_year_limit:number;
+  catalog_price_limit:number;
+  catalog_ttl_hours:number;
   monthly_limit: number;
   timezone: string;
   hours: Record<string, string[]>;
@@ -555,7 +585,7 @@ export function AISettings({ keyControl }: { keyControl: ReactNode }) {
       ) : (
         <Loader />
       )}
-      <PromptSettings />
+
     </section>
   );
 }
@@ -607,14 +637,14 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
         onChange={(e) => change("enabled", e.currentTarget.checked)}
       />
       <div className="ai-grid">
-        {(["model", "classifier", "embedding_model"] as const).map((key, i) => (
+        {(["model", "classifier", "embedding_model","translation_model","summary_model"] as const).map((key, i) => (
           <TextInput
             key={key}
             label={
               [
                 "Основная модель",
                 "Модель классификатора",
-                "Модель эмбеддингов",
+                "Модель эмбеддингов","Модель перевода","Модель сводки",
               ][i]
             }
             value={c[key]}
@@ -622,8 +652,8 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
           />
         ))}
         <NumberInput
-          label="Месячный лимит автоответов, USD"
-          description="Лимит расходов: после достижения останутся только черновики"
+          label="Месячный лимит AI, USD"
+          description="Общий лимит для всех платных операций"
           value={c.monthly_limit}
           min={0}
           onChange={(v) => change("monthly_limit", Number(v))}
@@ -762,42 +792,12 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
         />
       </details>
       <details>
-        <summary>Стиль и справочная информация</summary>
-        <Textarea
-          label="Правила стиля"
-          autosize
-          minRows={3}
-          value={c.style}
-          onChange={(e) => change("style", e.currentTarget.value)}
-        />
-        <TagsInput
-          label="Запрещённые фразы и обещания"
-          value={c.forbidden}
-          onChange={(v) => change("forbidden", v)}
-        />
-        <TextInput
-          label="Подпись"
-          value={c.signature}
-          onChange={(e) => change("signature", e.currentTarget.value)}
-        />
-        {Object.entries({
-          shipping: "Доставка",
-          payment: "Оплата",
-          timing: "Сроки",
-          warranty: "Гарантия",
-          about: "О компании",
-        }).map(([k, v]) => (
-          <Textarea
-            key={k}
-            label={v}
-            autosize
-            minRows={3}
-            value={c.policies[k] || ""}
-            onChange={(e) =>
-              change("policies", { ...c.policies, [k]: e.currentTarget.value })
-            }
-          />
-        ))}
+        <summary>Факты и проверка ответа</summary>
+        <Checkbox label="Предлагать T19 по трек-номеру подтверждённого заказа" checked={c.tracking_enabled} onChange={(e)=>change("tracking_enabled",e.currentTarget.checked)}/>
+        <NumberInput label="Порог T34 по году начала выпуска" value={c.catalog_year_limit} min={1900} max={2100} onChange={v=>change("catalog_year_limit",Number(v))}/>
+        <NumberInput label="Порог T34 по цене, USD" value={c.catalog_price_limit} min={0.01} onChange={v=>change("catalog_price_limit",Number(v))}/>
+        <NumberInput label="Срок годности проверки каталога, часы" value={c.catalog_ttl_hours} min={1} max={720} onChange={v=>change("catalog_ttl_hours",Number(v))}/>
+        <TagsInput label="Запрещённые фразы и обещания" value={c.forbidden} onChange={v=>change("forbidden",v)}/>
       </details>
       <details>
         <summary>Тарифы моделей для учёта расходов</summary>
@@ -805,7 +805,7 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
           USD за миллион токенов. При смене модели укажите её тариф. Расчёт без
           скидки за кэш, счёт провайдера может отличаться.
         </p>
-        {[...new Set([c.model, c.classifier, c.embedding_model])].map(
+        {[...new Set([c.model, c.classifier, c.embedding_model,c.translation_model,c.summary_model])].map(
           (model) => (
             <div className="ai-grid" key={model}>
               <b>{model}</b>
@@ -850,81 +850,6 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
     </div>
   );
 }
-function PromptSettings() {
-  const query = useQueryClient();
-  const data = useQuery({
-    queryKey: ["ai-prompts"],
-    queryFn: () =>
-      api<{
-        base: string;
-        items: {
-          id: string;
-          body: string;
-          active: boolean;
-          created_at: string;
-        }[];
-      }>("/api/ai/prompts"),
-  });
-  const [body, setBody] = useState(""),
-    [error, setError] = useState(""),
-    [busy, setBusy] = useState(false);
-  async function act(path: string, value?: unknown) {
-    setBusy(true);
-    setError("");
-    try {
-      await api(path, "POST", value);
-      setBody("");
-      await query.invalidateQueries({ queryKey: ["ai-prompts"] });
-    } catch (e) {
-      setError(fail(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <details className="ai-prompts">
-      <summary>Системный промпт · версии и откат</summary>
-      <p className="muted">
-        Дополнительные инструкции дополняют встроенные правила достоверности и
-        передачи менеджеру.
-      </p>
-      {error && <Alert color="red">{error}</Alert>}
-      <Textarea
-        label="Новая версия инструкций"
-        value={body}
-        onChange={(e) => setBody(e.currentTarget.value)}
-        autosize
-        minRows={4}
-      />
-      <Button
-        disabled={!body.trim()}
-        loading={busy}
-        onClick={() => void act("/api/ai/prompts", { body })}
-      >
-        Сохранить и включить версию
-      </Button>
-      {data.data?.items.map((p) => (
-        <details key={p.id}>
-          <summary>
-            {new Date(p.created_at).toLocaleString()}{" "}
-            {p.active ? "· Действующая" : ""}
-          </summary>
-          <pre>{p.body}</pre>
-          {!p.active && (
-            <Button
-              variant="light"
-              loading={busy}
-              onClick={() => void act("/api/ai/prompts/" + p.id + "/activate")}
-            >
-              Вернуться к этой версии
-            </Button>
-          )}
-        </details>
-      ))}
-    </details>
-  );
-}
-
 export function AIReport() {
   const data = useQuery({
     queryKey: ["ai-report"],
@@ -1007,10 +932,10 @@ export function AIReport() {
             <summary>
               {intents[d.intent]} · {states[d.state]} · {decisions[d.decision]}
             </summary>
-            <p>{reasons[d.reason] || d.reason}</p>
+            <p>{reasonLabel(d.reason)}</p>
             <p dir="auto">{d.body}</p>
             {d.final_text && <p dir="auto">Итог: {d.final_text}</p>}
-            <p>{d.policy.reasons?.map((r) => reasons[r] || r).join("; ")}</p>
+            <p>{d.policy.reasons?.map((r) => reasonLabel(r)).join("; ")}</p>
           </details>
         ))}
       </section>

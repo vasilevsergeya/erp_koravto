@@ -37,14 +37,14 @@ from app.services.ai import (
     current,
     latest_inbound,
     month_spend,
-    record_usage,
     source_hash,
     supersede,
 )
 from app.services.ai_config import BASE_PROMPT, AIConfig, config_version, settings
-from app.services.dialog_languages import Language, client_language, manager_language
+from app.services.dialog_languages import Language, client_language, manager_language, source_for_send
 from app.services.dialog_summary import message_batches, summarize
 from app.services.outbox import emit
+from app.services.reply_templates import signed_template
 
 router = APIRouter(prefix="/api", tags=["ai"])
 
@@ -67,7 +67,6 @@ def describe(d, reading_language=None):
             "rejection_category",
             "mode",
             "policy",
-            "tool_calls",
             "created_at",
             "decided_at",
             "auto_at",
@@ -75,6 +74,15 @@ def describe(d, reading_language=None):
         ]
     }
 
+    basis=(d.policy or {}).get("basis",{})
+    result["client_language"] = (d.policy or {}).get("client_language") or d.language
+    if (d.policy or {}).get("kind") == "template":
+        client = result["client_language"]
+        result["client_text"] = d.body if d.language == client else (d.manager_versions or {}).get(client)
+    if basis:
+        from datetime import datetime
+        stamps=[datetime.fromisoformat(f["checked_at"]) for f in basis["facts"] if f["source"] in ("Mobis","Renault")]
+        result["catalog_stale"]=bool(stamps and (now()-min(stamps)).total_seconds()>3600*basis["catalog_ttl_hours"])
     language = reading_language or d.manager_language
     result.update(
         manager_language=language,
@@ -85,12 +93,14 @@ def describe(d, reading_language=None):
     return result
 
 
-async def reading_version(db, draft_id, language):
+async def reading_version(db, draft_id, language, *, for_send=False):
     row = db.scalar(select(AIDraft).where(AIDraft.id == draft_id).with_for_update())
     if not row or not row.body or row.decision != "pending":
         return
-    if language == row.language or (row.manager_versions or {}).get(language):
-        return
+    if language == row.language:
+        return row.body
+    if (row.manager_versions or {}).get(language):
+        return row.manager_versions[language]
     retry_key = "retry_after:" + language
     if (row.manager_versions or {}).get(retry_key, 0) > now().timestamp():
         return
@@ -99,8 +109,13 @@ async def reading_version(db, draft_id, language):
     db.commit()
     from app.services.translations import translate_text
 
+    mismatch = None
     try:
         value = await translate_text(original, source, language)
+        from app.services.translation_values import changed
+
+        if changed(original, value):
+            mismatch, value = value, None
     except AIError:
         value = None
     row = db.scalar(
@@ -118,6 +133,11 @@ async def reading_version(db, draft_id, language):
             versions[retry_key] = now().timestamp() + 60
         row.manager_versions = versions
         db.commit()
+        if for_send and mismatch is not None:
+            raise HTTPException(
+                422, {"code": "translation_values", "source": original, "translation": mismatch}
+            )
+        return value
 
 
 @router.get("/ai/settings")
@@ -160,10 +180,7 @@ async def check_ai(user=Depends(admin_user), db: Session = Depends(get_db)):
     db.rollback()
     if not key:
         raise HTTPException(400, "Сначала сохраните ключ OpenAI")
-    adapter = OpenAIAdapter(
-        key,
-        lambda model, purpose, usage, error: record_usage(None, cfg, model, purpose, usage, error),
-    )
+    adapter = OpenAIAdapter.billed(key, role="check")
     try:
         # Small synthetic capability checks; no customer data is sent by this action.
         schema = {
@@ -204,8 +221,7 @@ class PromptInput(BaseModel):
 @router.post("/ai/prompts", status_code=201)
 def add_prompt(body: PromptInput, user=Depends(admin_user), db: Session = Depends(get_db)):
     db.execute(text("SELECT pg_advisory_xact_lock(734020)"))
-    db.execute(update(AIPrompt).values(active=False))
-    row = AIPrompt(body=body.body, created_by=user.id, active=True)
+    row = AIPrompt(body=body.body, created_by=user.id, active=False)
     db.add(row)
     db.flush()
     db.add(AuditEvent(user_id=user.id, action="ai.prompt.created", target=row.id))
@@ -284,12 +300,9 @@ def conversation_summary(
     db.rollback()  # Release the database connection while waiting for the provider.
     if not batches:
         raise HTTPException(400, "В диалоге пока нет сообщений для сводки")
-    adapter = OpenAIAdapter(
-        key,
-        lambda model, purpose, usage, error: record_usage(None, cfg, model, "summary", usage, error),
-    )
+    adapter = OpenAIAdapter.billed(key, role="summary")
     try:
-        return asyncio.run(summarize(adapter, cfg.model, body.language, batches))
+        return asyncio.run(summarize(adapter, cfg.summary_model, body.language, batches))
     except AIError:
         raise HTTPException(502, "AI не смог подготовить сводку. Попробуйте ещё раз.") from None
 
@@ -309,11 +322,14 @@ async def _draft(conversation_id, user, db):
         .order_by(AIDraft.created_at.desc(), AIDraft.id.desc())
         .limit(1)
     )
+    from app.services.sales_script import general_approved
+
     if row:
         await reading_version(db, row.id, manager_language(user))
     cfg = settings(db)
     return {
         "item": describe(row, manager_language(user)) if row else None,
+        "script_approved": general_approved(db),
         "configured": bool(get_setting(db, "openai.api_key", "")),
         "enabled": cfg.enabled,
     }
@@ -352,7 +368,7 @@ class Decision(BaseModel):
     reason: str = Field("", max_length=1000)
     category: Literal["", "incorrect", "irrelevant", "tone", "other"] = ""
     source_language: str | None = Field(None, pattern=r"^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$")
-    target_language: str | None = Field(None, pattern=r"^original$|^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$")
+    target_language: str | None = Field(None, pattern=r"^(?:original|client)$|^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$")
     attachment_id: str | None = None
     quoted_message_id: str | None = None
 
@@ -388,22 +404,70 @@ async def _send_draft(draft_id, body, user, db):
     target = (
         reading_language
         if body.target_language == "original"
-        else body.target_language or (client_language(profile, row.language) if profile and profile.translate_outgoing else reading_language)
+        else client_language(profile)
+        if body.target_language == "client"
+        else body.target_language
+        or (
+            client_language(profile) if profile and profile.translate_outgoing else reading_language
+        )
     )
     if not target:
         raise HTTPException(409, "Выберите язык отправки")
     original_body, original_language = row.body, row.language
+    if row.policy.get("kind") == "template" and original_language != "en":
+        raise HTTPException(
+            409, "В этой версии черновика нет английского эталона. Подготовьте черновик заново."
+        )
     cid = row.conversation_id
     cached_reading = (
         original_body
         if reading_language == original_language
         else (row.manager_versions or {}).get(reading_language)
     )
+    from app.services.translation_values import changed
+
+    references = []
+    if row.policy.get("basis"):
+        if row.policy.get("kind") == "template":
+            references = [original_body]
+        elif row.policy.get("kind") == "options":
+            references = [option["text"] for option in row.policy.get("options", [])]
+    if (
+        body.final_text is not None
+        and references
+        and all(changed(ref, body.final_text) for ref in references)
+    ):
+        raise HTTPException(
+            422,
+            {"code": "template_values", "source": references[0], "translation": body.final_text},
+        )
     db.rollback()
-    if body.final_text is None:
+    is_template = row.policy.get("kind") == "template"
+    unchanged_template = is_template and (
+        body.final_text is None or body.final_text == cached_reading
+    )
+    if unchanged_template:
+        final = await reading_version(db, draft_id, target, for_send=True)
+        if not final:
+            raise HTTPException(
+                409, "Перевод на язык отправки пока недоступен. Повторите отправку позже."
+            )
+        manager_text = cached_reading or original_body
+        if not cached_reading:
+            reading_language = original_language
+    elif body.final_text is None:
         manager_text = cached_reading or await translate_before_send(
             original_body, original_language or "auto", reading_language
         )
+        if changed(original_body, manager_text):
+            raise HTTPException(
+                422,
+                {
+                    "code": "translation_values",
+                    "source": original_body,
+                    "translation": manager_text,
+                },
+            )
         final = (
             original_body
             if target == original_language
@@ -411,7 +475,21 @@ async def _send_draft(draft_id, body, user, db):
         )
     else:
         manager_text = body.final_text
+        reading_language = source_for_send(
+            manager_text, reading_language, target, body.target_language
+        )
         final = await translate_before_send(manager_text, reading_language, target)
+    if is_template and changed(original_body, final):
+        raise HTTPException(
+            422, {"code": "translation_values", "source": original_body, "translation": final}
+        )
+    if unchanged_template:
+        manager_text = signed_template(manager_text, user.name)
+        final = signed_template(final, user.name)
+    elif row.policy.get("basis") and manager_text.strip():
+        signature = f"Best regards, {user.name} CRDI.ONLINE"
+        manager_text=manager_text.rstrip().removesuffix(signature).rstrip()+"\n\n"+signature
+        final=final.rstrip().removesuffix(signature).rstrip()+"\n\n"+signature
     if not manager_text.strip():
         raise HTTPException(400, "Введите ответ")
     conversation = locked_conversation(db, cid)
@@ -449,6 +527,7 @@ async def _send_draft(draft_id, body, user, db):
         ),
         user,
         prepared=(final, reading_language, target),
+        exact_template=unchanged_template,
     )
     row.decision = "sent" if body.final_text is None else "edited"
     row.final_text, row.final_manager_text, row.final_language = final, manager_text, target

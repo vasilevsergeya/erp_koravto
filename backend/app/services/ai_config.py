@@ -39,9 +39,15 @@ def default_modes() -> dict[str, list[Literal["off", "draft", "auto"]]]:
 class AIConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool = True
-    model: str = Field("gpt-4.1-mini", pattern=r"^[a-zA-Z0-9_.:-]{1,100}$")
-    classifier: str = Field("gpt-4.1-nano", pattern=r"^[a-zA-Z0-9_.:-]{1,100}$")
+    model: str = Field("gpt-6-luna", pattern=r"^[a-zA-Z0-9_.:-]{1,100}$")
+    classifier: str = Field("gpt-6-luna", pattern=r"^[a-zA-Z0-9_.:-]{1,100}$")
     embedding_model: str = Field("text-embedding-3-small", pattern=r"^[a-zA-Z0-9_.:-]{1,100}$")
+    translation_model: str = "gpt-6-luna"
+    summary_model: str = "gpt-6-luna"
+    catalog_year_limit: int = Field(2012, ge=1900, le=2100)
+    catalog_price_limit: float = Field(300, gt=0, allow_inf_nan=False)
+    catalog_ttl_hours: int = Field(48, ge=1, le=720)
+    tracking_enabled: bool = True
     monthly_limit: float = Field(50, ge=0, le=100000, allow_inf_nan=False)
     timezone: str = "Asia/Seoul"
     hours: dict[str, list[str]] = Field(
@@ -73,8 +79,7 @@ class AIConfig(BaseModel):
     # USD per 1M tokens, conservative uncached pricing. Unknown rates block automatic sending.
     rates: dict[str, list[float]] = Field(
         default_factory=lambda: {
-            "gpt-4.1-mini": [0.4, 1.6],
-            "gpt-4.1-nano": [0.1, 0.4],
+            "gpt-6-luna": [0.10, 0.50],
             "text-embedding-3-small": [0.02, 0],
         }
     )

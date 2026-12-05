@@ -83,6 +83,9 @@ def import_letter(db, channel, address, letter, live):
                       mail_meta=meta, body=letter["text"], created_at=at, provider_at=at,
                       sent_at=at if sent else None, status="sent" if sent else "inbound")
         db.add(msg)
+        if live and not sent:
+            from app.services.dialog_languages import remember_first_language
+            remember_first_language(db, dialog, msg)
         if at < dialog.created_at:
             dialog.created_at = at
         if at >= dialog.updated_at:

@@ -32,7 +32,12 @@ def reply_message(sender, recipient, message_id, parent, body, attachment=None):
         refs = re.findall(r"<[^\s<>]+>", clean_header(parent.get("references")))
         letter["References"] = " ".join(dict.fromkeys([*refs[-15:], previous]))
     signature = parent.get("signature") or ""
-    letter.set_content(body + ("\n\n" + signature if signature else ""))
+    content = body + ("\n\n" + signature if signature else "")
+    if parent.get("exact_template"):
+        # Preserve the approved body's whitespace on the wire, before the signatures.
+        letter.set_content(content.encode("utf-8"), maintype="text", subtype="plain", params={"charset": "utf-8"})
+    else:
+        letter.set_content(content)
     if attachment:
         filename, mime, data = attachment
         major, _, minor = mime.partition("/")

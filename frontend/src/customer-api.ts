@@ -10,6 +10,8 @@ export type CustomerLite = {
   translate_incoming: boolean;
   translate_outgoing: boolean;
   translation_client_language: string;
+  detected_language?: string;
+  language_source?: string;
   translation_manager_language: string;
   segment: string;
   country: string;

@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+import sqlite3
 from configparser import BasicInterpolation, ConfigParser
 from configparser import Error as ConfigError
 from decimal import Decimal, InvalidOperation
@@ -9,7 +10,7 @@ from decimal import Decimal, InvalidOperation
 import httpx
 
 from app.integrations.parts import PartsClient, normalize_part_number
-from app.services.parts_pricing import SaleFormula
+from app.services.parts_pricing import SaleFormula, amount_usd, catalog_articles
 
 
 def assistant_parts_client() -> PartsClient:
@@ -38,15 +39,6 @@ def requested_numbers(parts: list[str], messages: list[dict]) -> list[str]:
         if any(pattern.search(message) for message in inbound):
             result.append(part)
     return result
-
-
-def amount_usd(formula: SaleFormula, raw: str | float | int | None) -> str | None:
-    if raw is None:
-        return None
-    won = Decimal(str(raw))
-    if not won.is_finite() or abs(won) > 10**18:
-        raise ValueError("Invalid supplier price")
-    return formula.sale_usd(won)
 
 
 SUPPLIER_ATTEMPTS = 6
@@ -102,13 +94,21 @@ async def supplier_lookup(read, part, diagnostics):
 async def lookup_part(
     client: PartsClient, part: str, formula: SaleFormula, stock: bool, entry: dict
 ):
+    try:
+        articles = await asyncio.to_thread(catalog_articles, part)
+    except (OSError, sqlite3.Error, ValueError):
+        entry.update(status="unavailable", error_code="catalog_unavailable")
+        return
+    mobis_markup = articles.get("MOBS", {}).get("markup", 0)
+    renault_markup = articles.get("RENAULT", {}).get("markup", 0)
+
     async def mobis_prices():
         payload = await client.mobis_price(part)
         if payload["part_number"] != part:
             raise ValueError("Unexpected Mobis part number")
         offers = {}
         for brand in ("HYUNDAI", "KIA"):
-            price = amount_usd(formula, payload[f"price_{brand}"])
+            price = amount_usd(formula, payload[f"price_{brand}"], mobis_markup)
             if price is not None:
                 offers[brand] = price
         return offers
@@ -130,7 +130,7 @@ async def lookup_part(
     async def load_prices():
         offers = await supplier_lookup(mobis_prices, part, entry.setdefault("price_lookup", {}))
         if offers is not None:
-            entry.update(status="ok" if offers else "no_price", unit_usd=offers)
+            entry.update(status="ok" if offers else "no_price", unit_usd=offers, extra_markup_krw=mobis_markup)
 
     async def load_stores():
         counts = await supplier_lookup(mobis_stores, part, entry.setdefault("stores_lookup", {}))
@@ -159,11 +159,11 @@ async def lookup_part(
                     raise ValueError("Invalid Renault stock")
                 # Only the availability indicator enters the draft and its source panel.
                 details["availability"] = {"Renault": bool(quantity)}
-        price = amount_usd(formula, item["price"])
+        price = amount_usd(formula, item["price"], renault_markup)
         if price is None:
             details["status"] = "no_price"
         else:
-            details.update(status="ok", unit_usd={"Renault": price})
+            details.update(status="ok", unit_usd={"Renault": price}, extra_markup_krw=renault_markup)
         return details
 
     entry.update(status="unavailable", source="Renault")
@@ -230,6 +230,15 @@ def quote_lines(calls: list[dict], labels: dict[str, str], *, stock: bool) -> st
         result = call["result"]
         offers = result.get("unit_usd", {})
         counts = result.get("availability", {})
+        # A reply quotes one customer price per SKU. All underlying brand offers
+        # remain available for the source checks and supplier availability.
+        if len(offers) > 1:
+            biggest = max(offers.values(), key=Decimal)
+            line = f"{part} — {biggest} USD {labels['unit']}"
+            if stock:
+                line += " · " + (labels["listed"] if any(counts.values()) else labels["check"])
+            lines.append(line)
+            continue
         brands = list(offers)
         if stock:
             brands.extend(b for b, n in counts.items() if n > 0 and b not in offers)

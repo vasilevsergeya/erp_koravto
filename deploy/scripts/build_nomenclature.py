@@ -60,7 +60,7 @@ def restore_markups(db, pricing_formula):
 
     # The catalog builder also runs outside the backend container.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "backend"))
-    from app.services.parts_pricing import SaleFormula
+    from app.services.parts_pricing import SaleFormula, amount_usd
 
     expression = pricing_formula if pricing_formula is not None else saved[0]
     formula = SaleFormula.parse(expression)
@@ -71,7 +71,7 @@ def restore_markups(db, pricing_formula):
         WHERE p.extra_markup_krw <> 0
     """).fetchall()
     for number, item_type, purchase, markup in rows:
-        price = formula.sale_usd(purchase + markup) if purchase and purchase > 0 else None
+        price = amount_usd(formula, purchase, markup)
         db.execute("""
             UPDATE articles SET extra_markup_krw=?, sale_price_usd=?
             WHERE part_number=? AND nomenclature_type=?

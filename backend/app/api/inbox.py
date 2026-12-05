@@ -50,11 +50,13 @@ from app.services.dialog_languages import (
     incoming_enabled,
     manager_language,
     outgoing_language,
+    source_for_send,
 )
 from app.services.mail_dialogs import channel_links, connected_channel
 from app.services.message_content import rich_content
 from app.services.onec_customers import connection_settings, customer_snapshot, refresh_customer
 from app.services.outbox import emit, error_text
+from app.services.translation_values import changed
 from app.services.reply_templates import has_unfilled
 from app.services.storage import MAX_FILE_SIZE, read_file, save_file
 
@@ -194,6 +196,7 @@ def describe_conversation(c, db, user_id=None, *, cards=None, onec_settings=None
         else None,
         "assignee_id": c.assignee_id,
         "needs_human": c.needs_human,
+        "human_reason": c.human_reason,
         "ai_mode": c.ai_mode,
         "order_numbers": c.order_numbers,
         "unread_count": c.unread_count,
@@ -578,13 +581,14 @@ def messages(
 
 
 class MessageInput(BaseModel):
+    template_proofs:list[str]=Field(default_factory=list,max_length=30)
     client_id: uuid.UUID
     text: str = Field("", max_length=10000)
     attachment_id: str | None = None
     quoted_message_id: str | None = None
     is_private_note: bool = False
     source_language: str | None = Field(None, pattern=r"^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$")
-    target_language: str | None = Field(None, pattern=r"^original$|^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$")
+    target_language: str | None = Field(None, pattern=r"^(?:original|client)$|^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$")
 
 
 class NewConversation(MessageInput):
@@ -594,7 +598,7 @@ class NewConversation(MessageInput):
     name: str = Field("", max_length=200)
 
 
-def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None):
+def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None, exact_template=False):
     mail = conversation.chat_type == "email"
     message_id = str(body.client_id)
     # A stable client UUID makes HTTP retries idempotent even after losing the response.
@@ -608,6 +612,9 @@ def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None):
             original_text = caption.body if caption else ""
         if (
             original_text != body.text
+            or (not body.is_private_note and existing.client_choice_source != (
+                (body.source_language or "") if body.target_language == "client" else None
+            ))
             or (new_subject is not None and (existing.mail_meta or {}).get("subject") != new_subject)
             or existing.attachment_id != body.attachment_id
             or existing.quoted_message_id != body.quoted_message_id
@@ -615,11 +622,13 @@ def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None):
             or (
                 body.source_language
                 and not body.is_private_note
+                and body.target_language != "client"
                 and existing.delivery_source_language != body.source_language
             )
             or (
                 body.target_language
                 and not body.is_private_note
+                and body.target_language != "client"
                 and existing.delivery_target_language
                 != (
                     body.source_language
@@ -632,6 +641,11 @@ def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None):
                 409, "Содержание отправки изменилось. Обновите диалог перед повтором."
             )
         return existing
+    if not body.is_private_note and body.template_proofs:
+        from app.services.translation_values import check_render_proofs
+        check_render_proofs(body.template_proofs,user.id,conversation.id,body.text)
+    if not body.is_private_note and prepared and changed(body.text, prepared[0]):
+        raise HTTPException(422, {"code":"translation_values", "source":body.text, "translation":prepared[0]})
     if not body.is_private_note and has_unfilled(body.text, prepared[0] if prepared else None, new_subject, user.mail_signature if mail else None):
         raise HTTPException(422, "Заполните все метки шаблона перед отправкой")
     if not body.text.strip() and not body.attachment_id:
@@ -652,6 +666,7 @@ def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None):
     timestamp = now()
     msg = Message(
         id=message_id,
+        client_choice_source=(body.source_language or "") if body.target_language == "client" and not body.is_private_note else None,
         conversation_id=conversation.id,
         channel_id=conversation.channel_id,
         external_id="local:" + message_id,
@@ -686,6 +701,8 @@ def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None):
 
     if mail and not body.is_private_note:
         msg.mail_meta = {**msg.mail_meta, "signature": user.mail_signature or ""}
+        if exact_template:
+            msg.mail_meta["exact_template"] = True
 
     def prepare(message):
         if prepared is None:
@@ -758,7 +775,7 @@ async def send(
 
 async def _send(conversation_id, body, user, db):
     prepared = None
-    if body.source_language and not body.is_private_note:
+    if (body.source_language or body.target_language == "client") and not body.is_private_note:
         conversation = db.get(Conversation, conversation_id)
         if not conversation:
             raise HTTPException(404, "Диалог не найден")
@@ -766,8 +783,9 @@ async def _send(conversation_id, body, user, db):
             msg = enqueue(db, locked_conversation(db, conversation_id), body, user)
             return describe_message(msg, db, user.id)
         profile = db.get(Customer, conversation.customer_id) if conversation.customer_id else None
-        source = body.source_language
+        source = body.source_language or manager_language(user)
         target = outgoing_language(profile, source, body.target_language)
+        source = source_for_send(body.text, source, target, body.target_language)
         rate_limit("translate-send:" + user.id, 30, 60)
         # No conversation/DB lock is held while waiting for the translator.
         db.rollback()
@@ -910,6 +928,8 @@ def change_conversation(
         if any(not item.strip() or len(item) > 100 for item in body.order_numbers):
             raise HTTPException(400, "Некорректный номер заказа")
         values["order_numbers"] = list(dict.fromkeys(item.strip() for item in body.order_numbers))
+    if values.get("needs_human") is False:
+        c.human_reason = ""
     for key, value in values.items():
         setattr(c, key, value)
     db.add(AuditEvent(user_id=user.id, action="conversation.updated", target=c.id))
