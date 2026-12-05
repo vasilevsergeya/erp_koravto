@@ -86,6 +86,7 @@ const reasons: Record<string, string> = {
   condition_T56: "Нужен вопрос о совместимости б/у детали korean.parts со ссылкой на товар или названием сайта",
   condition_T58: "Клиент уже указал ссылку или название сайта",
   condition_T57: "Шаблон относится к запросу сертификата происхождения для розничного заказа",
+  condition_T54: "Точную стоимость доставки должен проверить менеджер",
   condition_T53: "Ссылку на отзыв уже отправляли",
   condition_not_met: "Условия применения шаблона не выполнены",
   too_many_templates: "Подошло больше трёх шаблонов",
@@ -116,9 +117,9 @@ const reasons: Record<string, string> = {
   generation_failed: "Не удалось подготовить ответ",
   policy_or_message_changed: "Условия отправки изменились",
 };
+const facts: Record<string,string> = {price:"цена",supplier_availability:"наличие у поставщика",warehouse_stock:"наличие на складе",order_status:"статус заказа",tracking:"трек-номер",order_amount:"сумма заказа",shipping_cost:"стоимость доставки",date:"дата",compatibility:"совместимость"};
 function reasonLabel(code: string): string {
   if (reasons[code]) return reasons[code];
-  const facts: Record<string,string> = {price:"цена",supplier_availability:"наличие у поставщика",warehouse_stock:"наличие на складе",order_status:"статус заказа",tracking:"трек-номер",order_amount:"сумма заказа",shipping_cost:"стоимость доставки",date:"дата",compatibility:"совместимость"};
   if (code.startsWith("missing_")) return "Нет подтверждения — " + code.slice(8).split(",").map(key=>facts[key] || "сведения по запросу").join(", ");
   if (code.startsWith("provider_http_")) return "Сервис модели отклонил запрос";
   return "Черновик требует проверки менеджера";
@@ -137,6 +138,7 @@ type Draft = {
   manager_language: string;
   reason: string;
   policy: { kind?: string; passed?: boolean; reasons?: string[]; manager_note?: string; uncovered?: string;
+    missing_facts?: string[]; not_found_numbers?: string[]; catalog_error_numbers?: string[];
     suggestions?: string[]; options?: {code:string;text:string}[]; translation_comparison?: {source:string;translation:string};
     basis?: {script_version:number|null;templates:Record<string,number>;rules:Record<string,number>;examples:string[];
       facts:{source:string;kind:string;value:string|boolean|number;checked_at:string;number:string}[];
@@ -318,6 +320,11 @@ export function DraftPanel({
           )}
           {data.data?.script_approved === false && !warnings.includes(reasonLabel("script_not_approved")) && <p>{reasonLabel("script_not_approved")}</p>}
           {pending && !d?.body && warnings.map(label => <p key={label}>{label}</p>)}
+          {pending && !!d?.policy.missing_facts?.length && <Alert color="orange">
+            Не хватает: {d.policy.missing_facts.map(k => facts[k] || k).join(", ")}
+          </Alert>}
+          {!!d?.policy.not_found_numbers?.length && <p>Номер не найден в каталогах: {d.policy.not_found_numbers.join(", ")}</p>}
+          {!!d?.policy.catalog_error_numbers?.length && <p>Каталог не ответил: {d.policy.catalog_error_numbers.join(", ")}</p>}
           {d?.body && pending && (
             <>
               {warnings.map((label) => (

@@ -717,7 +717,7 @@ async def process_draft(ctx, draft_id):
                 **{k: v for k, v in result.items() if k not in ("text", "reason", "language")},
             }
             if result.get("manager_note"):
-                conversation.human_reason = result["manager_note"]
+                conversation.human_reason = result["manager_note"][:100]
                 alert(db, conversation, conversation.human_reason, cfg)
             elif result["kind"] == "human" and result["reason"] != "script_not_approved":
                 alert(db, conversation, "AI: требуется проверка менеджера", cfg)

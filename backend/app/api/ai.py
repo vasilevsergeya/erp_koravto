@@ -81,7 +81,7 @@ def describe(d, reading_language=None):
         result["client_text"] = d.body if d.language == client else (d.manager_versions or {}).get(client)
     if basis:
         from datetime import datetime
-        stamps=[datetime.fromisoformat(f["checked_at"]) for f in basis["facts"] if f["source"] in ("Mobis","Renault")]
+        stamps=[datetime.fromisoformat(f["checked_at"]) for f in basis["facts"] if f["source"] in ("Mobis","Renault","Каталог")]
         result["catalog_stale"]=bool(stamps and (now()-min(stamps)).total_seconds()>3600*basis["catalog_ttl_hours"])
     language = reading_language or d.manager_language
     result.update(
@@ -426,20 +426,23 @@ async def _send_draft(draft_id, body, user, db):
     )
     from app.services.translation_values import changed
 
+    from app.services.translation_values import accepts_list_edit
+
     references = []
-    if row.policy.get("basis"):
-        if row.policy.get("kind") == "template":
-            references = [original_body]
-        elif row.policy.get("kind") == "options":
-            references = [option["text"] for option in row.policy.get("options", [])]
-    if (
-        body.final_text is not None
-        and references
-        and all(changed(ref, body.final_text) for ref in references)
+    basis = row.policy.get("basis", {})
+    if basis and row.policy.get("kind") == "template":
+        code = next(iter(basis.get("templates", {})), "")
+        references = [(code, original_body)]
+        if code == "T61" and cached_reading and cached_reading != original_body:
+            references.append((code, cached_reading))
+    elif basis and row.policy.get("kind") == "options":
+        references = [(opt["code"], opt["text"]) for opt in row.policy.get("options", [])]
+    if body.final_text is not None and references and not any(
+        accepts_list_edit(ref, body.final_text) if code == "T61" else not changed(ref, body.final_text)
+        for code, ref in references
     ):
         raise HTTPException(
-            422,
-            {"code": "template_values", "source": references[0], "translation": body.final_text},
+            422, {"code": "template_values", "source": references[0][1], "translation": body.final_text}
         )
     db.rollback()
     is_template = row.policy.get("kind") == "template"
@@ -479,9 +482,10 @@ async def _send_draft(draft_id, body, user, db):
             manager_text, reading_language, target, body.target_language
         )
         final = await translate_before_send(manager_text, reading_language, target)
-    if is_template and changed(original_body, final):
+    comparison = manager_text if references and references[0][0] == "T61" and not unchanged_template else original_body
+    if is_template and changed(comparison, final):
         raise HTTPException(
-            422, {"code": "translation_values", "source": original_body, "translation": final}
+            422, {"code": "translation_values", "source": comparison, "translation": final}
         )
     if unchanged_template:
         manager_text = signed_template(manager_text, user.name)

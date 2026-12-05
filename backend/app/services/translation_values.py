@@ -134,3 +134,69 @@ def check_render_proofs(proofs, user_id, conversation_id, body):
             raise HTTPException(
                 422, {"code": "template_values", "source": canonical, "translation": body}
             )
+
+
+def accepts_list_edit(reference, edited):
+    """Match edited T61 against the rendered lines, keeping values on their own row."""
+    from difflib import SequenceMatcher
+
+    if reference == edited:
+        return True
+    source = reference.splitlines()
+    current = edited.splitlines()
+    first_row = next((i for i, line in enumerate(source) if line.lstrip().startswith("•")), None)
+    if first_row is None:
+        return not changed(reference, edited)
+
+    def contains_values(original, addition):
+        actual = iter(values(addition))
+        return all(any(item == expected for item in actual) for expected in values(original))
+
+    # A moved row can appear as a deletion and insertion in a line diff.
+    rows = [line for line in source if line.lstrip().startswith("•")]
+    last = -1
+    for line in current:
+        if line.lstrip().startswith("•"):
+            matched = [i for i, row in enumerate(rows) if contains_values(row, line)]
+            if matched:
+                if not any(i > last for i in matched):
+                    return False
+                last = next(i for i in matched if i > last)
+    matcher = SequenceMatcher(None, source, current, autojunk=False)
+    for action, start, end, new_start, new_end in matcher.get_opcodes():
+        if action in ("insert", "equal"):
+            continue
+        if action == "delete":
+            if start < first_row and any(values(line) for line in source[start:min(end, first_row)]):
+                return False
+            continue
+        # Unchanged surrounding lines delimit the replacement. Match each edited
+        # list row separately so another part with the same price cannot validate it.
+        old = source[start:end]
+        new = current[new_start:new_end]
+        before = [line for line in old if line.lstrip().startswith("•")]
+        after = [line for line in new if line.lstrip().startswith("•")]
+        if before and after:
+            last = -1
+            for line in after:
+                candidates = [i for i, prior in enumerate(before) if contains_values(prior, line)]
+                if not candidates or not any(i > last for i in candidates):
+                    return False
+                last = next(i for i in candidates if i > last)
+            old = [line for line in old if line not in before]
+            new = [line for line in new if line not in after]
+        elif before and not after:
+            # A manager can replace a removed row with a new paragraph. A row
+            # whose bullet alone disappeared still has its part number or text.
+            remaining = " ".join(new)
+            for prior in before:
+                kept_identifier = any(value in remaining for _, value in values(prior))
+                prior_words = re.findall(r"\w+", prior.casefold())
+                current_words = re.findall(r"\w+", remaining.casefold())
+                shared = SequenceMatcher(None, prior_words, current_words, autojunk=False).find_longest_match()
+                if (kept_identifier or shared.size >= 2) and not contains_values(prior, remaining):
+                    return False
+            old = [line for line in old if line not in before]
+        if not contains_values("\n".join(old), "\n".join(new)):
+            return False
+    return True
