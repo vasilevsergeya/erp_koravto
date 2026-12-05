@@ -42,7 +42,7 @@ services:
     <<: *common
     image: koravto-crm-api:${CRM_RELEASE:-current}
     build: ../backend
-    mem_limit: 256m
+    mem_limit: 384m
     environment: *app-env
     volumes:
       - ../data/files:/data/files
