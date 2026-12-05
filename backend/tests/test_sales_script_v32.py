@@ -31,7 +31,7 @@ from app.services.ai_config import AIConfig
 from app.services.draft_assembly import verified_order
 from app.services.sales_drafts import assemble
 from app.services.sales_script import General, Situation, activate, active, save
-from app.services.supplier_facts import outcome
+from app.services.supplier_facts import CatalogKind, outcome
 from app.services.translation_values import changed
 from tests.sales_acceptance import CARDS, CASES, SCRIPT, fixture
 from tests import test_bilingual_dialogs as bilingual
@@ -121,21 +121,21 @@ def test_translated_decimal_and_currency_position():
     "i,code",
     [
         (36, "T34"),
-        (37, "T59"),
-        (39, "T60"),
+        (37, "T60"),
+        (39, "T62"),
         (55, "T59"),
         (56, "T59"),
         (58, "T33"),
         (59, "T33"),
-        (63, "T60"),
-        (64, None),
+        (63, "T62"),
+        (64, "T63"),
     ],
 )
 def test_verified_catalog_and_no_generation(i, code):
     cfg, ctx, lookup, queries = fixture(CASES[i - 1])
     model = AsyncMock()
     model.response.return_value = output(
-        decision(facts=["price"] if i != 59 else [], templates=["T33"])
+        decision(facts=["price"] if i != 59 else [], templates=[])
     )
     result = asyncio.run(assemble(model, cfg, ctx, lookup=lookup))
     assert len(queries) == 1 and model.response.await_count == 1
@@ -145,8 +145,8 @@ def test_verified_catalog_and_no_generation(i, code):
     if i == 58:
         assert "43.75" in result["text"] and "41.20" not in result["text"]
     if code in ("T60", "T59"):
-        assert result["manager_note"] == "запросить поставщиков"
-    if code == "T60":
+        assert result["manager_note"] == "запросить поставщиков: " + queries[0]
+    if code == "T62":
         facts = result["basis"]["facts"]
         assert {"Mobis", "Renault", "MOBS"} == {f["source"] for f in facts}
         assert any(f["kind"] == "found" and f["value"] == (i == 63) for f in facts)
@@ -161,11 +161,8 @@ def test_threshold_dotted_number_and_wrong_order():
         },
         "mobs_catalog": {"found": True, "year": 2012},
     }
-    assert outcome(old, 2012, 300) == ("T34", "")
-    assert outcome({"number": "12.345", "renault": {"state": "not_found"}}, 2012, 300) == (
-        "human",
-        "part_not_found",
-    )
+    assert outcome(old, 2012, 300).kind == CatalogKind.UNAVAILABLE
+    assert outcome({"number": "12.345", "renault": {"state": "not_found"}}, 2012, 300).kind == CatalogKind.NOT_FOUND
     assert (
         verified_order(
             {
@@ -220,13 +217,14 @@ def test_empty_local_year_keeps_membership(tmp_path, monkeypatch, year):
     local = {"year": local["MOBS"]["year"], "found": True}
     price = {"state": "ok", "usd": "12.50"}
     fact = {
+        "number": "PART1",
         "mobs_catalog": local,
         "renault": {"state": "not_found"},
         "mobis": {"price": price, "stores": {"state": "ok", "available": False}},
     }
-    assert outcome(fact, 2012, 300) == ("T59", "")
+    assert outcome(fact, 2012, 300).kind == CatalogKind.CHECK_STOCK
     price["usd"] = None
-    assert outcome(fact, 2012, 300) == ("T60", "")
+    assert outcome(fact, 2012, 300).kind == CatalogKind.NOT_FOUND
 
 
 def test_translation_value_types_and_word_order():
@@ -262,10 +260,10 @@ def test_missing_catalog_never_confirms_warehouse():
     cfg, ctx, lookup, _ = fixture(CASES[59])
     model = AsyncMock()
     model.response.return_value = output(
-        decision(templates=["T33"], facts=["price", "supplier_availability"])
+        decision(templates=[], facts=["price", "supplier_availability"])
     )
     result = asyncio.run(assemble(model, cfg, ctx, lookup=lookup))
-    assert result["kind"] == "human" and not result["text"]
+    assert set(result["basis"]["templates"]) == {"T63"} and "27.50" not in result["text"]
     ctx["features"]["parts"] = []
     model.response.return_value = output(
         decision(facts=["warehouse_stock", "order_amount", "order_status", "shipping_cost"])
@@ -285,11 +283,12 @@ def test_revisions_and_canonical_template_cards():
         assert "S01" in active(db) and "S02" in active(db)
         assert (
             len(db.scalars(select(QuickReply).where(QuickReply.template_code.is_not(None))).all())
-            >= 59
+            >= 62
         )
-        for code in ("T34", "T59", "T60"):
+        for code in ("T34", "T59", "T60", "T61", "T62", "T63"):
             row = db.scalar(select(QuickReply).where(QuickReply.template_code == code))
-            version = 2 if code != "T60" else 1
+            version = CARDS[code]["version"]
+            assert row.version == version
             edition = db.get(QuickReplyRevision, (row.id, version))
             assert edition.snapshot == {k: v for k, v in CARDS[code].items() if k != "version"}
         data = {"rules": SCRIPT["general"], "effective_date": "2026-12-04"}
@@ -595,7 +594,7 @@ class TestSyntheticDialog:
         finally:
             setup.tearDown()
 
-    @pytest.mark.parametrize("case_id", [37, 39, 55, 56, 63])
+    @pytest.mark.parametrize("case_id", [37, 55, 56])
     def test_worker_note_queue_and_source_visibility(self, case_id):
         # Create a completely synthetic conversation using the existing authenticated test transport.
         fixture_case = bilingual.BilingualAcceptance("runTest")
@@ -613,7 +612,7 @@ class TestSyntheticDialog:
                 activate(db, "general", 1, None)
             cfg, ctx, lookup, _ = fixture(CASES[case_id - 1])
             model = AsyncMock()
-            model.response.return_value = output(decision(facts=["price"], templates=["T33"]))
+            model.response.return_value = output(decision(facts=["price"], templates=[]))
 
             async def using_fixture(a, c, x, checking):
                 return await assemble(a, c, x, lookup=lookup, checking=checking)
@@ -634,7 +633,7 @@ class TestSyntheticDialog:
                     assert (
                         row.state == "ready"
                         and c.needs_human
-                        and c.human_reason == "запросить поставщиков"
+                        and c.human_reason == "запросить поставщиков: 97133L1100"
                     )
                     assert row.auto_at is None and not db.scalar(
                         select(Message.id).where(
@@ -660,7 +659,7 @@ class TestSyntheticDialog:
                 with SessionLocal() as db:
                     assert (
                         db.get(Conversation, fixture_case.cid).human_reason
-                        == "запросить поставщиков"
+                        == "запросить поставщиков: 97133L1100"
                     )
                 with patch("app.api.ai.get_setting", return_value="synthetic-key"):
                     refreshed = fixture_case.client.post(
@@ -683,7 +682,7 @@ class TestSyntheticDialog:
                 with SessionLocal() as db:
                     assert (
                         db.get(Conversation, fixture_case.cid).human_reason
-                        == "запросить поставщиков"
+                        == "запросить поставщиков: 97133L1100"
                     )
                 transport.assert_not_called()
         finally:

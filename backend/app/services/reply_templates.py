@@ -29,8 +29,28 @@ def has_unfilled(*texts):
     return any(UNFILLED.search(value) for value in texts if value)
 
 
+def catalog_list_layout(body):
+    lines = [line for line in body.splitlines() if line.strip()]
+    indices = [i for i, line in enumerate(lines) if line.startswith("•")]
+    if len(indices) != 6 or indices != list(range(indices[0], indices[0] + 6)):
+        raise ValueError("T61 должен содержать подряд шесть строк списка с символом •, по одной для каждого вида")
+    start = indices[0]
+    intro, rows, phrases = lines[:start], lines[start:start + 6], lines[start + 6:]
+    if len(phrases) != 6:
+        raise ValueError("После списка T61 нужны шесть фраз, каждая на отдельной строке")
+    for i, line in enumerate(rows):
+        expected = ["[PART NUMBER]", "[DESCRIPTION]", "[PRICE]"] if i < 4 else ["[PART NUMBER]"]
+        if sorted(BRACKET.findall(line)) != sorted(expected):
+            raise ValueError(f"T61, строка {i + 1}: нужны метки " + ", ".join(expected))
+    if any(BRACKET.search(line) for line in intro + phrases):
+        raise ValueError("Метки T61 разрешены только в строках списка")
+    return intro, rows, phrases
+
+
 def layout(code, body):
     """Describe scalar slots and each independent repeated list in source order."""
+    if code == "T61":
+        catalog_list_layout(body)
     fields, groups = [], []
     previous = None
     for line in body.splitlines():
@@ -84,6 +104,8 @@ def render(code, body, values, groups, customer_name="", sender_name=""):
     if len(groups) != len(spec["groups"]) or any(not group for group in groups):
         raise ValueError("Добавьте хотя бы одну позицию в каждый список")
     def fill(line, fields):
+        if not fields.get("description"):
+            line = re.sub(r"[^\S\n]*—[^\S\n]*\[DESCRIPTION\]", "", line)
         def substitute(match):
             value = value_for(SLOTS[match[0]], fields)
             if code in {"T34", "T38"} and match[0] == "[PART NUMBER]" and line[:match.start()].endswith("?q="):

@@ -57,7 +57,7 @@ def current_versions():
 
 @router.get("")
 def available(user=Depends(current_user), db: Session = Depends(get_db)):
-    return [describe(r) for r in db.scalars(current_versions()) if r.snapshot["active"]]
+    return [describe(r) for r in db.scalars(current_versions()) if r.snapshot["active"] and r.snapshot["code"] != "T61"]
 
 
 @router.get("/admin")
@@ -138,6 +138,8 @@ def revise(code: str, data: Edition, user=Depends(admin_user), db: Session = Dep
 
 @router.post("/{code}/render")
 async def fill(code: str, data: RenderInput, user=Depends(current_user), db: Session = Depends(get_db)):
+    if code == "T61":
+        raise HTTPException(422, "Список T61 собирается по результатам проверки каталога")
     revision = db.scalar(current_versions().where(QuickReply.template_code == code))
     if not revision or not revision.snapshot["active"] or revision.version != data.version:
         raise HTTPException(409, "Обновите список шаблонов")
