@@ -699,7 +699,7 @@ function Workspace({
   });
   const navCounts: Record<string, number | undefined> = {
     inbox: counters.data?.unanswered,
-    mail: mailCounts.data?.unanswered,
+    mail: mailCounts.data?.waiting_us,
     boards: counters.data?.open_tasks,
   };
   const health = useQuery({

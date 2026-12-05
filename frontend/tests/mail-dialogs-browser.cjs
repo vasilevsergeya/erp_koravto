@@ -119,7 +119,11 @@ const { chromium } = require("playwright");
         json = {};
       }
       else if(p === "/api/mail/status") json = {configured:true, mailbox:box, updated_at: new Date().toISOString()};
-      else if (p.endsWith("/counts")) json = {all: 3};
+      else if (p.endsWith("/counts")) {
+        json = url.searchParams.get("medium") === "email"
+          ? {all: 7, unanswered: 7, waiting_us: 4}
+          : {all: 10, unanswered: 8, waiting_us: 6};
+      }
       else if (p.endsWith("/draft")) json = {enabled:true, configured:true, item:p.includes("/wa-1/") ? draft : null};
       else if (p === "/api/conversations/email-1/messages") {
         if(route.request().method() === "POST") {sends.push(route.request().postDataJSON()); json = {};}
@@ -141,6 +145,7 @@ const { chromium } = require("playwright");
         "",
       ) + "/mail",
     );
+    await page.getByRole("button", {name: "Почта · 4", exact: true}).waitFor();
     await page.locator('[data-dialog-id="email-1"]').click();
     const cards = page.locator(".crm-message");
     await cards.nth(2).waitFor();
