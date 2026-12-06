@@ -155,7 +155,7 @@ async def fill(code: str, data: RenderInput, user=Depends(current_user), db: Ses
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     from app.services.translation_values import render_proof
-    proof=render_proof(user.id,conversation.id,code,revision.version,result)
+    revision_number = revision.version
     db.rollback()
     if data.language != "en":
         try:
@@ -166,4 +166,5 @@ async def fill(code: str, data: RenderInput, user=Depends(current_user), db: Ses
         if UNFILLED.search(translated) or changed(result, translated):
             raise HTTPException(422, {"code":"translation_values", "source":result, "translation":translated})
         result = translated
-    return {"text": result, "language": data.language, "template_proof":proof}
+    proof = render_proof(user.id, data.conversation_id, code, revision_number, result)
+    return {"text": result, "language": data.language, "template_proof": proof}

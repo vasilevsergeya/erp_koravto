@@ -417,7 +417,7 @@ class TestSyntheticDialog:
                     "target_language": "client",
                 },
             )
-            assert reply.status_code == 422 and reply.json()["detail"]["code"] == "template_values"
+            assert reply.status_code == 409 and reply.json()["detail"]["code"] == "confirm_draft_values"
             with patch(
                 "app.services.translations.translate_text",
                 side_effect=AssertionError("unexpected translation"),

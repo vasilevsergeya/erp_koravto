@@ -56,7 +56,7 @@ from app.services.mail_dialogs import channel_links, connected_channel
 from app.services.message_content import rich_content
 from app.services.onec_customers import connection_settings, customer_snapshot, refresh_customer
 from app.services.outbox import emit, error_text
-from app.services.translation_values import changed
+from app.services.translation_values import EditCheck, changed, confirm_edits
 from app.services.reply_templates import has_unfilled
 from app.services.storage import MAX_FILE_SIZE, read_file, save_file
 
@@ -580,8 +580,7 @@ def messages(
     return result
 
 
-class MessageInput(BaseModel):
-    template_proofs:list[str]=Field(default_factory=list,max_length=30)
+class MessageInput(EditCheck):
     client_id: uuid.UUID
     text: str = Field("", max_length=10000)
     attachment_id: str | None = None
@@ -641,13 +640,12 @@ def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None, ex
                 409, "Содержание отправки изменилось. Обновите диалог перед повтором."
             )
         return existing
-    if not body.is_private_note and body.template_proofs:
-        from app.services.translation_values import check_render_proofs
-        check_render_proofs(body.template_proofs,user.id,conversation.id,body.text)
     if not body.is_private_note and prepared and changed(body.text, prepared[0]):
         raise HTTPException(422, {"code":"translation_values", "source":body.text, "translation":prepared[0]})
     if not body.is_private_note and has_unfilled(body.text, prepared[0] if prepared else None, new_subject, user.mail_signature if mail else None):
         raise HTTPException(422, "Заполните все метки шаблона перед отправкой")
+    if not body.is_private_note and (body.template_proofs or body.inserted_templates):
+        confirm_edits(db, body, user.id, conversation.id, message_id, body.text)
     if not body.text.strip() and not body.attachment_id:
         raise HTTPException(400, "Введите текст или выберите файл")
     attachment = db.get(Attachment, body.attachment_id) if body.attachment_id else None
@@ -786,6 +784,10 @@ async def _send(conversation_id, body, user, db):
         source = body.source_language or manager_language(user)
         target = outgoing_language(profile, source, body.target_language)
         source = source_for_send(body.text, source, target, body.target_language)
+        if body.template_proofs or body.inserted_templates:
+            if has_unfilled(body.text):
+                raise HTTPException(422, "Заполните все метки шаблона перед отправкой")
+            confirm_edits(db, body, user.id, conversation_id, str(body.client_id), body.text)
         rate_limit("translate-send:" + user.id, 30, 60)
         # No conversation/DB lock is held while waiting for the translator.
         db.rollback()

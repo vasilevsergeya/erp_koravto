@@ -146,7 +146,7 @@ export function QuickReplyPicker({
   conversation: Conversation;
   text: string;
   sourceLanguage: string;
-  onInsert: (text: string, language?: string,proof?:string) => void;
+  onInsert: (text: string, language?: string, proof?: string, inserted?: string) => void;
 }) {
   const { t } = useTranslation("v1");
   const data = useReplies();
@@ -235,7 +235,7 @@ export function QuickReplyPicker({
               size="xs"
               disabled={!ready}
               onClick={() => {
-                onInsert((slash ? "" : text ? text + "\n" : "") + expanded);
+                onInsert((slash ? "" : text ? text + "\n" : "") + expanded, undefined, undefined, expanded);
                 setOpen(false);
                 setSelected(null);
               }}
@@ -261,7 +261,7 @@ export function QuickReplyPicker({
     {item && <TemplateFill key={item.code} item={item} conversation={conversation} sourceLanguage={sourceLanguage}
       onClose={()=>setFillCode(null)} onInsert={(value,language,proof)=>{
         if (!slash && text.trim() && sourceLanguage!==language) return;
-        onInsert((slash || !text ? "" : text+"\n")+value,language,proof);setFillCode(null);setOpen(false);
+        onInsert((slash || !text ? "" : text+"\n")+value,language,proof,value);setFillCode(null);setOpen(false);
       }} lockLanguage={!slash && !!text.trim()}/>}
     </>
   );

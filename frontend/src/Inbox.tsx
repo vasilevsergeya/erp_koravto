@@ -54,6 +54,8 @@ import { useTranslation } from "react-i18next";
 import {
   api,
   uploadFile,
+  DraftValueQuestionError,
+  type DraftValueQuestion,
   type Conversation,
   type Message,
   type User,
@@ -73,7 +75,7 @@ import { DraftPanel } from "./AI";
 import { MailPreview } from "./MailPreview";
 import { ImageViewer, type DialogImage } from "./ImageViewer";
 import { DialogSummary, useSummaryLanguage } from "./DialogSummary";
-import { loadDraft, saveDraft, removeDraft } from "./inbox-drafts";
+import { loadDraft, saveDraft, removeDraft, moveTemplates, type ComposerDraft, type InsertedTemplate, type OpenedDraft } from "./inbox-drafts";
 import { taskLabel } from "./task-i18n";
 import { OneCCandidates, OneCCustomerDetails, type OneCClient } from "./OneCCustomerDetails";
 
@@ -204,6 +206,9 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
   const initialDraft = useRef(loadDraft(user.id, selected));
   const [message, setMessage] = useState(initialDraft.current?.text || "");
   const [templateProofs,setTemplateProofs]=useState<string[]>(initialDraft.current?.templateProofs || []);
+  const [insertedTemplates, setInsertedTemplates] = useState<InsertedTemplate[]>(initialDraft.current?.insertedTemplates || []);
+  const [openedDraft, setOpenedDraft] = useState<OpenedDraft | undefined>(initialDraft.current?.openedDraft);
+  const [valueQuestion, setValueQuestion] = useState<DraftValueQuestion | null>(null);
   const [editingDraft, setEditingDraft] = useState<string | null>(
     initialDraft.current?.aiDraftId || null,
   );
@@ -274,23 +279,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
   const [customerError, setCustomerError] = useState("");
   const end = useRef<HTMLDivElement>(null);
   const pane = useRef<HTMLDivElement>(null);
-  const drafts = useRef<
-    Record<
-      string,
-      {
-        text: string;
-        file: File | null;
-        attachment: string | null;
-        note: boolean;
-        quoted: Message | null;
-        sendId: string;
-        templateProofs?:string[];
-        aiDraftId?: string | null;
-        sourceLanguage?: string;
-        targetLanguage?: string | null;
-      }
-    >
-  >({});
+  const drafts = useRef<Record<string, ComposerDraft>>({});
   const canWrite = user.role === "admin" || user.role === "manager";
   const summaryPreference = useSummaryLanguage(user.id, canWrite, ownLanguage);
   useEffect(() => {
@@ -302,7 +291,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
         note,
         quoted,
         sendId,
-        aiDraftId: editingDraft,templateProofs,
+        aiDraftId: editingDraft,templateProofs, insertedTemplates, openedDraft,
         sourceLanguage,
         targetLanguage: sendLanguage,
       });
@@ -315,7 +304,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
     note,
     quoted,
     sendId,
-    editingDraft,templateProofs,
+    editingDraft,templateProofs, insertedTemplates, openedDraft,
     sourceLanguage,
     sendLanguage,
   ]);
@@ -548,7 +537,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
           note,
           quoted,
           sendId,
-          aiDraftId: editingDraft,templateProofs,
+          aiDraftId: editingDraft,templateProofs, insertedTemplates, openedDraft,
           sourceLanguage,
           targetLanguage: sendLanguage,
         };
@@ -566,6 +555,9 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
       setMessage(draft?.text || "");
       setTemplateProofs(draft?.templateProofs||[]);
       setEditingDraft(draft?.aiDraftId || null);
+      setOpenedDraft(draft?.openedDraft);
+      setInsertedTemplates(draft?.insertedTemplates || []);
+      setValueQuestion(null);
       setSourceLanguage(draft?.sourceLanguage || ownLanguage);
       setSendLanguage(draft?.targetLanguage || null);
       setSendError(false);
@@ -586,7 +578,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
       quoted,
       sendId,
       user.id,
-      editingDraft,templateProofs,
+      editingDraft,templateProofs, insertedTemplates, openedDraft,
       sourceLanguage,
       sendLanguage,
       ownLanguage,
@@ -621,7 +613,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
     setFile(value);
     setAttachment(null);
   }
-  async function send() {
+  async function send(confirmation = "") {
     if (!selected || busy || (!message.trim() && !file)) return;
     setBusy(true);
     setError("");
@@ -649,8 +641,20 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
         throw new Error(
           "Язык клиента ещё не определён. Выберите язык отправки.",
         );
+      const editCheck = {
+        value_confirmation: confirmation,
+        template_proofs: templateProofs,
+        inserted_templates: insertedTemplates.map(item => ({
+          ...item,
+          start: Array.from(message.slice(0, item.start)).length,
+          end: Array.from(message.slice(0, item.end)).length,
+        })),
+      };
       if (editingDraft && !note) {
         await api("/api/drafts/" + editingDraft + "/send-edited", "POST", {
+          ...editCheck,
+          opened_language: openedDraft?.language,
+          option_code: openedDraft?.optionCode,
           final_text: message,
           source_language: sourceLanguage,
           target_language: language,
@@ -660,7 +664,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
       } else {
         await api("/api/conversations/" + target + "/messages", "POST", {
           client_id: sendId,
-          template_proofs:templateProofs,
+          ...editCheck,
           text: message,
           attachment_id: attachmentId,
           quoted_message_id: quoted?.id || null,
@@ -674,6 +678,9 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
       if (selectedRef.current === target) {
         setMessage("");
         setTemplateProofs([]);
+        setInsertedTemplates([]);
+        setOpenedDraft(undefined);
+        setValueQuestion(null);
         setFile(null);
         setAttachment(null);
         setQuoted(null);
@@ -690,6 +697,10 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
       }, 150);
     } catch (e) {
       if (selectedRef.current === target) {
+        if (e instanceof DraftValueQuestionError) {
+          setValueQuestion(e.question);
+          return;
+        }
         setError(errorText(e));
         setSendError(true);
       }
@@ -1097,6 +1108,20 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
         (!panelOpen ? "panel-collapsed" : "")
       }
     >
+      <Modal opened={!!valueQuestion} onClose={() => setValueQuestion(null)}
+        title="Числа в тексте отличаются от черновика" returnFocus>
+        {valueQuestion && <>
+          <p>Убрано из черновика: {valueQuestion.removed.join(", ")}</p>
+          {!!valueQuestion.added.length && <p>Добавлено вами: {valueQuestion.added.join(", ")}</p>}
+          <div className="ai-actions">
+            <Button variant="light" onClick={() => setValueQuestion(null)}>Вернуться к тексту</Button>
+            <Button onClick={() => {
+              setValueQuestion(null);
+              void send(valueQuestion.confirmation);
+            }}>Отправить</Button>
+          </div>
+        </>}
+      </Modal>
       <aside className="crm-dialogs">
         {columns.handle("list")}
         {mail && mailState.data && <div className="crm-mail-account">
@@ -1683,9 +1708,12 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                 managerLanguage={ownLanguage}
                 translateOutgoing={!!c?.translation?.translate_outgoing}
                 clientLanguage={c?.translation?.translation_client_language}
-                onEdit={(id, text, source, target) => {
+                onEdit={(id, text, source, target, optionCode) => {
                   if (selectedRef.current !== selected) return;
                   setEditingDraft(id);
+                  setOpenedDraft({language: source, optionCode});
+                  setTemplateProofs([]);
+                  setInsertedTemplates([]);
                   setMessage(text);
                   setSourceLanguage(source);
                   setSendLanguage(target);
@@ -1709,7 +1737,15 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                   conversation={c}
                   text={message}
                   sourceLanguage={sourceLanguage}
-                  onInsert={(value,language,proof)=>{if(proof)setTemplateProofs(p=>[...p,proof]);setMessage(value);if(language)setSourceLanguage(language);}}
+                  onInsert={(value, language, proof, inserted) => {
+                    const prefix = inserted ? value.slice(0, -inserted.length) : value;
+                    const kept = moveTemplates(insertedTemplates, message, prefix);
+                    if (inserted) kept.push({ start: prefix.length, end: value.length,
+                      ...(proof ? { proof } : { legacy_text: inserted }) });
+                    setInsertedTemplates(kept);
+                    setMessage(value);
+                    if (language) setSourceLanguage(language);
+                  }}
                 />
               )}
             </div>
@@ -1765,7 +1801,11 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                     aria-label={t("message")}
                     placeholder={note ? t("noteHint") : t("messageHint")}
                     value={message}
-                    onChange={(event) => {if(!event.currentTarget.value)setTemplateProofs([]);setMessage(event.currentTarget.value)}}
+                    onChange={(event) => {
+                      const next = event.currentTarget.value;
+                      setInsertedTemplates(moveTemplates(insertedTemplates, message, next));
+                      setMessage(next);
+                    }}
                     autosize
                     minRows={1}
                     maxRows={7}

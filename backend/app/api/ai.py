@@ -44,7 +44,8 @@ from app.services.ai_config import BASE_PROMPT, AIConfig, config_version, settin
 from app.services.dialog_languages import Language, client_language, manager_language, source_for_send
 from app.services.dialog_summary import message_batches, summarize
 from app.services.outbox import emit
-from app.services.reply_templates import signed_template
+from app.services.reply_templates import has_unfilled, signed_template
+from app.services.translation_values import EditCheck, changed, confirm_edits
 
 router = APIRouter(prefix="/api", tags=["ai"])
 
@@ -363,7 +364,9 @@ def regenerate(conversation_id: str, user=Depends(writer), db: Session = Depends
     return describe(row)
 
 
-class Decision(BaseModel):
+class Decision(EditCheck):
+    option_code: str | None = Field(None, max_length=50)
+    opened_language: str | None = Field(None, max_length=15)
     final_text: str | None = Field(None, min_length=1, max_length=10000)
     reason: str = Field("", max_length=1000)
     category: Literal["", "incorrect", "irrelevant", "tone", "other"] = ""
@@ -382,7 +385,9 @@ async def send_draft(
 
 
 async def _send_draft(draft_id, body, user, db):
-    fingerprint = body.model_dump(exclude={"reason", "category"})
+    fingerprint = body.model_dump(exclude={"reason", "category", *EditCheck.model_fields, "option_code", "opened_language"})
+    if body.option_code:
+        fingerprint["option_code"] = body.option_code
     row = db.get(AIDraft, draft_id)
     if not row:
         raise HTTPException(404, "Черновик не найден")
@@ -424,26 +429,26 @@ async def _send_draft(draft_id, body, user, db):
         if reading_language == original_language
         else (row.manager_versions or {}).get(reading_language)
     )
-    from app.services.translation_values import changed
-
-    from app.services.translation_values import accepts_list_edit
-
-    references = []
-    basis = row.policy.get("basis", {})
-    if basis and row.policy.get("kind") == "template":
-        code = next(iter(basis.get("templates", {})), "")
-        references = [(code, original_body)]
-        if code == "T61" and cached_reading and cached_reading != original_body:
-            references.append((code, cached_reading))
-    elif basis and row.policy.get("kind") == "options":
-        references = [(opt["code"], opt["text"]) for opt in row.policy.get("options", [])]
-    if body.final_text is not None and references and not any(
-        accepts_list_edit(ref, body.final_text) if code == "T61" else not changed(ref, body.final_text)
-        for code, ref in references
-    ):
-        raise HTTPException(
-            422, {"code": "template_values", "source": references[0][1], "translation": body.final_text}
-        )
+    opened_language = body.opened_language or reading_language
+    opened_text = original_body if opened_language == original_language else (row.manager_versions or {}).get(opened_language)
+    reference = opened_text if opened_text is not None else original_body
+    if body.option_code:
+        reference = next((opt["text"] for opt in row.policy.get("options", [])
+                          if opt["code"] == body.option_code), None)
+        if reference is None:
+            raise HTTPException(409, "Выберите вариант черновика заново")
+    elif row.policy.get("kind") == "options" and body.final_text is not None:
+        # A composer opened before option identifiers were persisted.
+        options = row.policy.get("options", [])
+        reference = next((opt["text"] for opt in options if opt["text"] == body.final_text), None)
+        if reference is None:
+            if len(options) != 1:
+                raise HTTPException(409, "Выберите вариант черновика заново")
+            reference = options[0]["text"]
+    if body.final_text is not None:
+        if has_unfilled(body.final_text):
+            raise HTTPException(422, "Заполните все метки шаблона перед отправкой")
+        confirm_edits(db, body, user.id, cid, [draft_id, body.option_code], body.final_text, reference)
     db.rollback()
     is_template = row.policy.get("kind") == "template"
     unchanged_template = is_template and (
@@ -482,8 +487,8 @@ async def _send_draft(draft_id, body, user, db):
             manager_text, reading_language, target, body.target_language
         )
         final = await translate_before_send(manager_text, reading_language, target)
-    comparison = manager_text if references and references[0][0] == "T61" and not unchanged_template else original_body
-    if is_template and changed(comparison, final):
+    comparison = original_body if unchanged_template or body.final_text is None else manager_text
+    if changed(comparison, final):
         raise HTTPException(
             422, {"code": "translation_values", "source": comparison, "translation": final}
         )

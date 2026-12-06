@@ -1,6 +1,15 @@
 """Ordered identifiers, money, percentages and quantities that a translation must preserve."""
 
+import hashlib
+import hmac
+import json
 import re
+from collections import Counter
+
+from fastapi import HTTPException
+from pydantic import BaseModel, Field
+
+from app.core.config import config
 
 TOKEN = re.compile(
     r"https?://[^\s<>]+|"
@@ -108,95 +117,72 @@ def render_proof(user_id, conversation_id, code, version, canonical):
     )
 
 
-def check_render_proofs(proofs, user_id, conversation_id, body):
-    from fastapi import HTTPException
+class InsertedTemplate(BaseModel):
+    # The editor supplies Unicode code-point offsets for the current text.
+    start: int = Field(ge=0, le=10000)
+    end: int = Field(ge=0, le=10000)
+    proof: str = Field("", max_length=40000)
+    legacy_text: str = Field("", max_length=10000)
+
+
+class EditCheck(BaseModel):
+    template_proofs: list[str] = Field(default_factory=list, max_length=30)
+    inserted_templates: list[InsertedTemplate] = Field(default_factory=list, max_length=30)
+    value_confirmation: str = Field("", max_length=64)
+
+
+def rendered_text(proof, user_id, conversation_id):
     from itsdangerous import BadData, URLSafeSerializer
 
-    from app.core.config import config
-
-    pending = values(body)
     serializer = URLSafeSerializer(config().secret_key, salt="reply-template-values-v1")
-    for proof in proofs:
-        try:
-            actor, conversation, _, _, canonical = serializer.loads(proof)
-            if (actor, conversation) != (user_id, conversation_id):
-                raise ValueError()
-        except (BadData, TypeError, ValueError):
-            raise HTTPException(422, "Снова выберите шаблон для этого диалога") from None
-        required = values(canonical)
-        if not required:
-            continue
-        for start in range(len(pending) - len(required) + 1):
-            if value_groups(pending[start : start + len(required)]) == value_groups(required):
-                pending = pending[start + len(required) :]
-                break
-        else:
-            raise HTTPException(
-                422, {"code": "template_values", "source": canonical, "translation": body}
-            )
+    try:
+        actor, conversation, _, _, canonical = serializer.loads(proof)
+        if (actor, conversation) != (user_id, conversation_id):
+            raise ValueError()
+        return canonical
+    except (BadData, TypeError, ValueError):
+        raise HTTPException(422, "Снова выберите шаблон для этого диалога") from None
 
 
-def accepts_list_edit(reference, edited):
-    """Match edited T61 against the rendered lines, keeping values on their own row."""
-    from difflib import SequenceMatcher
+def value_label(token):
+    kind, value = token
+    if kind in MONEY_CODES:
+        return f"{kind} {value}"
+    unit = {"percent": "%", "days": "дн.", "weeks": "нед.", "hours": "ч.", "digits": "цифр"}.get(kind)
+    return f"{value} {unit}" if unit else value
 
-    if reference == edited:
-        return True
-    source = reference.splitlines()
-    current = edited.splitlines()
-    first_row = next((i for i, line in enumerate(source) if line.lstrip().startswith("•")), None)
-    if first_row is None:
-        return not changed(reference, edited)
 
-    def contains_values(original, addition):
-        actual = iter(values(addition))
-        return all(any(item == expected for item in actual) for expected in values(original))
+def confirm_edits(db, check, user_id, conversation_id, scope, body, reference=None):
+    from app.services.ai_config import settings
 
-    # A moved row can appear as a deletion and insertion in a line diff.
-    rows = [line for line in source if line.lstrip().startswith("•")]
-    last = -1
-    for line in current:
-        if line.lstrip().startswith("•"):
-            matched = [i for i, row in enumerate(rows) if contains_values(row, line)]
-            if matched:
-                if not any(i > last for i in matched):
-                    return False
-                last = next(i for i in matched if i > last)
-    matcher = SequenceMatcher(None, source, current, autojunk=False)
-    for action, start, end, new_start, new_end in matcher.get_opcodes():
-        if action in ("insert", "equal"):
-            continue
-        if action == "delete":
-            if start < first_row and any(values(line) for line in source[start:min(end, first_row)]):
-                return False
-            continue
-        # Unchanged surrounding lines delimit the replacement. Match each edited
-        # list row separately so another part with the same price cannot validate it.
-        old = source[start:end]
-        new = current[new_start:new_end]
-        before = [line for line in old if line.lstrip().startswith("•")]
-        after = [line for line in new if line.lstrip().startswith("•")]
-        if before and after:
-            last = -1
-            for line in after:
-                candidates = [i for i, prior in enumerate(before) if contains_values(prior, line)]
-                if not candidates or not any(i > last for i in candidates):
-                    return False
-                last = next(i for i in candidates if i > last)
-            old = [line for line in old if line not in before]
-            new = [line for line in new if line not in after]
-        elif before and not after:
-            # A manager can replace a removed row with a new paragraph. A row
-            # whose bullet alone disappeared still has its part number or text.
-            remaining = " ".join(new)
-            for prior in before:
-                kept_identifier = any(value in remaining for _, value in values(prior))
-                prior_words = re.findall(r"\w+", prior.casefold())
-                current_words = re.findall(r"\w+", remaining.casefold())
-                shared = SequenceMatcher(None, prior_words, current_words, autojunk=False).find_longest_match()
-                if (kept_identifier or shared.size >= 2) and not contains_values(prior, remaining):
-                    return False
-            old = [line for line in old if line not in before]
-        if not contains_values("\n".join(old), "\n".join(new)):
-            return False
-    return True
+    pairs = []
+    remaining = []
+    last = 0
+    for item in check.inserted_templates:
+        if not (last <= item.start <= item.end <= len(body)):
+            raise HTTPException(422, "Обновите границы вставленного шаблона")
+        source = rendered_text(item.proof, user_id, conversation_id) if item.proof else item.legacy_text
+        pairs.append((source, body[item.start:item.end]))
+        remaining.append(body[last:item.start])
+        last = item.end
+    remaining.append(body[last:])
+    # Older saved composers have proofs but no editor ranges.
+    references = [rendered_text(p, user_id, conversation_id) for p in check.template_proofs]
+    if reference is not None:
+        references.append(reference)
+    if references:
+        pairs.append(("\n".join(references), "\n".join(remaining)))
+    if not pairs or not settings(db).confirm_draft_value_changes:
+        return
+    removed, added = [], []
+    for source, edited in pairs:
+        before, after = Counter(values(source)), Counter(values(edited))
+        removed.extend(map(value_label, (before - after).elements()))
+        added.extend(map(value_label, (after - before).elements()))
+    if not removed:
+        return
+    payload = json.dumps([user_id, conversation_id, scope, body, pairs], ensure_ascii=False).encode()
+    token = hmac.new(config().secret_key.encode(), payload, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(token.encode(), check.value_confirmation.encode()):
+        raise HTTPException(409, {"code": "confirm_draft_values", "removed": removed,
+                                  "added": added, "confirmation": token})

@@ -91,7 +91,6 @@ const reasons: Record<string, string> = {
   condition_not_met: "Условия применения шаблона не выполнены",
   too_many_templates: "Подошло больше трёх шаблонов",
   translation_values: "Перевод изменил значения",
-  template_values: "В тексте изменены значения шаблона",
   checking_catalog: "Проверяются данные поставщиков",
   invalid_structured_output: "Модель вернула ответ в неверном формате",
   provider_unavailable: "Сервис модели недоступен",
@@ -184,6 +183,7 @@ export function DraftPanel({
     text: string,
     source: string,
     target: string | null,
+    optionCode?: string,
   ) => void;
 }) {
   const { t } = useTranslation("v1");
@@ -500,7 +500,7 @@ export function DraftPanel({
           {d?.policy.suggestions?.length ? <p>Подсказки: {d.policy.suggestions.map(code => [code,d.policy.basis?.template_titles?.[code]].filter(Boolean).join(" · ")).join(", ")}</p> : null}
           {d?.policy.options?.map(option => <div key={option.code}>
             <b>{[option.code,d.policy.basis?.template_titles?.[option.code]].filter(Boolean).join(" · ")}</b><p style={{whiteSpace:"pre-wrap"}}>{option.text}</p>
-            {canWrite && pending && <Button size="xs" onClick={()=>{onEdit(d.id,option.text,"en",sendLanguage);setOpened(false)}}>Выбрать</Button>}
+            {canWrite && pending && <Button size="xs" onClick={()=>{onEdit(d.id,option.text,"en",sendLanguage,option.code);setOpened(false)}}>Выбрать</Button>}
           </div>)}
           {d?.policy.uncovered && <p>{d.policy.uncovered}</p>}
           {d?.policy.translation_comparison && <div><p>{d.policy.translation_comparison.source}</p><p>{d.policy.translation_comparison.translation}</p></div>}
@@ -544,6 +544,7 @@ type Config = {
   translation_model:string;
   summary_model:string;
   tracking_enabled:boolean;
+  confirm_draft_value_changes:boolean;
   catalog_year_limit:number;
   catalog_price_limit:number;
   catalog_ttl_hours:number;
@@ -800,6 +801,8 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
       </details>
       <details>
         <summary>Факты и проверка ответа</summary>
+        <Checkbox label="Спрашивать, если менеджер изменил числа черновика" checked={c.confirm_draft_value_changes}
+          onChange={(e)=>change("confirm_draft_value_changes",e.currentTarget.checked)}/>
         <Checkbox label="Предлагать T19 по трек-номеру подтверждённого заказа" checked={c.tracking_enabled} onChange={(e)=>change("tracking_enabled",e.currentTarget.checked)}/>
         <NumberInput label="Порог T34 по году начала выпуска" value={c.catalog_year_limit} min={1900} max={2100} onChange={v=>change("catalog_year_limit",Number(v))}/>
         <NumberInput label="Порог T34 по цене, USD" value={c.catalog_price_limit} min={0.01} onChange={v=>change("catalog_price_limit",Number(v))}/>
