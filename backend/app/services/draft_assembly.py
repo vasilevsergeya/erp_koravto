@@ -479,7 +479,8 @@ def select_reply(
     if (
         not selected and not want and not (f["orders"] or f["vins"])
         and set(d.facts) == {"shipping_cost"} and "T54" in cards
-        and not re.search(r"\b(USA|United States|US|США|heavy|large|oversize|struts?|radiators?|headlights?|springs?)\b", wording, re.I)
+        and not re.search(r"\b(USA|United States|США|heavy|large|oversize|struts?|radiators?|headlights?|springs?)\b", wording, re.I)
+        and not re.search(r"\bUS\b|\bU\.S\.(?!\w)", wording)
         and not any(re.search(pattern, wording, re.I) for pattern in transport_items.values())
     ):
         selected.append("T54")

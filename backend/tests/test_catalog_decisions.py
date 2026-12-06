@@ -126,3 +126,17 @@ def test_classified_price_always_queries_each_part(case):
     model.response.return_value = output(decision(price_request="price"))
     result = asyncio.run(run_case(case, model))
     assert result["pass"], result
+
+
+@pytest.mark.parametrize("wording,expected", [
+    ("How much is shipping to Chile?", True),
+    ("Please tell us how much shipping to Chile is", True),
+    ("How much is shipping to the US?", False),
+    ("How much is shipping to the U.S.?", False),
+])
+def test_shipping_cost_country_abbreviation(wording, expected):
+    model = AsyncMock()
+    model.response.return_value = output(decision(facts=["shipping_cost"]))
+    case = {**CASES[7], "message": wording}
+    result = asyncio.run(run_case(case, model))
+    assert ("T54" in result["templates"]) == expected
