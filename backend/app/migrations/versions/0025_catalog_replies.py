@@ -54,3 +54,5 @@ def downgrade():
             else:
                 db.delete(row)
         db.commit()
+    op.execute("""UPDATE settings SET value = value #- '{value,confirm_draft_value_changes}'
+        WHERE key = 'ai.config' AND NOT is_secret""")
