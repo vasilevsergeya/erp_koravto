@@ -637,7 +637,7 @@ async def process_draft(ctx, draft_id):
             db.commit()
             emit("ai.changed", conversations=[conversation.id])
             return
-        from app.services.sales_drafts import assemble, collect
+        from app.services.sales_drafts import assemble, collect, supplier_note
 
         context = collect(db, conversation, cfg)
         draft.state = "generating"
@@ -717,7 +717,8 @@ async def process_draft(ctx, draft_id):
                 **{k: v for k, v in result.items() if k not in ("text", "reason", "language")},
             }
             if result.get("manager_note"):
-                conversation.human_reason = result["manager_note"]
+                numbers = result.get("supplier_numbers")
+                conversation.human_reason = supplier_note(numbers, 100) if numbers else result["manager_note"][:100]
                 alert(db, conversation, conversation.human_reason, cfg)
             elif result["kind"] == "human" and result["reason"] != "script_not_approved":
                 alert(db, conversation, "AI: требуется проверка менеджера", cfg)

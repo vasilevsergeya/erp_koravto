@@ -3,8 +3,10 @@
 import asyncio
 import configparser
 import sqlite3
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
+from enum import IntEnum
 
 from app.integrations.parts import normalize_part_number
 from app.services.catalog_quotes import (
@@ -42,7 +44,7 @@ async def fetch_part(client, number, formula, membership=catalog_articles):
             amount_usd(formula, data["price_" + brand], mobis_markup)
             for brand in ("HYUNDAI", "KIA")
         ]
-        values = [p for p in prices if p is not None]
+        values = [p for p in prices if p is not None and Decimal(p) > 0]
         name = data.get("english_name")
         if name is not None and not isinstance(name, str):
             raise ValueError("invalid_name")
@@ -68,7 +70,7 @@ async def fetch_part(client, number, formula, membership=catalog_articles):
         (item,) = data["items"]
         if item["part_number"] != number:
             raise ValueError("invalid_number")
-        qty = item["stock"]
+        qty = item.get("stock")
         if qty is not None and (type(qty) != int or qty < 0):
             raise ValueError("invalid_stock")
         return {
@@ -80,7 +82,7 @@ async def fetch_part(client, number, formula, membership=catalog_articles):
     if "." not in number:
         p, s = await asyncio.gather(checked(price, number), checked(stores, number))
         fact["mobis"] = {"price": p, "stores": s}
-        if "error" in (p["state"], s["state"]) or p["state"] != "ok" or s["state"] != "ok":
+        if p["state"] != "ok" or s["state"] != "ok":
             return fact
         if not s["available"]:
             fact["mobs_catalog"] = {
@@ -107,27 +109,69 @@ async def fetch_parts(numbers, formula):
         return []
 
 
+class CatalogKind(IntEnum):
+    AVAILABLE = 1
+    UNAVAILABLE = 2
+    LIKELY_UNAVAILABLE = 3
+    CHECK_STOCK = 4
+    NOT_FOUND = 5
+    CHECK_PRICE = 6
+
+
+SINGLE_TEMPLATE = dict(zip(CatalogKind, ("T33", "T34", "T60", "T59", "T62", "T63"), strict=True))
+CHECK_SUPPLIERS = {CatalogKind.LIKELY_UNAVAILABLE, CatalogKind.CHECK_STOCK, CatalogKind.CHECK_PRICE}
+
+
+@dataclass(frozen=True)
+class CatalogAnswer:
+    number: str
+    kind: CatalogKind
+    price: str = ""
+    description: str = ""
+    renault: bool = False
+
+    def slots(self):
+        return {"part_no": self.number, "amount": self.price, "description": self.description}
+
+
 def outcome(fact, year_limit, price_limit):
-    m = fact.get("mobis")
-    if m:
-        p, s = m["price"], m["stores"]
-        if p["state"] != "ok" or s["state"] != "ok":
-            return "human", "catalog_incomplete"
-        if s["available"]:
-            if not p["usd"]:
-                return "human", "missing_price"
-            return ("T33" if p["name"] else "generate"), ""
-        local = fact.get("mobs_catalog", {})
-        if p["usd"]:
-            if local.get("error") or "found" not in local:
-                return "human", "catalog_unavailable"
-            old = local["found"] and local.get("year") is not None and local["year"] <= year_limit
-            return ("T34" if old and Decimal(p["usd"]) < Decimal(str(price_limit)) else "T59"), ""
-    result = fact.get("renault", {})
-    if m and result.get("state") == "not_found" and "found" in fact.get("mobs_catalog", {}):
-        return "T60", ""
-    if result.get("state") == "ok" and result.get("usd") and result.get("available"):
-        return "generate", ""
-    return "human", {"not_found": "part_not_found", "ok": "stock_unconfirmed"}.get(
-        result.get("state"), "catalog_unavailable"
-    )
+    number = fact["number"]
+    error = CatalogAnswer(number, CatalogKind.CHECK_PRICE)
+    if fact.get("catalog_error"):
+        return error
+    year = None
+    renault = "." in number
+    if not renault:
+        m = fact.get("mobis", {})
+        p, stores = m.get("price", {}), m.get("stores", {})
+        if p.get("state") != "ok" or stores.get("state") != "ok":
+            return error
+        price, name, available = p.get("usd"), p.get("name", ""), stores.get("available")
+        if type(available) is not bool:
+            return error
+        if available and not price:
+            return error
+        if not available:
+            local = fact.get("mobs_catalog", {})
+            if "found" not in local or local.get("error"):
+                return error
+            year = local.get("year") if local["found"] else None
+        renault = not price
+    if renault:
+        r = fact.get("renault", {})
+        if r.get("state") == "not_found":
+            return CatalogAnswer(number, CatalogKind.NOT_FOUND)
+        if r.get("state") != "ok" or not r.get("usd"):
+            return error
+        price, name, available, year = r["usd"], "", r.get("available"), None
+    if Decimal(price) <= 0:
+        return error
+    if available:
+        kind = CatalogKind.AVAILABLE
+    elif Decimal(price) >= Decimal(str(price_limit)):
+        kind = CatalogKind.LIKELY_UNAVAILABLE
+    elif year is not None and year <= year_limit:
+        kind = CatalogKind.UNAVAILABLE
+    else:
+        kind = CatalogKind.CHECK_STOCK
+    return CatalogAnswer(number, kind, price, name, renault)

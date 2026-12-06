@@ -1,0 +1,109 @@
+[
+  {
+    "code": "T34",
+    "title": "Part unavailable — what we can offer instead",
+    "kind": "Наличие и цена",
+    "trigger": "вопрос",
+    "when": "Год начала выпуска известен и не позже порога. Итоговая цена строго ниже порога.",
+    "fact": "Оба запроса Mobis успешны. Есть положительная цена продажи, оба списка магазинов пусты. Год берётся из newest_year общего каталога.",
+    "manager_note": "",
+    "review": "",
+    "active": true,
+    "unless": "В остальных случаях применяются виды 1 и 3–6. Renault сюда не относится.",
+    "mode": "fact",
+    "rules": [
+      "20"
+    ],
+    "body": "Hello!\nThank you for your request.\n[PART NUMBER] — [DESCRIPTION]\nPrice: USD [PRICE], excluding shipping and import duties.\nUnfortunately, this part is currently not available from Hyundai Mobis or its dealers in Korea.\nHere is what we can do for you:\n• look for a used original part with the same number: https://korean.parts/p/global?q=[PART NUMBER]\n• check by your VIN whether Mobis lists a replacement part number.\nPlease let us know which option you prefer.\n"
+  },
+  {
+    "code": "T59",
+    "title": "Availability check — we will reply with the result",
+    "kind": "Наличие и цена",
+    "trigger": "вопрос",
+    "when": "Цена ниже порога. Год позже порога либо неизвестен, включая отсутствие номера в общем каталоге.",
+    "fact": "Mobis успешно вернул положительную цену и пустые списки магазинов, либо Renault вернул цену и нулевой или неизвестный остаток. Год Renault считается неизвестным.",
+    "manager_note": "запросить поставщиков",
+    "review": "",
+    "active": true,
+    "unless": "Подтверждённое наличие, цена на пороге или выше, условия T34, отсутствие цены или ошибка каталога.",
+    "mode": "fact",
+    "rules": [
+      "20",
+      "21"
+    ],
+    "body": "Hello!\nThank you for your request.\n[PART NUMBER] — [DESCRIPTION]\nPrice: USD [PRICE], excluding shipping and import duties.\nWe need to check the availability of this part with our suppliers in Korea.\nWe will write to you here with the result within 2 business days.\n"
+  },
+  {
+    "code": "T60",
+    "title": "Part most likely unavailable — we will check and reply",
+    "kind": "Наличие и цена",
+    "trigger": "вопрос",
+    "when": "Цена равна порогу или выше независимо от года модели.",
+    "fact": "Mobis успешно вернул положительную цену и пустые списки магазинов, либо Renault вернул цену и нулевой или неизвестный остаток.",
+    "manager_note": "запросить поставщиков",
+    "review": "",
+    "active": true,
+    "unless": "Подтверждённое наличие, цена ниже порога, отсутствие цены или ошибка каталога.",
+    "mode": "fact",
+    "rules": [
+      "20",
+      "21"
+    ],
+    "body": "Hello!\nThank you for your request.\n[PART NUMBER] — [DESCRIPTION]\nPrice: USD [PRICE], excluding shipping and import duties.\nThis part is most likely not available at warehouses in Korea at the moment, but we will check with our suppliers.\nWe will write to you here with the result within 2 business days.\n"
+  },
+  {
+    "code": "T61",
+    "title": "Price and availability by part number",
+    "kind": "Наличие и цена",
+    "trigger": "вопрос",
+    "when": "В блоке два и более полных номера и запрос цены или наличия.",
+    "fact": "Для каждого номера код определяет один из шести видов. Общий отказ даёт вид 6 для каждого номера.",
+    "manager_note": "",
+    "review": "",
+    "active": true,
+    "unless": "Один номер, запрет или отсутствие запроса цены и наличия.",
+    "mode": "fact",
+    "rules": [
+      "20",
+      "21"
+    ],
+    "body": "Hello!\nThank you for your request.\n• [PART NUMBER] — [DESCRIPTION] — USD [PRICE], available from our suppliers in Korea\n• [PART NUMBER] — [DESCRIPTION] — USD [PRICE], currently not available from Hyundai Mobis or its dealers in Korea\n• [PART NUMBER] — [DESCRIPTION] — USD [PRICE], most likely not available at warehouses in Korea at the moment, but we will check with our suppliers\n• [PART NUMBER] — [DESCRIPTION] — USD [PRICE], we need to check availability with our suppliers in Korea\n• [PART NUMBER] — not available on the Korean domestic market\n• [PART NUMBER] — we will check the price and availability\nPrices exclude shipping and import duties.\nWe order available parts from our suppliers in Korea after your order. They normally take 5–10 business days to reach our warehouse, and the delivery time starts on the day we ship.\nWe will write to you here with the result of the check within 2 business days.\nFor parts that are currently not available, we can look for a used original part with the same number or check by your VIN whether Mobis lists a replacement part number.\nIf a part number is not available on the Korean domestic market, please send us your VIN and we will check the part number for your vehicle.\nPlease confirm which parts you need, and we will send you a link to the product or a PayPal invoice.\n"
+  },
+  {
+    "code": "T62",
+    "title": "Part unavailable on the Korean domestic market",
+    "kind": "Наличие и цена",
+    "trigger": "вопрос",
+    "when": "Один полный номер, поиск завершён, номер не найден.",
+    "fact": "Renault подтвердил отсутствие номера. Для номера без точки оба запроса Mobis успешны, у обеих марок нет цены и магазинов.",
+    "manager_note": "",
+    "review": "",
+    "active": true,
+    "unless": "Любая ошибка, отсутствие цены при наличии магазинов или ответ Renault с карточкой без цены.",
+    "mode": "fact",
+    "rules": [
+      "20",
+      "21"
+    ],
+    "body": "Hello!\nThank you for your request.\n[PART NUMBER] is not available on the Korean domestic market.\nPlease send us your VIN, and we will check the part number for your vehicle.\n"
+  },
+  {
+    "code": "T63",
+    "title": "Price and availability require a check",
+    "kind": "Наличие и цена",
+    "trigger": "вопрос",
+    "when": "Один полный номер, результат проверки неполон или противоречив.",
+    "fact": "Ошибка или тайм-аут, неполный или неверный ответ, непрочитанный общий каталог, магазины без цены либо карточка Renault без цены.",
+    "manager_note": "запросить поставщиков",
+    "review": "",
+    "active": true,
+    "unless": "Успешная проверка с положительной ценой или подтверждённое отсутствие номера.",
+    "mode": "fact",
+    "rules": [
+      "20",
+      "21"
+    ],
+    "body": "Hello!\nThank you for your request.\nWe will check the price and availability of [PART NUMBER] and write to you here within 2 business days.\n"
+  }
+]

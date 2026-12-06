@@ -15,7 +15,7 @@ from app.services import parts_pricing as pricing
 from app.services.catalog_quotes import STOCK_LABELS, lookup_part, quote_lines
 from app.services.dialog_languages import SUPPORTED_LANGUAGES, text_language
 from app.services.sales_drafts import public_facts
-from app.services.supplier_facts import fetch_part, outcome
+from app.services.supplier_facts import CatalogKind, fetch_part, outcome
 from app.services.translation_values import changed
 
 FIXTURES = Path(__file__).with_name("fixtures")
@@ -139,15 +139,15 @@ def test_same_price_across_entry_points(tmp_path, monkeypatch):
         "sale_usd_HYUNDAI": "300.00",
         "sale_usd_KIA": "305.00",
     }
-    for part, expected, code in [
-        ("X100", "305.00", "T59"),
-        ("X200", "295.00", "T34"),
-        ("ABSENT1", "295.00", "T59"),
-        ("R.100", "207.00", "generate"),
+    for part, expected, kind in [
+        ("X100", "305.00", CatalogKind.LIKELY_UNAVAILABLE),
+        ("X200", "295.00", CatalogKind.UNAVAILABLE),
+        ("ABSENT1", "295.00", CatalogKind.CHECK_STOCK),
+        ("R.100", "207.00", CatalogKind.AVAILABLE),
     ]:
         client = feed(part)
         fact = asyncio.run(fetch_part(client, part, formula))
-        assert outcome(fact, 2012, 300)[0] == code
+        assert outcome(fact, 2012, 300).kind == kind
         basis = public_facts([fact], {})
         assert next(f["value"] for f in basis if f["kind"] == "usd") == expected
         assert any(f["kind"] == "extra_markup_krw" for f in basis)
@@ -174,9 +174,8 @@ def test_catalog_failure_never_quotes(tmp_path, monkeypatch):
     formula = pricing.SaleFormula.parse(pricing.DEFAULT_FORMULA)
     for part in ["X100", "R.100"]:
         fact = asyncio.run(fetch_part(feed(part), part, formula))
-        assert outcome(fact, 2012, 300) == ("human", "catalog_unavailable") and not public_facts(
-            [fact], {}
-        )
+        assert outcome(fact, 2012, 300).kind == CatalogKind.CHECK_PRICE
+        assert [f["value"] for f in public_facts([fact], {})] == ["error"]
         entry = {"status": "unavailable"}
         asyncio.run(lookup_part(feed(part), part, formula, False, entry))
         assert entry["error_code"] == "catalog_unavailable" and not entry.get("unit_usd")

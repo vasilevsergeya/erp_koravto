@@ -86,11 +86,11 @@ const reasons: Record<string, string> = {
   condition_T56: "Нужен вопрос о совместимости б/у детали korean.parts со ссылкой на товар или названием сайта",
   condition_T58: "Клиент уже указал ссылку или название сайта",
   condition_T57: "Шаблон относится к запросу сертификата происхождения для розничного заказа",
+  condition_T54: "Точную стоимость доставки должен проверить менеджер",
   condition_T53: "Ссылку на отзыв уже отправляли",
   condition_not_met: "Условия применения шаблона не выполнены",
   too_many_templates: "Подошло больше трёх шаблонов",
   translation_values: "Перевод изменил значения",
-  template_values: "В тексте изменены значения шаблона",
   checking_catalog: "Проверяются данные поставщиков",
   invalid_structured_output: "Модель вернула ответ в неверном формате",
   provider_unavailable: "Сервис модели недоступен",
@@ -116,9 +116,9 @@ const reasons: Record<string, string> = {
   generation_failed: "Не удалось подготовить ответ",
   policy_or_message_changed: "Условия отправки изменились",
 };
+const facts: Record<string,string> = {price:"цена",supplier_availability:"наличие у поставщика",warehouse_stock:"наличие на складе",order_status:"статус заказа",tracking:"трек-номер",order_amount:"сумма заказа",shipping_cost:"стоимость доставки",date:"дата",compatibility:"совместимость"};
 function reasonLabel(code: string): string {
   if (reasons[code]) return reasons[code];
-  const facts: Record<string,string> = {price:"цена",supplier_availability:"наличие у поставщика",warehouse_stock:"наличие на складе",order_status:"статус заказа",tracking:"трек-номер",order_amount:"сумма заказа",shipping_cost:"стоимость доставки",date:"дата",compatibility:"совместимость"};
   if (code.startsWith("missing_")) return "Нет подтверждения — " + code.slice(8).split(",").map(key=>facts[key] || "сведения по запросу").join(", ");
   if (code.startsWith("provider_http_")) return "Сервис модели отклонил запрос";
   return "Черновик требует проверки менеджера";
@@ -137,6 +137,7 @@ type Draft = {
   manager_language: string;
   reason: string;
   policy: { kind?: string; passed?: boolean; reasons?: string[]; manager_note?: string; uncovered?: string;
+    missing_facts?: string[]; not_found_numbers?: string[]; catalog_error_numbers?: string[];
     suggestions?: string[]; options?: {code:string;text:string}[]; translation_comparison?: {source:string;translation:string};
     basis?: {script_version:number|null;templates:Record<string,number>;rules:Record<string,number>;examples:string[];
       facts:{source:string;kind:string;value:string|boolean|number;checked_at:string;number:string}[];
@@ -182,6 +183,7 @@ export function DraftPanel({
     text: string,
     source: string,
     target: string | null,
+    optionCode?: string,
   ) => void;
 }) {
   const { t } = useTranslation("v1");
@@ -318,6 +320,11 @@ export function DraftPanel({
           )}
           {data.data?.script_approved === false && !warnings.includes(reasonLabel("script_not_approved")) && <p>{reasonLabel("script_not_approved")}</p>}
           {pending && !d?.body && warnings.map(label => <p key={label}>{label}</p>)}
+          {pending && !!d?.policy.missing_facts?.length && <Alert color="orange">
+            Не хватает: {d.policy.missing_facts.map(k => facts[k] || k).join(", ")}
+          </Alert>}
+          {!!d?.policy.not_found_numbers?.length && <p>Номер не найден в каталогах: {d.policy.not_found_numbers.join(", ")}</p>}
+          {!!d?.policy.catalog_error_numbers?.length && <p>Каталог не ответил: {d.policy.catalog_error_numbers.join(", ")}</p>}
           {d?.body && pending && (
             <>
               {warnings.map((label) => (
@@ -493,7 +500,7 @@ export function DraftPanel({
           {d?.policy.suggestions?.length ? <p>Подсказки: {d.policy.suggestions.map(code => [code,d.policy.basis?.template_titles?.[code]].filter(Boolean).join(" · ")).join(", ")}</p> : null}
           {d?.policy.options?.map(option => <div key={option.code}>
             <b>{[option.code,d.policy.basis?.template_titles?.[option.code]].filter(Boolean).join(" · ")}</b><p style={{whiteSpace:"pre-wrap"}}>{option.text}</p>
-            {canWrite && pending && <Button size="xs" onClick={()=>{onEdit(d.id,option.text,"en",sendLanguage);setOpened(false)}}>Выбрать</Button>}
+            {canWrite && pending && <Button size="xs" onClick={()=>{onEdit(d.id,option.text,"en",sendLanguage,option.code);setOpened(false)}}>Выбрать</Button>}
           </div>)}
           {d?.policy.uncovered && <p>{d.policy.uncovered}</p>}
           {d?.policy.translation_comparison && <div><p>{d.policy.translation_comparison.source}</p><p>{d.policy.translation_comparison.translation}</p></div>}
@@ -537,6 +544,7 @@ type Config = {
   translation_model:string;
   summary_model:string;
   tracking_enabled:boolean;
+  confirm_draft_value_changes:boolean;
   catalog_year_limit:number;
   catalog_price_limit:number;
   catalog_ttl_hours:number;
@@ -793,6 +801,8 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
       </details>
       <details>
         <summary>Факты и проверка ответа</summary>
+        <Checkbox label="Спрашивать, если менеджер изменил числа черновика" checked={c.confirm_draft_value_changes}
+          onChange={(e)=>change("confirm_draft_value_changes",e.currentTarget.checked)}/>
         <Checkbox label="Предлагать T19 по трек-номеру подтверждённого заказа" checked={c.tracking_enabled} onChange={(e)=>change("tracking_enabled",e.currentTarget.checked)}/>
         <NumberInput label="Порог T34 по году начала выпуска" value={c.catalog_year_limit} min={1900} max={2100} onChange={v=>change("catalog_year_limit",Number(v))}/>
         <NumberInput label="Порог T34 по цене, USD" value={c.catalog_price_limit} min={0.01} onChange={v=>change("catalog_price_limit",Number(v))}/>

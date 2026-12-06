@@ -135,6 +135,12 @@ export class ApiError extends Error {
     super(message);
   }
 }
+export type DraftValueQuestion = { removed: string[]; added: string[]; confirmation: string };
+export class DraftValueQuestionError extends ApiError {
+  constructor(public question: DraftValueQuestion) {
+    super("Числа в тексте отличаются от черновика", 409);
+  }
+}
 export class SessionExpiredError extends ApiError {
   constructor() {
     super("Сессия завершена. Войдите снова; черновик сохранён.", 401);
@@ -154,9 +160,11 @@ async function readResponse(response: Response) {
   const data = await response
     .json()
     .catch(() => ({ detail: "Не удалось прочитать ответ сервера" }));
+  if (response.status === 409 && data.detail?.code === "confirm_draft_values")
+    throw new DraftValueQuestionError(data.detail);
   if (!response.ok)
     throw new ApiError(
-      typeof data.detail === "string" ? data.detail : data.detail?.code === "template_values" ? `В тексте изменены значения шаблона.\nШаблон\n${data.detail.source}\nТекст сообщения\n${data.detail.translation}` : data.detail?.code === "translation_values" ? `Перевод изменил значения.\nИсходный текст\n${data.detail.source}\nПеревод\n${data.detail.translation}` : "Ошибка запроса",
+      typeof data.detail === "string" ? data.detail : data.detail?.code === "translation_values" ? `Перевод изменил значения.\nИсходный текст\n${data.detail.source}\nПеревод\n${data.detail.translation}` : "Ошибка запроса",
       response.status,
     );
   return data;

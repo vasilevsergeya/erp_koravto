@@ -149,3 +149,19 @@ test('draft survives login and reload, keeps attachment in memory, and is isolat
   assert.equal(reloaded.loadDraft('one','dialog').file, null);
   mod.removeDraft('one','dialog'); assert.equal(mod.loadDraft('one','dialog'), undefined);
 });
+
+test('quick reply spans keep surrounding text out of numeric comparisons across editor changes', async () => {
+  const { moveTemplates } = await moduleFrom('../src/inbox-drafts.ts');
+  let text = '😀 USD 8\nPart AB123, USD 9.\nMemo 7';
+  const ranges = [{ start: text.indexOf('Part'), end: text.indexOf('\nMemo'), proof: 'proof' }];
+  function edit(next, spans, expected) {
+    const moved = moveTemplates(spans, text, next);
+    assert.deepEqual(moved.map(item => next.slice(item.start, item.end)), expected);
+    text = next;
+    return moved;
+  }
+  let spans = edit('USD 9. ' + text, ranges, ['Part AB123, USD 9.']);
+  spans = edit(text.replace('AB123', 'AB5678'), spans, ['Part AB5678, USD 9.']);
+  spans = edit(text.replace('\nMemo', ' extra USD 5\nMemo'), spans, ['Part AB5678, USD 9.']);
+  edit(text.replace('Part AB5678, USD 9.', ''), spans, ['']);
+});

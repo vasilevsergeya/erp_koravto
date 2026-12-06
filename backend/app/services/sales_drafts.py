@@ -1,8 +1,11 @@
 """Read-only evidence collection and draft assembly. No transport is available here."""
 
+import configparser
 import json
 import re
 from datetime import timedelta
+
+import httpx
 
 from sqlalchemy import select, text
 
@@ -13,6 +16,7 @@ from app.services.dialog_languages import client_language, manager_language
 from app.services.draft_assembly import (
     URL,
     product_link,
+    requests_catalog,
     classify,
     features,
     select_reply,
@@ -23,7 +27,22 @@ from app.services.onec_customers import customer_snapshot
 from app.services.parts_pricing import SaleFormula
 from app.services.reply_templates import has_unfilled
 from app.services.sales_script import active
-from app.services.supplier_facts import fetch_parts
+from app.services.supplier_facts import CHECK_SUPPLIERS, CatalogKind, fetch_parts, outcome
+
+
+def supplier_note(numbers, limit=None):
+    prefix = "запросить поставщиков: "
+    note = prefix + ", ".join(numbers)
+    if limit is None or len(note) <= limit:
+        return note
+    shown = []
+    for index, number in enumerate(numbers):
+        remaining = len(numbers) - index - 1
+        candidate = prefix + ", ".join([*shown, number]) + f" (ещё {remaining})"
+        if len(candidate) > limit:
+            break
+        shown.append(number)
+    return prefix + ", ".join(shown) + f" (ещё {len(numbers) - len(shown)})"
 
 
 def collect(db, conversation, cfg):
@@ -139,6 +158,8 @@ def public_facts(quotes, tracking):
 
     for q in quotes:
         at, n = q["checked_at"], q["number"]
+        if q.get("catalog_error"):
+            add("Каталог", "status", "error", at, n)
         for k, r in q.get("mobis", {}).items():
             add("Mobis", k + "_status", r["state"], at, n)
             if r["state"] == "ok":
@@ -211,15 +232,19 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None):
         return finish("human", "invalid_classification")
     d = classification
     quotes = []
-    if not d.prohibitions and not d.no_reply or f["only_parts"]:
-        if f["parts"] and (
-            f["only_parts"]
-            or d.price_request != "none"
-            or set(d.facts) & {"price", "supplier_availability"}
-        ):
-            if checking:
-                checking()
-            quotes = await lookup(f["parts"], SaleFormula.parse(ctx["formula"]))
+    answers = []
+    if requests_catalog(d, f) and not (d.prohibitions or d.delay_complaint):
+        if checking:
+            checking()
+        try:
+            fetched = await lookup(f["parts"], SaleFormula.parse(ctx["formula"]))
+        except (OSError, TimeoutError, ValueError, configparser.Error, httpx.HTTPError):
+            fetched = []
+        by_number = {q["number"]: q for q in fetched}
+        for number in f["parts"]:
+            quote = by_number.get(number) or dict(number=number, checked_at=now().isoformat(), catalog_error=True)
+            quotes.append(quote)
+            answers.append(outcome(quote, cfg.catalog_year_limit, cfg.catalog_price_limit))
     tracking, order_error = ({}, "missing_order")
     if set(d.facts) & {"tracking", "order_status"} or d.delay_complaint or "T19" in d.templates:
         tracking, order_error = verified_order(
@@ -231,7 +256,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None):
         f,
         ctx["cards"],
         rules,
-        quotes,
+        answers,
         tracking,
         order_error,
         cfg,
@@ -245,7 +270,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None):
         removed=result["removed"],
         templates={k: ctx["cards"][k]["version"] for k in result["templates"] if k in ctx["cards"]},
     )
-    base["template_titles"] = {k: ctx["cards"][k]["title"] for k in set(result["templates"]) | set(result["removed"]) if k in ctx["cards"]}
+    base["template_titles"] = {k: ctx["cards"][k]["title"] for k in set(result["templates"]) | set(result["removed"]) | set(result["suggestions"]) if k in ctx["cards"]}
     if result["kind"] in ("no_reply", "human"):
         return finish(
             result["kind"],
@@ -253,36 +278,38 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None):
             suggestions=result["templates"],
             client_language=ctx["client_language"],
         )
+    manager = {
+        "missing_facts": result["missing"],
+        "suggestions": result["suggestions"],
+        "not_found_numbers": [a.number for a in answers if a.kind == CatalogKind.NOT_FOUND],
+        "catalog_error_numbers": [a.number for a in answers if a.kind == CatalogKind.CHECK_PRICE],
+    }
+    suppliers = [a.number for a in answers if a.kind in CHECK_SUPPLIERS]
+    if suppliers:
+        manager["manager_note"] = supplier_note(suppliers)
+        manager["supplier_numbers"] = suppliers
+    replies = []
+    for code in result["templates"]:
+        try:
+            reply = template_reply(ctx["cards"][code], answers, tracking, ctx["name"])
+            if has_unfilled(reply) or any(t.casefold() in reply.casefold() for t in cfg.forbidden):
+                raise ValueError()
+            replies.append({"code": code, "text": reply})
+        except ValueError:
+            base["removed"][code] = "unfilled_or_forbidden"
     if result["kind"] in ("template", "options"):
-        replies = []
-        for code in result["templates"]:
-            try:
-                reply = template_reply(
-                    ctx["cards"][code], quotes[0] if quotes else {}, tracking, ctx["name"]
-                )
-                if has_unfilled(reply) or any(
-                    t.casefold() in reply.casefold() for t in cfg.forbidden
-                ):
-                    raise ValueError()
-                replies.append({"code": code, "text": reply})
-            except ValueError:
-                base["removed"][code] = "unfilled_or_forbidden"
         if not replies:
             return finish("human", "unfilled_or_forbidden")
         if result["kind"] == "options":
             return finish(
-                "options",
-                options=replies,
-                uncovered=result["uncovered_topic"],
-                client_language=ctx["client_language"],
+                "options", options=replies, uncovered=result["uncovered_topic"],
+                client_language=ctx["client_language"], **manager,
             )
         code = replies[0]["code"]
-        return finish(
-            "template",
-            body=replies[0]["text"],
-            manager_note=ctx["cards"][code].get("manager_note", ""),
-            client_language=ctx["client_language"],
-        )
+        manager.setdefault("manager_note", ctx["cards"][code].get("manager_note", ""))
+        return finish("template", body=replies[0]["text"], client_language=ctx["client_language"], **manager)
+    if replies:
+        manager["options"] = replies
     public_rules = []
     for k in result["rules"]:
         r = dict(rules[k]["content"])
@@ -398,4 +425,5 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None):
         body=salutation + "\n" + raw.strip(),
         language=ctx["client_language"],
         client_language=ctx["client_language"],
+        **manager,
     )

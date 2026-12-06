@@ -412,8 +412,8 @@ export function TemplateFill({
       props = {
         label: labels[k] || k,
         value,
-        required: true,
-        error: !value ? "Заполните поле" : undefined,
+        required: k !== "description",
+        error: k !== "description" && !value ? "Заполните поле" : undefined,
       };
     if (k === "ship_day")
       return (

@@ -1,0 +1,33 @@
+import os
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.db import engine
+from app.core.settings import put_setting
+from app.models import Setting
+from app.services.ai_config import AIConfig
+
+
+@pytest.mark.skipif(os.getenv("CRM_INTEGRATION_TEST") != "1", reason="requires isolated PostgreSQL")
+def test_downgrade_removes_only_draft_confirmation_setting():
+    saved = AIConfig(confirm_draft_value_changes=False, monthly_limit=137).model_dump(mode="json")
+    with engine.connect() as connection:
+        connection.begin()  # Closing the connection rolls back both settings and schema changes.
+        with Session(bind=connection, join_transaction_mode="rollback_only") as db:
+            put_setting(db, "ai.config", saved, is_secret=False, actor=None)
+            db.commit()
+
+        stored = select(Setting.value).where(Setting.key == "ai.config")
+        assert connection.scalar(stored) == {"value": saved}
+
+        cfg = Config("alembic.ini")
+        cfg.attributes["connection"] = connection
+        command.downgrade(cfg, "0024_first_language")
+
+        expected = saved.copy()
+        del expected["confirm_draft_value_changes"]
+        assert connection.scalar(stored) == {"value": expected}

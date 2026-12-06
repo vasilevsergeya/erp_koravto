@@ -1,6 +1,15 @@
 """Ordered identifiers, money, percentages and quantities that a translation must preserve."""
 
+import hashlib
+import hmac
+import json
 import re
+from collections import Counter
+
+from fastapi import HTTPException
+from pydantic import BaseModel, Field
+
+from app.core.config import config
 
 TOKEN = re.compile(
     r"https?://[^\s<>]+|"
@@ -101,36 +110,77 @@ def value_groups(tokens):
 def render_proof(user_id, conversation_id, code, version, canonical):
     from itsdangerous import URLSafeSerializer
 
-    from app.core.config import config
-
     return URLSafeSerializer(config().secret_key, salt="reply-template-values-v1").dumps(
         [user_id, conversation_id, code, version, canonical]
     )
 
 
-def check_render_proofs(proofs, user_id, conversation_id, body):
-    from fastapi import HTTPException
+class InsertedTemplate(BaseModel):
+    # The editor supplies Unicode code-point offsets for the current text.
+    start: int = Field(ge=0, le=10000)
+    end: int = Field(ge=0, le=10000)
+    proof: str = Field("", max_length=40000)
+    legacy_text: str = Field("", max_length=10000)
+
+
+class EditCheck(BaseModel):
+    template_proofs: list[str] = Field(default_factory=list, max_length=30)
+    inserted_templates: list[InsertedTemplate] = Field(default_factory=list, max_length=30)
+    value_confirmation: str = Field("", max_length=64)
+
+
+def rendered_text(proof, user_id, conversation_id):
     from itsdangerous import BadData, URLSafeSerializer
 
-    from app.core.config import config
-
-    pending = values(body)
     serializer = URLSafeSerializer(config().secret_key, salt="reply-template-values-v1")
-    for proof in proofs:
-        try:
-            actor, conversation, _, _, canonical = serializer.loads(proof)
-            if (actor, conversation) != (user_id, conversation_id):
-                raise ValueError()
-        except (BadData, TypeError, ValueError):
-            raise HTTPException(422, "Снова выберите шаблон для этого диалога") from None
-        required = values(canonical)
-        if not required:
-            continue
-        for start in range(len(pending) - len(required) + 1):
-            if value_groups(pending[start : start + len(required)]) == value_groups(required):
-                pending = pending[start + len(required) :]
-                break
-        else:
-            raise HTTPException(
-                422, {"code": "template_values", "source": canonical, "translation": body}
-            )
+    try:
+        actor, conversation, _, _, canonical = serializer.loads(proof)
+        if (actor, conversation) != (user_id, conversation_id):
+            raise ValueError()
+        return canonical
+    except (BadData, TypeError, ValueError):
+        raise HTTPException(422, "Снова выберите шаблон для этого диалога") from None
+
+
+def value_label(token):
+    kind, value = token
+    if kind in MONEY_CODES:
+        return f"{kind} {value}"
+    unit = {"percent": "%", "days": "дн.", "weeks": "нед.", "hours": "ч.", "digits": "цифр"}.get(kind)
+    return f"{value} {unit}" if unit else value
+
+
+def confirm_edits(db, check, user_id, conversation_id, scope, body, reference=None):
+    from app.services.ai_config import settings
+
+    pairs = []
+    remaining = []
+    last = 0
+    for item in check.inserted_templates:
+        if not (last <= item.start <= item.end <= len(body)):
+            raise HTTPException(422, "Обновите границы вставленного шаблона")
+        source = rendered_text(item.proof, user_id, conversation_id) if item.proof else item.legacy_text
+        pairs.append((source, body[item.start:item.end]))
+        remaining.append(body[last:item.start])
+        last = item.end
+    remaining.append(body[last:])
+    # Older saved composers have proofs but no editor ranges.
+    references = [rendered_text(p, user_id, conversation_id) for p in check.template_proofs]
+    if reference is not None:
+        references.append(reference)
+    if references:
+        pairs.append(("\n".join(references), "\n".join(remaining)))
+    if not pairs or not settings(db).confirm_draft_value_changes:
+        return
+    removed, added = [], []
+    for source, edited in pairs:
+        before, after = Counter(values(source)), Counter(values(edited))
+        removed.extend(map(value_label, (before - after).elements()))
+        added.extend(map(value_label, (after - before).elements()))
+    if not removed:
+        return
+    payload = json.dumps([user_id, conversation_id, scope, body, pairs], ensure_ascii=False).encode()
+    token = hmac.new(config().secret_key.encode(), payload, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(token.encode(), check.value_confirmation.encode()):
+        raise HTTPException(409, {"code": "confirm_draft_values", "removed": removed,
+                                  "added": added, "confirmation": token})

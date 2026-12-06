@@ -44,7 +44,8 @@ from app.services.ai_config import BASE_PROMPT, AIConfig, config_version, settin
 from app.services.dialog_languages import Language, client_language, manager_language, source_for_send
 from app.services.dialog_summary import message_batches, summarize
 from app.services.outbox import emit
-from app.services.reply_templates import signed_template
+from app.services.reply_templates import has_unfilled, signed_template
+from app.services.translation_values import EditCheck, changed, confirm_edits
 
 router = APIRouter(prefix="/api", tags=["ai"])
 
@@ -81,7 +82,7 @@ def describe(d, reading_language=None):
         result["client_text"] = d.body if d.language == client else (d.manager_versions or {}).get(client)
     if basis:
         from datetime import datetime
-        stamps=[datetime.fromisoformat(f["checked_at"]) for f in basis["facts"] if f["source"] in ("Mobis","Renault")]
+        stamps=[datetime.fromisoformat(f["checked_at"]) for f in basis["facts"] if f["source"] in ("Mobis","Renault","Каталог")]
         result["catalog_stale"]=bool(stamps and (now()-min(stamps)).total_seconds()>3600*basis["catalog_ttl_hours"])
     language = reading_language or d.manager_language
     result.update(
@@ -363,7 +364,9 @@ def regenerate(conversation_id: str, user=Depends(writer), db: Session = Depends
     return describe(row)
 
 
-class Decision(BaseModel):
+class Decision(EditCheck):
+    option_code: str | None = Field(None, max_length=50)
+    opened_language: str | None = Field(None, max_length=15)
     final_text: str | None = Field(None, min_length=1, max_length=10000)
     reason: str = Field("", max_length=1000)
     category: Literal["", "incorrect", "irrelevant", "tone", "other"] = ""
@@ -382,7 +385,9 @@ async def send_draft(
 
 
 async def _send_draft(draft_id, body, user, db):
-    fingerprint = body.model_dump(exclude={"reason", "category"})
+    fingerprint = body.model_dump(exclude={"reason", "category", *EditCheck.model_fields, "option_code", "opened_language"})
+    if body.option_code:
+        fingerprint["option_code"] = body.option_code
     row = db.get(AIDraft, draft_id)
     if not row:
         raise HTTPException(404, "Черновик не найден")
@@ -414,38 +419,41 @@ async def _send_draft(draft_id, body, user, db):
     if not target:
         raise HTTPException(409, "Выберите язык отправки")
     original_body, original_language = row.body, row.language
-    if row.policy.get("kind") == "template" and original_language != "en":
-        raise HTTPException(
-            409, "В этой версии черновика нет английского эталона. Подготовьте черновик заново."
-        )
     cid = row.conversation_id
     cached_reading = (
         original_body
         if reading_language == original_language
         else (row.manager_versions or {}).get(reading_language)
     )
-    from app.services.translation_values import changed
-
-    references = []
-    if row.policy.get("basis"):
-        if row.policy.get("kind") == "template":
-            references = [original_body]
-        elif row.policy.get("kind") == "options":
-            references = [option["text"] for option in row.policy.get("options", [])]
-    if (
-        body.final_text is not None
-        and references
-        and all(changed(ref, body.final_text) for ref in references)
-    ):
-        raise HTTPException(
-            422,
-            {"code": "template_values", "source": references[0], "translation": body.final_text},
-        )
+    opened_language = body.opened_language or reading_language
+    opened_text = original_body if opened_language == original_language else (row.manager_versions or {}).get(opened_language)
+    reference = opened_text if opened_text is not None else original_body
+    if body.option_code:
+        reference = next((opt["text"] for opt in row.policy.get("options", [])
+                          if opt["code"] == body.option_code), None)
+        if reference is None:
+            raise HTTPException(409, "Выберите вариант черновика заново")
+    elif row.policy.get("kind") == "options" and body.final_text is not None:
+        # A composer opened before option identifiers were persisted.
+        options = row.policy.get("options", [])
+        reference = next((opt["text"] for opt in options if opt["text"] == body.final_text), None)
+        if reference is None:
+            if len(options) != 1:
+                raise HTTPException(409, "Выберите исходный вариант черновика. Введённый текст сохранится.")
+            reference = options[0]["text"]
+    if body.final_text is not None:
+        if has_unfilled(body.final_text):
+            raise HTTPException(422, "Заполните все метки шаблона перед отправкой")
+        confirm_edits(db, body, user.id, cid, [draft_id, body.option_code], body.final_text, reference)
     db.rollback()
     is_template = row.policy.get("kind") == "template"
     unchanged_template = is_template and (
         body.final_text is None or body.final_text == cached_reading
     )
+    if unchanged_template and original_language != "en":
+        raise HTTPException(
+            409, "В этой версии черновика нет английского эталона. Подготовьте черновик заново."
+        )
     if unchanged_template:
         final = await reading_version(db, draft_id, target, for_send=True)
         if not final:
@@ -479,9 +487,10 @@ async def _send_draft(draft_id, body, user, db):
             manager_text, reading_language, target, body.target_language
         )
         final = await translate_before_send(manager_text, reading_language, target)
-    if is_template and changed(original_body, final):
+    comparison = original_body if unchanged_template or body.final_text is None else manager_text
+    if changed(comparison, final):
         raise HTTPException(
-            422, {"code": "translation_values", "source": original_body, "translation": final}
+            422, {"code": "translation_values", "source": comparison, "translation": final}
         )
     if unchanged_template:
         manager_text = signed_template(manager_text, user.name)

@@ -260,8 +260,10 @@
   {
     "id": 35,
     "message": "What is the price of 97133-L1100?",
-    "kind": "human",
-    "codes": []
+    "kind": "template",
+    "codes": [
+      "T63"
+    ]
   },
   {
     "id": 36,
@@ -276,21 +278,23 @@
     "message": "Do you have 97133-L1100?",
     "kind": "template",
     "codes": [
-      "T59"
+      "T60"
     ]
   },
   {
     "id": 38,
     "message": "What is the price of 97133-L1100 and 97133-L1200?",
-    "kind": "generate",
-    "codes": []
+    "kind": "template",
+    "codes": [
+      "T61"
+    ]
   },
   {
     "id": 39,
     "message": "What is the price of 12345-ABCDE?",
     "kind": "template",
     "codes": [
-      "T60"
+      "T62"
     ]
   },
   {
@@ -413,8 +417,10 @@
   {
     "id": 57,
     "message": "What is the price of 97133-L1100?",
-    "kind": "human",
-    "codes": []
+    "kind": "template",
+    "codes": [
+      "T63"
+    ]
   },
   {
     "id": 58,
@@ -435,8 +441,10 @@
   {
     "id": 60,
     "message": "What is the price of 97133-L1100?",
-    "kind": "human",
-    "codes": []
+    "kind": "template",
+    "codes": [
+      "T63"
+    ]
   },
   {
     "id": 61,
@@ -455,13 +463,315 @@
     "message": "Do you have 97133-L1100?",
     "kind": "template",
     "codes": [
-      "T60"
+      "T62"
     ]
   },
   {
     "id": 64,
     "message": "Do you have 97133-L1100?",
+    "kind": "template",
+    "codes": [
+      "T63"
+    ]
+  },
+  {
+    "id": 65,
+    "message": "Please quote the unit price and availability of SX10000001, SX10000002, SX10000003, SX10000004, SX10000005, SX10000006? I also need the exact freight amount in USD to Chile for these parts.",
+    "kind": "template",
+    "codes": [
+      "T61"
+    ],
+    "supplier_kinds": [
+      3,
+      1,
+      6,
+      2,
+      5,
+      4
+    ]
+  },
+  {
+    "id": 66,
+    "message": "Please quote the unit price and availability of SX10000001, SX10000002?",
+    "kind": "template",
+    "codes": [
+      "T61"
+    ],
+    "supplier_kinds": [
+      2,
+      5
+    ]
+  },
+  {
+    "id": 67,
+    "message": "Please quote the unit price and availability of SX10000001, SX10000002?",
+    "kind": "template",
+    "codes": [
+      "T61"
+    ],
+    "supplier_kinds": [
+      6,
+      6
+    ]
+  },
+  {
+    "id": 68,
+    "message": "Please quote the unit price and availability of SX10000001, SX10000002, SX10000003?",
+    "kind": "template",
+    "codes": [
+      "T61"
+    ],
+    "supplier_kinds": [
+      6,
+      6,
+      6
+    ]
+  },
+  {
+    "id": 69,
+    "message": "Please quote the unit price and availability of SX10000001?",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ]
+  },
+  {
+    "id": 70,
+    "message": "Please quote the unit price and availability of 77.120.001?",
+    "kind": "template",
+    "codes": [
+      "T62"
+    ],
+    "supplier_kinds": [
+      5
+    ]
+  },
+  {
+    "id": 71,
+    "message": "Please quote the unit price and availability of 77.120.001?",
+    "kind": "template",
+    "codes": [
+      "T59"
+    ],
+    "supplier_kinds": [
+      4
+    ]
+  },
+  {
+    "id": 72,
+    "message": "Please quote the unit price and availability of SX10000001? I also need the exact freight amount in USD to Chile for these parts.",
+    "kind": "template",
+    "codes": [
+      "T62"
+    ],
+    "supplier_kinds": [
+      5
+    ]
+  },
+  {
+    "id": 73,
+    "message": "Please quote the unit price and availability of SX10000001? I also need the exact freight amount in USD to Chile for these parts.",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ]
+  },
+  {
+    "id": 74,
+    "message": "Does this part fit my vehicle, VIN KMHXX00000X000074? What is the exact freight charge for it?",
     "kind": "human",
-    "codes": []
+    "codes": [],
+    "supplier_kinds": []
+  },
+  {
+    "id": 75,
+    "message": "We need wholesale supplier terms and bulk prices for SX10000001, SX10000002 please.",
+    "kind": "human",
+    "codes": [],
+    "supplier_kinds": [
+      1,
+      2
+    ]
+  },
+  {
+    "id": 76,
+    "message": "Please quote the unit price and availability of SX10000001, SX10000002? Can you ship the windshield in this list?",
+    "kind": "options",
+    "codes": [
+      "T61",
+      "T47"
+    ],
+    "supplier_kinds": [
+      1,
+      2
+    ]
+  },
+  {
+    "id": 77,
+    "message": "Please quote the unit price and availability of SX10000001, SX10000002? Where is shipping shown at checkout? How long is delivery to Chile? Do I pay import duties? Can I pay by card?",
+    "kind": "options",
+    "codes": [],
+    "supplier_kinds": [
+      1,
+      2
+    ]
+  },
+  {
+    "id": 78,
+    "message": "Can you send me a quote for 97133-L1100?",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ],
+    "expected_queries": [
+      "97133L1100"
+    ]
+  },
+  {
+    "id": 79,
+    "message": "Could you send me the cost of 97133-L1100?",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ],
+    "expected_queries": [
+      "97133L1100"
+    ]
+  },
+  {
+    "id": 80,
+    "message": "Could you send me an offer for 97133-L1100 please",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ],
+    "expected_queries": [
+      "97133L1100"
+    ]
+  },
+  {
+    "id": 81,
+    "message": "Can you send me a quotation for 97133-L1100 and 97133-L1200",
+    "kind": "template",
+    "codes": [
+      "T61"
+    ],
+    "supplier_kinds": [
+      1,
+      1
+    ],
+    "expected_queries": [
+      "97133L1100",
+      "97133L1200"
+    ]
+  },
+  {
+    "id": 82,
+    "message": "Hi, I need 97133-L1100. Can you send it to Ghana and what is the total cost",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ],
+    "expected_queries": [
+      "97133L1100"
+    ]
+  },
+  {
+    "id": 83,
+    "message": "Do you send to Peru? I need 97133-L1100, how much is it",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ],
+    "expected_queries": [
+      "97133L1100"
+    ]
+  },
+  {
+    "id": 84,
+    "message": "Можете отправить 97133-L1100 в Казахстан? Сколько стоит?",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ],
+    "expected_queries": [
+      "97133L1100"
+    ]
+  },
+  {
+    "id": 85,
+    "message": "¿Pueden enviarme 97133-L1100 a México? ¿Cuánto cuesta?",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ],
+    "expected_queries": [
+      "97133L1100"
+    ]
+  },
+  {
+    "id": 86,
+    "message": "Pouvez-vous m'envoyer 97133-L1100 en France ? Quel est le prix ?",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ],
+    "expected_queries": [
+      "97133L1100"
+    ]
+  },
+  {
+    "id": 87,
+    "message": "Можете отправить передний бампер 86511-D9000 в Мексику?",
+    "kind": "template",
+    "codes": [
+      "T45"
+    ]
+  },
+  {
+    "id": 88,
+    "message": "¿Pueden enviar un parachoques delantero 86511-D9000 a México?",
+    "kind": "template",
+    "codes": [
+      "T45"
+    ]
+  },
+  {
+    "id": 89,
+    "message": "Pouvez-vous expédier un pare-chocs avant 86511-D9000 au Mexique ?",
+    "kind": "template",
+    "codes": [
+      "T45"
+    ]
   }
 ]

@@ -47,6 +47,7 @@ class AIConfig(BaseModel):
     catalog_year_limit: int = Field(2012, ge=1900, le=2100)
     catalog_price_limit: float = Field(300, gt=0, allow_inf_nan=False)
     catalog_ttl_hours: int = Field(48, ge=1, le=720)
+    confirm_draft_value_changes: bool = True
     tracking_enabled: bool = True
     monthly_limit: float = Field(50, ge=0, le=100000, allow_inf_nan=False)
     timezone: str = "Asia/Seoul"

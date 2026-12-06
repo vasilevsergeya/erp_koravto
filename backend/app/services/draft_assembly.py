@@ -7,8 +7,9 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.integrations.openai import AIError, output_json
-from app.services.reply_templates import render
-from app.services.supplier_facts import outcome
+from app.integrations.parts import normalize_part_number
+from app.services.reply_templates import catalog_list_layout, render
+from app.services.supplier_facts import CatalogKind, SINGLE_TEMPLATE, CHECK_SUPPLIERS
 
 FACTS = [
     "price",
@@ -22,10 +23,10 @@ FACTS = [
     "compatibility",
 ]
 BANS = [55, 56, 57, 60]
-CATALOG_CODES = {"T33", "T34", "T59", "T60"}
+CATALOG_CODES = set(SINGLE_TEMPLATE.values()) | {"T61"}
 VIN = re.compile(r"(?<![A-Z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])", re.I)
 PART = re.compile(
-    r"(?<![\w#.-])(?=[A-Z0-9.-]*\d)(?:[A-Z0-9]{5}[-‐‑–]?[A-Z0-9]{5,8}|[A-Z0-9]{1,6}(?:\.[A-Z0-9]{1,9}){1,4})(?![\w.-])",
+    r"(?<![\w#.-])(?=[A-Z0-9.-]*\d)(?:[A-Z0-9]{5}[-‐‑–]?[A-Z0-9]{5,8}|[A-Z0-9]{1,6}(?:\.[A-Z0-9]{1,9}){1,4})(?![\w-]|\.[A-Z0-9])",
     re.I,
 )
 ORDER = re.compile(
@@ -52,7 +53,7 @@ def features(block, quote=""):
     vins = VIN.findall(stripped)
     orders = ORDER.findall(stripped)
     stripped = VIN.sub(" ", ORDER.sub(" ", stripped))
-    parts = list(dict.fromkeys(m.group().upper() for m in PART.finditer(stripped)))
+    parts = list(dict.fromkeys(normalize_part_number(m.group()) for m in PART.finditer(stripped)))
     only_parts = bool(parts and not PART.sub("", content).strip(" ,;\t\r\n/"))
     return dict(
         wording=content,
@@ -111,12 +112,21 @@ Facts are facts needed to answer, including compatibility or price even if unava
 topics and name any topic an offered template leaves unanswered. If a full OEM number is supplied,
 "do you have", "avez-vous la pièce", "есть ли" or equivalents in any language request supplier availability.
 Mark supplier_availability and price_and_stock even though no supplier response is in this classification step.
-Never require a store result to classify an inquiry. A request to ship a named part is a shipping inquiry.
+Never require a store result to classify an inquiry. Apply the same intent rules in every language. A quotation, offer, cost or total for an identified
+part is a price inquiry, including when phrased as a request to send it, or combined with shipping.
+If the only request is a pro forma invoice, select the invoice card. If the only request is
+whether a particular item can be shipped, select its applicable transport card (including T45
+for a bumper). In these service-only requests do not infer price or supplier availability from
+the presence of an OEM number. Select the service card even if there is also a price request.
 Treat situation IDs independently: if the same situation is represented by multiple applicable rules,
 include EVERY ID. Ignore the rest of the catalog when a situation matches. Explain nothing else. Do not select generic
 clarification if a more specific card applies. T53 is a reply to receipt and thanks. Choose one ordinary shipping
 card per question, the most specific applicable. Order ownership, tracking and supplier results are verified
-after classification. A price question alone is not a compatibility question. Threats to open a dispute are
+after classification. For an explicit price/availability inquiry with OEM numbers, include price or
+supplier_availability. Record shipping_cost independently when the customer asks the actual freight
+amount. T54 answers how shipping is calculated or displayed, not a simultaneous request for an exact
+freight quotation. For several separate questions select the applicable cards for every other topic.
+A price question alone is not a compatibility question. Threats to open a dispute are
 rule 60; an existing dispute, refund demand, claim for a received item are 55; discount is 56; wholesale with
 specific parts, documents, pricing or supply conditions is 57. A simple cancellation request is T21. A complaint
 about a late order differs from a neutral status request. A used item on korean.parts (named site or linked listing)
@@ -125,6 +135,7 @@ is S02/T57, wholesale documentation is rule 57. Return every matching rule; neve
 
 
 async def classify(adapter, model, context, cards, rules):
+    cards = {k: v for k, v in cards.items() if k not in CATALOG_CODES}
     allowed = {k: {f: v[f] for f in ("when", "unless")} for k, v in cards.items()}
     situations = {k: {f: v["content"][f] for f in ("situation", "scope")} for k, v in rules.items()}
     payload = {**context, "templates": allowed, "situation_rules": situations}
@@ -153,6 +164,21 @@ async def classify(adapter, model, context, cards, rules):
             if str(exc) not in ("invalid_structured_output", "incomplete_response"):
                 raise
     return None
+
+
+def requests_catalog(d, features):
+    if not features["parts"]:
+        return False
+    if features["only_parts"]:
+        return True
+    wording = features["wording"]
+    explicit_part_quote = re.search(
+        r"\b(unit prices?|availability|available|stock|do you have|avez-vous|в наличии|цен[ау] детал\w*)\b",
+        wording, re.I,
+    )
+    if explicit_part_quote:
+        return True
+    return d.price_request != "none" or bool(set(d.facts) & {"price", "supplier_availability"})
 
 
 def verified_order(snapshot, requested, manual=(), *, wording=""):
@@ -208,7 +234,7 @@ def select_reply(
     f,
     cards,
     rules,
-    quotes,
+    answers,
     tracking,
     order_error,
     cfg,
@@ -261,7 +287,8 @@ def select_reply(
         )
     )
     if asks_duration and not (f["orders"] or d.delay_complaint) and "T41" in cards:
-        selected = [k for k in selected if k != "T54"]
+        if not (f["parts"] and d.topics > 1):
+            selected = [k for k in selected if k != "T54"]
         if "T41" not in selected:
             selected.append("T41")
     if "T54" in selected and re.search(
@@ -296,7 +323,12 @@ def select_reply(
     }
     asks_transport = bool(re.search(r"\b(ship|send|deliver|shipping)\b", wording, re.I))
     for code, pattern in transport_items.items():
-        if not (asks_transport and code in cards and re.search(pattern, wording, re.I)):
+        mentions_item = re.search(pattern, wording, re.I)
+        catalog_glass = code == "T47" and answers and (
+            re.search(r"\bglass\b", wording, re.I) or mentions_item
+            or any(re.match(r"GLASS\b", a.description.lstrip(), re.I) for a in answers)
+        )
+        if code not in cards or not (asks_transport and mentions_item or catalog_glass):
             continue
         if code not in selected:
             selected.append(code)
@@ -341,6 +373,8 @@ def select_reply(
         applied = [k for k in applied if k != "S02"]
         selected = [k for k in selected if k != "T57"]
     removed = {}
+    suggestions = []
+    missing = set()
 
     def result(kind, reason="", ids=None):
         return dict(
@@ -349,6 +383,8 @@ def select_reply(
             templates=selected if ids is None else ids,
             rules=applied,
             removed=removed,
+            suggestions=suggestions,
+            missing=sorted(missing),
             uncovered_topic=d.uncovered_topic if topics > 1 else "",
         )
 
@@ -390,30 +426,19 @@ def select_reply(
             selected.append("T32")
         if len(selected) == 1 and wording.count("?") <= 1:
             topics = 1
-    want = bool(f["parts"]) and (
-        f["only_parts"]
-        or bool(set(d.facts) & {"price", "supplier_availability"})
-        or d.price_request != "none"
-    )
+    want = bool(answers)
     if f["product"] and "price" in d.facts and "compatibility" not in d.facts and not f["parts"]:
         return result("human", "product_page_price", ["T37"])
     for k in list(selected):
         if k in CATALOG_CODES or k == "T19":
             selected.remove(k)
+    generate_catalog = False
     if want:
-        if len(quotes) != len(f["parts"]):
-            return result("human", "catalog_unavailable", [])
-        outcomes = [outcome(q, cfg.catalog_year_limit, cfg.catalog_price_limit) for q in quotes]
-        if len(quotes) > 1:
-            if not all(k in ("generate", "T33") for k, _ in outcomes):
-                return result("human", "mixed_catalog_results", [])
-        else:
-            code, reason = outcomes[0]
-            if code == "human":
-                return result("human", reason, [])
-            if code != "generate":
-                selected.append(code)
-    elif ("order_status" in d.facts or "tracking" in d.facts or "T19" in d.templates) and not any(
+        first = answers[0]
+        generate_catalog = len(answers) == 1 and first.renault and first.kind == CatalogKind.AVAILABLE
+        if not generate_catalog:
+            selected.insert(0, "T61" if len(answers) > 1 else SINGLE_TEMPLATE[first.kind])
+    if ("order_status" in d.facts or "tracking" in d.facts or "T19" in d.templates) and not any(
         k in selected for k in ("T14", "T21")
     ):
         if not cfg.tracking_enabled or not tracking:
@@ -445,6 +470,20 @@ def select_reply(
         )
     ):
         selected.append("T35")
+    # T54 describes the amount shown at checkout. An exact freight quote for the
+    # listed OEM numbers still needs the manager's shipping figure.
+    exact_freight = want and bool(re.search(
+        r"\bexact (?:freight|shipping|delivery) (?:amount|charge|cost|price|quote|rate)\b"
+        r"|\bточн\w* (?:стоимость|цен\w*) доставки\b", wording, re.I
+    ))
+    if (
+        not selected and not want and not (f["orders"] or f["vins"])
+        and set(d.facts) == {"shipping_cost"} and "T54" in cards
+        and not re.search(r"\b(USA|United States|США|heavy|large|oversize|struts?|radiators?|headlights?|springs?)\b", wording, re.I)
+        and not re.search(r"\bUS\b|\bU\.S\.(?!\w)", wording)
+        and not any(re.search(pattern, wording, re.I) for pattern in transport_items.values())
+    ):
+        selected.append("T54")
     gates = {
         "T29": f["photo"] and f["has_text"] and not (vin or part),
         "T32": not (vin or part or f["partial"]),
@@ -455,6 +494,7 @@ def select_reply(
         "T58": not (f["product"] or f["named_site"] or f["other_link"]),
         "T57": "S02" in applied,
         "T53": not review_sent,
+        "T54": not exact_freight or bool(re.search(r"checkout|оформлени", wording, re.I)),
     }
     for k in list(selected):
         if k not in cards or cards[k].get("review") or not gates.get(k, True):
@@ -465,15 +505,33 @@ def select_reply(
             else:
                 removed[k] = "condition_" + k
             selected.remove(k)
-    if len(selected) > 3:
-        return result("human", "too_many_templates")
-    if len(selected) > 1 or (selected and topics > 1):
+    missing.update(d.facts)
+    if want:
+        missing -= {"price", "supplier_availability"}
+    # These cards cover the stated topic with an approved answer or clarification.
+    coverage = {
+        "T19": {"order_status", "tracking"}, "T14": {"shipping_cost", "order_status"},
+        "T21": {"order_status"}, "T36": {"compatibility"}, "T56": {"compatibility"},
+        "T58": {"compatibility"}, "T41": {"date"}, "T54": {"shipping_cost"},
+        "T43": {"shipping_cost"}, "T42": {"shipping_cost"},
+        "T32": {"price", "supplier_availability"}, "T35": {"price", "supplier_availability"},
+    }
+    for k in selected:
+        missing.difference_update(coverage.get(k, ()))
+    if exact_freight:
+        missing.add("shipping_cost")
+    if len(selected) + int(generate_catalog) > 3:
+        if not want:
+            return result("human", "too_many_templates")
+        limit = 3 - int(generate_catalog)
+        suggestions.extend(selected[limit:])
+        del selected[limit:]
+    if generate_catalog:
+        return result("generate")
+    if len(selected) > 1 or (selected and topics > 1 and not want and not missing):
         return result("options")
     if selected:
         return result("template")
-    missing = set(d.facts)
-    if want:
-        missing -= {"price", "supplier_availability"}
     if vin and not want:
         missing.add("compatibility")
     if missing or removed:
@@ -483,11 +541,24 @@ def select_reply(
     return result("generate")
 
 
-def template_reply(card, fact, tracking, name):
-    slots = dict(tracking=tracking.get("tracking", ""))
-    if fact:
-        price = fact.get("mobis", {}).get("price", {})
-        slots.update(
-            part_no=fact["number"], description=price.get("name", ""), amount=price.get("usd", "")
+def template_reply(card, answers, tracking, name):
+    if card["code"] == "T61":
+        header, rows, phrases = catalog_list_layout(card["body"])
+        kinds = {answer.kind for answer in answers}
+        conditions = (
+            any(a.price for a in answers), CatalogKind.AVAILABLE in kinds,
+            bool(kinds & CHECK_SUPPLIERS), CatalogKind.UNAVAILABLE in kinds,
+            CatalogKind.NOT_FOUND in kinds, CatalogKind.AVAILABLE in kinds,
         )
+        lines = [*header]
+        for answer in answers:
+            lines.append(render(SINGLE_TEMPLATE[answer.kind], rows[answer.kind - 1], answer.slots(), []))
+        lines.extend(phrase for phrase, include in zip(phrases, conditions, strict=True) if include)
+        body = "\n".join(lines) + "\n"
+        if name and body.startswith("Hello!"):
+            body = "Hello " + name + "!" + body[len("Hello!"):]
+        return body
+    slots = {"tracking": tracking.get("tracking", "")}
+    if answers:
+        slots.update(answers[0].slots())
     return render(card["code"], card["body"], slots, [], name)

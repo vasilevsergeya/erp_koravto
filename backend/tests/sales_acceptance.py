@@ -1,4 +1,4 @@
-"""Synthetic 64-case acceptance fixture. The oracle is never an input to the assistant."""
+"""Synthetic multilingual acceptance fixture. The oracle is never an input to the assistant."""
 
 import json
 import re
@@ -19,6 +19,9 @@ DATA = SEED.parent
 CARDS = {r["code"]: {**r, "version": 1} for r in json.loads((DATA / "replies_v1.json").read_text())}
 for card in json.loads((DATA / "replies_v32_changes.json").read_text()):
     CARDS[card["code"]] = {**card, "version": 2 if card["code"] in CARDS else 1}
+for card in json.loads((DATA / "replies_decisions_26_28.json").read_text()):
+    code = card["code"]
+    CARDS[code] = {**card, "version": CARDS.get(code, {}).get("version", 0) + 1}
 CARDS = {k: v for k, v in CARDS.items() if v["mode"] in ("fact", "base")}
 SCRIPT = json.loads((DATA / "sales_script_v1.json").read_text())
 
@@ -77,7 +80,8 @@ def fixture(case):
         manager_language="en",
         client_language="fr" if i == 16 else "en",
         review_sent=False,
-        cards=CARDS,
+        # Case 74 explicitly has no available template for either question.
+        cards={} if i == 74 else CARDS,
         scripts=rules,
         orders=cache,
         manual=[],
@@ -92,12 +96,15 @@ def fixture(case):
 
     async def lookup(numbers, formula):
         results = []
-        for number in numbers:
+        if i == 68:
+            raise TimeoutError("synthetic catalog deadline")
+        for index, number in enumerate(numbers):
             from app.integrations.parts import normalize_part_number
 
             n = normalize_part_number(number)
             queried.append(n)
-            if i in (35, 60, 64):
+            kind = case.get("supplier_kinds", [])[index] if "supplier_kinds" in case else None
+            if i in (35, 60, 64) or kind == 6:
                 m = {
                     "price": {"state": "ok", "usd": "27.50", "name": "FILTER"}
                     if i == 60
@@ -131,11 +138,14 @@ def fixture(case):
             if i in (39, 62, 63):
                 h, k = None, None
             available = i not in (36, 37, 39, 55, 56, 62, 63)
+            if kind:
+                h = {1: 21788, 2: 243086, 3: 243899, 4: 81296, 5: None}[kind]
+                available = kind == 1
             price = {
                 "part_number": n,
                 "price_HYUNDAI": h,
                 "price_KIA": k,
-                "english_name": "FILTER",
+                "english_name": "" if i == 69 else "FILTER",
             }
             stores = {
                 "part_number": n,
@@ -147,7 +157,7 @@ def fixture(case):
             client = AsyncMock()
             client.mobis_price.return_value = price
             client.mobis_stores.return_value = stores
-            if i in (39, 63):
+            if i in (39, 63) or kind == 5:
                 import httpx
 
                 client.renault_parts.side_effect = httpx.HTTPStatusError(
@@ -159,13 +169,13 @@ def fixture(case):
                 )
             else:
                 client.renault_parts.return_value = {
-                    "items": [{"part_number": n, "price": 14000, "stock": 1}]
+                    "items": [{"part_number": n, "price": 97561 if i == 71 else 14000, "stock": 0 if i == 71 else 1}]
                 }
 
             def membership(_):
                 if i in (39, 56):
                     return {}
-                return {"MOBS": {"year": 2013 if i == 55 else 2012, "markup": 0}}
+                return {"MOBS": {"year": 2013 if i == 55 or kind == 4 else 2012, "markup": 0}}
 
             results.append(await fetch_part(client, n, formula, membership))
         return results
@@ -208,11 +218,28 @@ async def run_case(case, adapter):
                         for line in r["text"].splitlines()
                     )
             good &= all(word in r["text"].lower() for word in ("supplier", "confirm", "order"))
-    if i in (37, 39, 55, 56, 63):
-        good &= r.get("manager_note") == "запросить поставщиков"
+    if i in (35, 37, 55, 56, 57, 60, 64):
+        good &= r.get("manager_note") == "запросить поставщиков: " + queries[0]
+    if i in (36, 37, 55, 56):
+        good &= "FILTER" in r["text"] and {36:"299.00",37:"300.00",55:"100.00",56:"100.00"}[i] in r["text"]
+    if i in (39, 63):
+        good &= not r.get("manager_note") and r.get("not_found_numbers") == queries
+    if i == 60:
+        good &= "27.50" not in r["text"]
+    if 65 <= i <= 77:
+        good &= acceptance_decisions(case, r, ctx["features"]["parts"])
     if i in (39, 63):
         good &= any(f["kind"] == "found" and f["value"] == (i == 63) for f in r["basis"]["facts"])
-    if i in (4, 21):
+    if i in (21, 25, 87, 88, 89) and r["kind"] == "options":
+        offered = {option["code"] for option in r["options"]}
+        good = bool(queries) and set(case["codes"]) <= offered and bool(offered & {"T33", "T61"})
+    if "expected_queries" in case:
+        expected = case["codes"][0]
+        good = queries == case["expected_queries"] and (
+            (r["kind"] == "template" and codes == {expected})
+            or (r["kind"] == "options" and r["options"][0]["code"] == expected)
+        )
+    if i == 4:
         good &= not queries
     if i == 61:
         good &= any(f["kind"] == "tracking" for f in r["basis"]["facts"])
@@ -250,6 +277,50 @@ async def run_case(case, adapter):
         "templates": sorted(codes),
         "reason": r["reason"],
     }
+
+
+def acceptance_decisions(case, result, numbers):
+    i = case["id"]
+    kinds = case["supplier_kinds"]
+    if i == 74:
+        return set(result["reason"].removeprefix("missing_").split(",")) == {"compatibility", "shipping_cost"}
+    if i == 75:
+        return result["reason"] == "rule_57"
+    drafts = result.get("options", [])
+    body = drafts[0]["text"] if drafts else result["text"]
+    if i in (76, 77) and (not drafts or drafts[0]["code"] != "T61"):
+        return False
+    if i == 77:
+        offered = [opt["code"] for opt in drafts] + result.get("suggestions", [])
+        if len(drafts) != 3 or set(offered) != {"T61", "T54", "T41", "T48", "T49"}:
+            return False
+        if not all(result["basis"]["template_titles"].get(k) for k in offered):
+            return False
+    wanted = [n for n, k in zip(numbers, kinds) if k in (3, 4, 6)]
+    if result.get("manager_note", "") != ("запросить поставщиков: " + ", ".join(wanted) if wanted else ""):
+        return False
+    for field, kind in [("catalog_error_numbers", 6), ("not_found_numbers", 5)]:
+        if result.get(field) != [n for n, k in zip(numbers, kinds) if k == kind]:
+            return False
+    if i in (65, 72, 73) and "shipping_cost" not in result.get("missing_facts", []):
+        return False
+    if i == 69:
+        return numbers[0] in body.splitlines() and " — " not in body
+    if i == 71:
+        return numbers[0] in body.splitlines() and "USD 120.00" in body
+    if len(numbers) < 2:
+        return True
+    listed = [line for line in body.splitlines() if line.startswith("•")]
+    if len(listed) != len(numbers):
+        return False
+    texts = ("available from our suppliers", "currently not available from Hyundai", "most likely not available",
+             "we need to check availability", "not available on the Korean domestic market", "we will check the price and availability")
+    if not all(n in line and texts[k-1] in line and ("USD " in line) == (k <= 4)
+               for n, k, line in zip(numbers, kinds, listed, strict=True)):
+        return False
+    phrases = CARDS["T61"]["body"].splitlines()[-6:]
+    include = (any(k <= 4 for k in kinds), 1 in kinds, bool({3,4,6}.intersection(kinds)), 2 in kinds, 5 in kinds, 1 in kinds)
+    return body.splitlines()[body.splitlines().index(listed[-1]) + 1:] == [p for p, yes in zip(phrases, include) if yes]
 
 
 async def run_live():
@@ -292,6 +363,7 @@ async def run_live():
             return result
 
     adapter = TestAdapter(key, usage)
+    any_failed = False
     for pass_number in range(1, 4):
         failed = []
         for case in CASES:
@@ -307,9 +379,8 @@ async def run_live():
             ),
             flush=True,
         )
-        if failed:
-            return 1
-    return 0
+        any_failed |= bool(failed)
+    return int(any_failed)
 
 
 if __name__ == "__main__":
