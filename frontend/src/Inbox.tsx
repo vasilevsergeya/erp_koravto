@@ -1710,11 +1710,14 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                 clientLanguage={c?.translation?.translation_client_language}
                 onEdit={(id, text, source, target, optionCode) => {
                   if (selectedRef.current !== selected) return;
+                  const recoverOption = editingDraft === id && !openedDraft && !!optionCode && !!message;
                   setEditingDraft(id);
                   setOpenedDraft({language: source, optionCode});
-                  setTemplateProofs([]);
-                  setInsertedTemplates([]);
-                  setMessage(text);
+                  if (!recoverOption) {
+                    setTemplateProofs([]);
+                    setInsertedTemplates([]);
+                    setMessage(text);
+                  }
                   setSourceLanguage(source);
                   setSendLanguage(target);
                   setNote(false);

@@ -110,8 +110,6 @@ def value_groups(tokens):
 def render_proof(user_id, conversation_id, code, version, canonical):
     from itsdangerous import URLSafeSerializer
 
-    from app.core.config import config
-
     return URLSafeSerializer(config().secret_key, salt="reply-template-values-v1").dumps(
         [user_id, conversation_id, code, version, canonical]
     )

@@ -419,10 +419,6 @@ async def _send_draft(draft_id, body, user, db):
     if not target:
         raise HTTPException(409, "Выберите язык отправки")
     original_body, original_language = row.body, row.language
-    if row.policy.get("kind") == "template" and original_language != "en":
-        raise HTTPException(
-            409, "В этой версии черновика нет английского эталона. Подготовьте черновик заново."
-        )
     cid = row.conversation_id
     cached_reading = (
         original_body
@@ -443,7 +439,7 @@ async def _send_draft(draft_id, body, user, db):
         reference = next((opt["text"] for opt in options if opt["text"] == body.final_text), None)
         if reference is None:
             if len(options) != 1:
-                raise HTTPException(409, "Выберите вариант черновика заново")
+                raise HTTPException(409, "Выберите исходный вариант черновика. Введённый текст сохранится.")
             reference = options[0]["text"]
     if body.final_text is not None:
         if has_unfilled(body.final_text):
@@ -454,6 +450,10 @@ async def _send_draft(draft_id, body, user, db):
     unchanged_template = is_template and (
         body.final_text is None or body.final_text == cached_reading
     )
+    if unchanged_template and original_language != "en":
+        raise HTTPException(
+            409, "В этой версии черновика нет английского эталона. Подготовьте черновик заново."
+        )
     if unchanged_template:
         final = await reading_version(db, draft_id, target, for_send=True)
         if not final:

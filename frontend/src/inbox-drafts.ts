@@ -14,6 +14,10 @@ export function moveTemplates(items: InsertedTemplate[], before: string, after: 
   const delta = newEnd - oldEnd;
   let assigned = false;
   return items.map(item => {
+    // Appending a digit directly to a final number changes that number.
+    if (item.end === start && start === oldEnd && /\d/.test(before[start - 1] || "")
+        && /^\d/.test(after.slice(start, newEnd)))
+      return { ...item, end: item.end + delta };
     if (item.end <= start) return item;
     if (item.start >= oldEnd) return { ...item, start: item.start + delta, end: item.end + delta };
     const left = item.start < start ? item.start : assigned ? newEnd : start;

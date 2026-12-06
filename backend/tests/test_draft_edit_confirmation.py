@@ -5,8 +5,7 @@ import pytest
 from sqlalchemy import select
 
 from app.core.db import SessionLocal
-from app.models import AIDraft, Message, uid
-from app.services.ai_config import AIConfig
+from app.models import AIDraft, Message, User, uid
 from app.services.draft_assembly import template_reply
 from app.services.supplier_facts import CatalogAnswer, CatalogKind
 from tests import test_bilingual_dialogs as bilingual
@@ -107,14 +106,27 @@ def test_removed_values_and_setting(dialog, edit, disabled):
         text = "".join(line for line in original.splitlines(True) if "SX10000002" not in line)
         removed = ["SX10000002", "USD 300.00"]
     else:
-        text = original.replace("USD 27.50", "")
+        text = original.replace("USD 27.50", "USD 31.00" if edit == "single" else "")
         removed = ["USD 27.50"]
-    with patch("app.services.ai_config.settings", return_value=AIConfig(confirm_draft_value_changes=not disabled)):
+    if disabled:
+        with SessionLocal.begin() as db:
+            db.get(User, dialog.user).role = "admin"
+        path = "/api/ai/settings"
+        old = dialog.client.get(path).json()
+        config = {**old["config"], "confirm_draft_value_changes": False}
+        updated = dialog.client.put(path, json={"config": config, "version": old["version"]})
+        assert updated.status_code == 200 and not updated.json()["config"]["confirm_draft_value_changes"]
+    try:
         reply = send(dialog, text)
         if not disabled:
             token = question(dialog, reply, removed, [])
             reply = send(dialog, text, value_confirmation=token)
         assert reply.status_code == 200, reply.text
+    finally:
+        if disabled:
+            restored = dialog.client.put(path, json={"config": old["config"], "version": updated.json()["version"]})
+            assert restored.status_code == 200
+
 
 
 def test_repeated_values_and_new_edit_after_question(dialog):
@@ -177,3 +189,13 @@ def test_inserted_quick_reply_ignores_surrounding_values(dialog, edit):
         token = question(dialog, reply, ["ABC123"], ["ABC456"])
         reply = dialog.client.post(path, json={**body, "value_confirmation": token})
     assert reply.status_code == 201 and reply.json()["text"] == body["text"]
+
+
+def test_manager_can_edit_an_older_template_without_an_english_reading(dialog):
+    source = prepare(dialog, reference="Montant 25 USD.")
+    with SessionLocal.begin() as db:
+        db.get(AIDraft, dialog.did).language = "fr"
+    edited = source.replace("25", "31")
+    fields = {"source_language": "fr", "target_language": "fr"}
+    token = question(dialog, send(dialog, edited, **fields), ["USD 25"], ["USD 31"])
+    assert send(dialog, edited, value_confirmation=token, **fields).status_code == 200
