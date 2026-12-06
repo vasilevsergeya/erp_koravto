@@ -30,6 +30,21 @@ from app.services.sales_script import active
 from app.services.supplier_facts import CHECK_SUPPLIERS, CatalogKind, fetch_parts, outcome
 
 
+def supplier_note(numbers, limit=None):
+    prefix = "запросить поставщиков: "
+    note = prefix + ", ".join(numbers)
+    if limit is None or len(note) <= limit:
+        return note
+    shown = []
+    for index, number in enumerate(numbers):
+        remaining = len(numbers) - index - 1
+        candidate = prefix + ", ".join([*shown, number]) + f" (ещё {remaining})"
+        if len(candidate) > limit:
+            break
+        shown.append(number)
+    return prefix + ", ".join(shown) + f" (ещё {len(numbers) - len(shown)})"
+
+
 def collect(db, conversation, cfg):
     customer = db.get(Customer, conversation.customer_id) if conversation.customer_id else None
     manager = db.get(User, conversation.assignee_id) if conversation.assignee_id else None
@@ -271,7 +286,8 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None):
     }
     suppliers = [a.number for a in answers if a.kind in CHECK_SUPPLIERS]
     if suppliers:
-        manager["manager_note"] = "запросить поставщиков: " + ", ".join(suppliers)
+        manager["manager_note"] = supplier_note(suppliers)
+        manager["supplier_numbers"] = suppliers
     replies = []
     for code in result["templates"]:
         try:
