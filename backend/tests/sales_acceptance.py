@@ -1,4 +1,4 @@
-"""Synthetic 77-case acceptance fixture. The oracle is never an input to the assistant."""
+"""Synthetic multilingual acceptance fixture. The oracle is never an input to the assistant."""
 
 import json
 import re
@@ -226,11 +226,20 @@ async def run_case(case, adapter):
         good &= not r.get("manager_note") and r.get("not_found_numbers") == queries
     if i == 60:
         good &= "27.50" not in r["text"]
-    if i >= 65:
+    if 65 <= i <= 77:
         good &= acceptance_decisions(case, r, ctx["features"]["parts"])
     if i in (39, 63):
         good &= any(f["kind"] == "found" and f["value"] == (i == 63) for f in r["basis"]["facts"])
-    if i in (4, 21):
+    if i in (21, 25, 87, 88, 89) and r["kind"] == "options":
+        offered = {option["code"] for option in r["options"]}
+        good = bool(queries) and set(case["codes"]) <= offered and bool(offered & {"T33", "T61"})
+    if "expected_queries" in case:
+        expected = case["codes"][0]
+        good = queries == case["expected_queries"] and (
+            (r["kind"] == "template" and codes == {expected})
+            or (r["kind"] == "options" and r["options"][0]["code"] == expected)
+        )
+    if i == 4:
         good &= not queries
     if i == 61:
         good &= any(f["kind"] == "tracking" for f in r["basis"]["facts"])

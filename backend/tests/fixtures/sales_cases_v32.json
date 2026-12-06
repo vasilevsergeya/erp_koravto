@@ -621,5 +621,157 @@
       1,
       2
     ]
+  },
+  {
+    "id": 78,
+    "message": "Can you send me a quote for 97133-L1100?",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ],
+    "expected_queries": [
+      "97133L1100"
+    ]
+  },
+  {
+    "id": 79,
+    "message": "Could you send me the cost of 97133-L1100?",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ],
+    "expected_queries": [
+      "97133L1100"
+    ]
+  },
+  {
+    "id": 80,
+    "message": "Could you send me an offer for 97133-L1100 please",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ],
+    "expected_queries": [
+      "97133L1100"
+    ]
+  },
+  {
+    "id": 81,
+    "message": "Can you send me a quotation for 97133-L1100 and 97133-L1200",
+    "kind": "template",
+    "codes": [
+      "T61"
+    ],
+    "supplier_kinds": [
+      1,
+      1
+    ],
+    "expected_queries": [
+      "97133L1100",
+      "97133L1200"
+    ]
+  },
+  {
+    "id": 82,
+    "message": "Hi, I need 97133-L1100. Can you send it to Ghana and what is the total cost",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ],
+    "expected_queries": [
+      "97133L1100"
+    ]
+  },
+  {
+    "id": 83,
+    "message": "Do you send to Peru? I need 97133-L1100, how much is it",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ],
+    "expected_queries": [
+      "97133L1100"
+    ]
+  },
+  {
+    "id": 84,
+    "message": "Можете отправить 97133-L1100 в Казахстан? Сколько стоит?",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ],
+    "expected_queries": [
+      "97133L1100"
+    ]
+  },
+  {
+    "id": 85,
+    "message": "¿Pueden enviarme 97133-L1100 a México? ¿Cuánto cuesta?",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ],
+    "expected_queries": [
+      "97133L1100"
+    ]
+  },
+  {
+    "id": 86,
+    "message": "Pouvez-vous m'envoyer 97133-L1100 en France ? Quel est le prix ?",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ],
+    "expected_queries": [
+      "97133L1100"
+    ]
+  },
+  {
+    "id": 87,
+    "message": "Можете отправить передний бампер 86511-D9000 в Мексику?",
+    "kind": "template",
+    "codes": [
+      "T45"
+    ]
+  },
+  {
+    "id": 88,
+    "message": "¿Pueden enviar un parachoques delantero 86511-D9000 a México?",
+    "kind": "template",
+    "codes": [
+      "T45"
+    ]
+  },
+  {
+    "id": 89,
+    "message": "Pouvez-vous expédier un pare-chocs avant 86511-D9000 au Mexique ?",
+    "kind": "template",
+    "codes": [
+      "T45"
+    ]
   }
 ]

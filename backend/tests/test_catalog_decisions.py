@@ -118,3 +118,11 @@ def test_shipping_named_part_without_supplier_inquiry():
     ))
     result = asyncio.run(run_case(CASES[24], model))
     assert result["pass"], result
+
+
+@pytest.mark.parametrize("case", [case for case in CASES if "expected_queries" in case])
+def test_classified_price_always_queries_each_part(case):
+    model = AsyncMock()
+    model.response.return_value = output(decision(price_request="price"))
+    result = asyncio.run(run_case(case, model))
+    assert result["pass"], result

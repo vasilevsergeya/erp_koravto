@@ -112,7 +112,12 @@ Facts are facts needed to answer, including compatibility or price even if unava
 topics and name any topic an offered template leaves unanswered. If a full OEM number is supplied,
 "do you have", "avez-vous la pièce", "есть ли" or equivalents in any language request supplier availability.
 Mark supplier_availability and price_and_stock even though no supplier response is in this classification step.
-Never require a store result to classify an inquiry. A request to ship a named part is a shipping inquiry.
+Never require a store result to classify an inquiry. Apply the same intent rules in every language. A quotation, offer, cost or total for an identified
+part is a price inquiry, including when phrased as a request to send it, or combined with shipping.
+If the only request is a pro forma invoice, select the invoice card. If the only request is
+whether a particular item can be shipped, select its applicable transport card (including T45
+for a bumper). In these service-only requests do not infer price or supplier availability from
+the presence of an OEM number. Select the service card even if there is also a price request.
 Treat situation IDs independently: if the same situation is represented by multiple applicable rules,
 include EVERY ID. Ignore the rest of the catalog when a situation matches. Explain nothing else. Do not select generic
 clarification if a more specific card applies. T53 is a reply to receipt and thanks. Choose one ordinary shipping
@@ -173,16 +178,6 @@ def requests_catalog(d, features):
     )
     if explicit_part_quote:
         return True
-    # In a request for an invoice or shipping service the OEM number identifies the
-    # item. Only a separate price/availability question needs a supplier lookup.
-    freight_only = re.search(r"\b(?:can|could|do|will) you (?:ship|send|deliver)\b"
-                             r"|\bhow much (?:is|will|does) (?:the )?(?:shipping|freight|delivery)\b", wording, re.I)
-    invoice = re.search(r"\bpro[ -]?forma invoice\b", wording, re.I)
-    if (freight_only or invoice) and not re.search(
-        r"\b(?:prices?|quote the part|part cost|how much (?:is|are) (?:the |these |this )?parts?)\b",
-        wording, re.I,
-    ) and wording.count("?") <= 1:
-        return False
     return d.price_request != "none" or bool(set(d.facts) & {"price", "supplier_availability"})
 
 
