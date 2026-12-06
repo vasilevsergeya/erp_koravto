@@ -20,12 +20,14 @@ from app.core.security import hash_password, token_hash
 from app.core.settings import direct_secret, redis_client
 from app.main import app, websocket_authorized
 from app.models import Board, LoginSession, Message, Setting, User, WebhookEvent, now
+from tests.isolated_database import isolated_database
 
 
 @unittest.skipUnless(os.getenv("CRM_INTEGRATION_TEST") == "1", "Requires an isolated test database")
 class IntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.enterClassContext(isolated_database())
         cls.password = secrets.token_urlsafe(24)
         with SessionLocal() as db:
             db.add(
@@ -63,7 +65,6 @@ class IntegrationTests(unittest.TestCase):
         cls.client.close()
         cls.worker.terminate()
         cls.worker.wait(timeout=15)
-        redis_client.flushdb()  # Dedicated Redis database 15, asserted by selftest runner.
 
     def test_created_admin_requires_password_change_with_seven_character_minimum(self):
         email = "new-admin@example.invalid"
@@ -220,12 +221,14 @@ class IntegrationTests(unittest.TestCase):
             404,
         )
         self.assertEqual(self.client.post(path, json={"test": True}).status_code, 200)
+        message_id = secrets.token_hex(16)
+        channel_id = secrets.token_hex(16)
         payload = {
             "messages": [
                 {
-                    "messageId": "test-message",
-                    "channelId": "test-channel",
-                    "chatId": "12025550123",
+                    "messageId": message_id,
+                    "channelId": channel_id,
+                    "chatId": "12025550169",
                     "chatType": "whatsapp",
                     "status": "inbound",
                     "type": "text",
@@ -238,27 +241,23 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(self.client.post(path, json=payload).status_code, 200)
         for _ in range(40):
             with SessionLocal() as db:
-                pending = db.scalar(
-                    select(func.count())
-                    .select_from(WebhookEvent)
-                    .where(WebhookEvent.state == "pending")
-                )
-                count = db.scalar(
-                    select(func.count())
-                    .select_from(Message)
-                    .where(Message.external_id == "test-message")
-                )
-            if pending == 0 and count == 1:
+                states = db.scalars(
+                    select(WebhookEvent.state).where(WebhookEvent.payload == payload)
+                ).all()
+            if states == ["processed", "processed"]:
                 break
             time.sleep(0.25)
-        self.assertEqual(count, 1)
-        self.assertEqual(pending, 0)
+        self.assertEqual(states, ["processed", "processed"])
+        with SessionLocal() as db:
+            conversation_id = db.scalars(
+                select(Message.conversation_id).where(
+                    Message.channel_id == channel_id, Message.external_id == message_id
+                )
+            ).one()
         conversations = self.client.get("/api/conversations").json()
-        self.assertTrue(conversations)
-        messages = self.client.get(
-            "/api/conversations/" + conversations[0]["id"] + "/messages"
-        ).json()
-        self.assertEqual(messages[0]["text"], "Тест · العربية · 😀")
+        self.assertIn(conversation_id, [c["id"] for c in conversations])
+        messages = self.client.get(f"/api/conversations/{conversation_id}/messages").json()
+        self.assertEqual([m["text"] for m in messages], ["Тест · العربية · 😀"])
 
     def test_redis_outage_does_not_lose_webhook(self):
         with patch.object(redis_client, "ping", side_effect=RedisConnectionError()):

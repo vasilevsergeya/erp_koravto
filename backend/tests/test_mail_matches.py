@@ -18,6 +18,7 @@ from app.integrations.onec import OneCError
 from app.main import app
 from app.models import Conversation, Customer, CustomerIdentity, Message, uid
 from app.services import mail_matches as mm
+from tests.isolated_database import isolated_database
 
 
 class MailMatchTests(unittest.TestCase):
@@ -39,6 +40,10 @@ class MailMatchTests(unittest.TestCase):
     os.getenv("CRM_INTEGRATION_TEST") == "1", "Needs isolated PostgreSQL and Redis"
 )
 class MailMatchAcceptance(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.enterClassContext(isolated_database())
+
     async def test_whatsapp_badge_uses_only_correspondence_on_the_matching_card(self):
         direct, by_phone, different_card = [f"{uid()}@example.test" for _ in range(3)]
         phone = "+12025550123"
@@ -122,6 +127,7 @@ class MailMatchAcceptance(unittest.IsolatedAsyncioTestCase):
                 },
             ),
             patch.object(mail, "mailbox", mailbox),
+            patch.object(mm, "connection_settings", return_value=(("", "", ""), "off")),
             TestClient(
                 app, base_url=config().public_url, headers={"Origin": config().public_url}
             ) as client,
