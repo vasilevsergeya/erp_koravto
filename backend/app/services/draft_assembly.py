@@ -326,7 +326,7 @@ def select_reply(
         mentions_item = re.search(pattern, wording, re.I)
         catalog_glass = code == "T47" and answers and (
             re.search(r"\bglass\b", wording, re.I) or mentions_item
-            or any(re.search(r"\b(glass|windshield|windscreen)\b", a.description, re.I) for a in answers)
+            or any(re.match(r"GLASS\b", a.description.lstrip(), re.I) for a in answers)
         )
         if code not in cards or not (asks_transport and mentions_item or catalog_glass):
             continue

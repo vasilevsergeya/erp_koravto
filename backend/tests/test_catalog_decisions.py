@@ -152,3 +152,17 @@ def test_supplier_note_keeps_whole_numbers_and_counts_the_rest():
     assert shown.split(", ") == numbers[:len(shown.split(", "))]
     assert int(suffix[:-1]) == len(numbers) - len(shown.split(", "))
     assert supplier_note(numbers[:2], 100) == supplier_note(numbers[:2])
+
+
+@pytest.mark.parametrize("name,glass", [
+    ("GLASS ASSY-WINDSHIELD", True), ("SEAL-WINDSHIELD GLASS", False),
+    ("CHANNEL ASSY-DOOR GLASS", False), ("GUIDE-WINDSCREEN", False),
+])
+def test_catalog_name_suggests_only_glass_parts(name, glass):
+    from app.services.draft_assembly import Decision, features, select_reply
+    from app.services.ai_config import AIConfig
+
+    part = CatalogAnswer("SX10000001", CatalogKind.AVAILABLE, "27.50", name)
+    f = features([{"text": part.number, "kind": "text"}])
+    result = select_reply(Decision(**decision()), f, CARDS, {}, [part], {}, "", AIConfig())
+    assert ("T47" in result["templates"]) == glass
