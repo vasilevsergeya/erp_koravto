@@ -386,6 +386,8 @@ async def startup(ctx):
     from app.services.mail_jobs import run_mail_jobs
     ctx["gmail_task"] = asyncio.create_task(sync_gmail())
     ctx["gmail_jobs"] = asyncio.create_task(run_mail_jobs())
+    from app.shop.orders import maintenance_loop
+    ctx["store_orders"] = asyncio.create_task(maintenance_loop())
     ctx["shopify_task"] = asyncio.create_task(shopify_checkout_loop())
     ctx["mail_phone_tasks"] = [
         asyncio.create_task(phone_lookup_loop(ctx["redis"])) for _ in range(2)
@@ -393,6 +395,8 @@ async def startup(ctx):
 
 
 async def shutdown(ctx):
+    ctx["store_orders"].cancel()
+    await asyncio.gather(ctx["store_orders"], return_exceptions=True)
     ctx["gmail_jobs"].cancel()
     await asyncio.gather(ctx["gmail_jobs"], return_exceptions=True)
     ctx["gmail_task"].cancel()

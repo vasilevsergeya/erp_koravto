@@ -559,6 +559,9 @@ def merge_customer(
         .values(customer_id=target.id)
     )
     db.execute(update(ShopifyCheckout).where(ShopifyCheckout.customer_id == source.id).values(customer_id=target.id))
+    from app.shop.models import Entry, Order, Refund
+    for record in (Order, Entry, Refund):
+        db.execute(update(record).where(record.customer_id == source.id).values(customer_id=target.id))
     for link in db.scalars(
         select(CustomerOneCLink).where(CustomerOneCLink.customer_id == source.id)
     ):

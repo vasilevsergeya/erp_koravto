@@ -1,0 +1,199 @@
+"""Internal-only adapter to the pinned korean.parts carrier and payment libraries."""
+
+import json
+import re
+import sqlite3
+import time
+from decimal import Decimal
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, HTTPException
+from pydantic import ValidationError
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+
+def settings():
+    try:
+        return json.loads(Path("/provider/provider.json").read_text())
+    except (OSError, ValueError):
+        raise HTTPException(503, "Provider configuration unavailable") from None
+
+
+@app.get("/health")
+def health():
+    from importlib import import_module
+
+    settings()
+    for module in ("packing_service", "payments"):
+        import_module(module)
+    return {"ok": True}
+
+
+@app.get("/destinations")
+def destinations():
+    from shipping import NO_POSTAL, STATE_REQUIRED
+    from shipping_destinations import checkout_country_codes
+
+    return dict(
+        countries=checkout_country_codes(),
+        no_postal=sorted(NO_POSTAL),
+        states=sorted(STATE_REQUIRED),
+    )
+
+
+@app.post("/rates")
+def rates(data: dict):
+    from ddp_checkout import quote_duties
+    from packing_service import public_packing, quote_packed
+    from shipping import RecipientAddress, ShippingError
+    from shipping_destinations import checkout_country_codes
+
+    cfg = settings()
+    try:
+        address = RecipientAddress.model_validate(data["address"])
+    except ValidationError:
+        raise HTTPException(
+            422,
+            "Check the country, postal code and state. Enter the address in English.",
+        ) from None
+    if address.country_code not in checkout_country_codes():
+        raise HTTPException(422, "FedEx does not serve this destination")
+    items, packages = [], []
+    for line in data["items"]:
+        ident = line["kind"] + ":" + line["number"]
+        items.append(
+            dict(
+                product_id=ident,
+                part_number=line["number"],
+                title=line["name"],
+                quantity=line["qty"],
+                price=str(Decimal(line["price"]) / 100),
+            )
+        )
+        packages.append(
+            dict(
+                product_id=ident,
+                net_weight_kg=line["weight"],
+                dimensions_cm={k: line[k] for k in ("length", "width", "height")},
+            )
+        )
+    with sqlite3.connect("/tmp/packing.sqlite") as db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS packing_rate_cache(cache_key TEXT PRIMARY KEY, expires_at INTEGER,value_json TEXT)"
+        )
+        db.execute("""CREATE TABLE IF NOT EXISTS packing_analysis(partner_id INTEGER,cart_quote_id TEXT,
+                      created_at INTEGER,input_json TEXT,result_json TEXT,exchanges_json TEXT)""")
+        db.execute(
+            "DELETE FROM packing_analysis WHERE created_at < ?", (time.time() - 3600,)
+        )
+    try:
+        options = quote_packed(
+            cfg["shipping"],
+            address,
+            items,
+            cfg["partner"],
+            {"weight_source": "catalog", "packages": packages},
+        )
+    except ShippingError:
+        raise HTTPException(
+            422, "No FedEx rate available. Check the address or request a manual quote."
+        ) from None
+    units = [i for i in items for _ in range(i["quantity"])]
+    snapshot = {
+        "items": units,
+        "currency": "USD",
+        "total": sum(Decimal(i["price"]) for i in units),
+    }
+    duties = quote_duties(cfg["duties"].get(address.country_code), snapshot, options)
+    return [
+        dict(
+            code=o["service_code"],
+            name=o["service_name"],
+            freight=int(Decimal(o["amount"]) * 100),
+            duties=int(Decimal(d["amount"]) * 100) if d else 0,
+            date=o.get("estimated_delivery_date"),
+            packing=public_packing(o["packing_result"]),
+        )
+        for o, d in zip(options, duties)
+    ]
+
+
+@app.post("/payment/{action}")
+def payment(action: str, data: dict):
+    from payments import (
+        PayPal,
+        PaymentError,
+        payment_payload,
+        validate_order,
+        verified_capture,
+    )
+    import uuid
+
+    cfg = settings()["paypal"]
+    api = PayPal(cfg)
+    order = {
+        "id": data["id"],
+        "number": "ERP-" + data["id"],
+        "currency": "USD",
+        "total": format(Decimal(data["due"]) / 100, ".2f"),
+        "full_name": data["name"],
+        "shipping_json": json.dumps({"address": data["address"]}),
+    }
+    remote_id = data.get("paypal_id")
+    record = {"return_url": data["return_url"], "paypal_order_id": remote_id}
+
+    def key(operation):
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, order["number"] + "/" + operation))
+
+    try:
+        if action == "start" and not remote_id:
+            remote = api.request(
+                "POST",
+                "/v2/checkout/orders",
+                payment_payload(order, record),
+                key("create"),
+            )
+            remote_id = remote.get("id", "")
+            record["paypal_order_id"] = remote_id
+        else:
+            if not remote_id or not re.fullmatch(r"[A-Za-z0-9]{1,40}", remote_id):
+                raise HTTPException(409, "Payment not started")
+            remote = api.request("GET", "/v2/checkout/orders/" + remote_id)
+        validate_order(remote, order, record)
+        if action == "capture" and remote.get("status") == "APPROVED":
+            remote = api.request(
+                "POST",
+                "/v2/checkout/orders/" + remote_id + "/capture",
+                {},
+                key("capture"),
+            )
+        capture = verified_capture(order, record, remote, api)
+        href = next(
+            (
+                x["href"]
+                for x in remote.get("links", [])
+                if x.get("rel") in ("approve", "payer-action")
+            ),
+            None,
+        )
+        if href:
+            url = urlsplit(href)
+            if url.scheme != "https" or url.hostname not in (
+                "www.paypal.com",
+                "www.sandbox.paypal.com",
+            ):
+                raise HTTPException(502, "Unexpected payment approval address")
+        return {
+            "id": remote_id,
+            "approval_url": href,
+            "state": remote.get("status"),
+            "capture_id": capture["id"]
+            if capture and capture["status"] == "COMPLETED"
+            else None,
+        }
+    except PaymentError:
+        raise HTTPException(
+            502, "PayPal could not confirm the payment. Please try again."
+        ) from None

@@ -1,0 +1,50 @@
+@font-face {
+  font-family: "KP Display";
+  src: url("./kp-display-latin.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Source Sans 3";
+  src: url("./source-sans-3-latin-400.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Source Sans 3";
+  src: url("./source-sans-3-latin-600.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Source Sans 3";
+  src: url("./source-sans-3-latin-700.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+}
+
+:root {
+  --kp-ink: #222222;
+  --kp-text: #555555;
+  --kp-muted: #6b6b6b;
+  --kp-paper: #ffffff;
+  --kp-bg: #f0f0f0;
+  --kp-line: rgba(0, 0, 0, .12);
+  --kp-accent: #d8232f;
+  --kp-accent-dark: #b01c26;
+  --kp-link: #c81e29;
+  --kp-tag: #f6c21c;
+  --kp-tag-ink: #1c1c1c;
+  --kp-ok: #1e7a3c;
+  --kp-photo: #e9e9e9;
+  --kp-font-display: "KP Display", "Century Gothic", sans-serif;
+  --kp-font-body: "Source Sans 3", "Segoe UI", system-ui, sans-serif;
+  --kp-wrap: 1180px;
+}

@@ -40,26 +40,30 @@ def import_renault(catalog: Path, source: Path):
             grouped = db.execute("SELECT COUNT(DISTINCT part_number) FROM fitment").fetchone()[0]
             if not expected or grouped != expected:
                 raise ValueError("Missing or ambiguous Renault article/model data")
+            if not any(r[1]=="stock_qty" for r in db.execute("PRAGMA table_info(articles)")):
+                db.execute("ALTER TABLE articles ADD COLUMN stock_qty INTEGER CHECK(stock_qty>=0)")
+            stock_column = "d.stock" if any(r[1]=="stock" for r in db.execute("PRAGMA epc.table_info(details)")) else "NULL"
             db.execute("INSERT INTO nomenclature_types VALUES ('RENAULT') ON CONFLICT(code) DO NOTHING")
-            db.execute("""
+            db.execute(f"""
                 WITH model_info AS (
                     SELECT f.part_number, COUNT(*) AS n, MAX(m.year) AS newest
                     FROM fitment f JOIN models m ON f.model_id=m.id GROUP BY f.part_number
                 )
                 INSERT INTO articles (
                     part_number, nomenclature_type, english_name, price_krw, sale_price_usd,
-                    net_weight_kg, cube_volume_cm3, length_cm, width_cm, height_cm, model_count, newest_year
+                    net_weight_kg, cube_volume_cm3, length_cm, width_cm, height_cm, model_count, newest_year, stock_qty
                 )
                 SELECT d.part_no, 'RENAULT', d.part_name, d.price_krw, d.sale_price_usd, d.max_weight_kg,
                        d.volume_ccm, cube_side(d.volume_ccm), cube_side(d.volume_ccm), cube_side(d.volume_ccm),
-                       i.n, i.newest FROM epc.details d JOIN model_info i ON i.part_number=d.part_no
+                       i.n, i.newest, {stock_column} FROM epc.details d JOIN model_info i ON i.part_number=d.part_no
                 WHERE true
                 ON CONFLICT(part_number, nomenclature_type) DO UPDATE SET
                     english_name=excluded.english_name, price_krw=excluded.price_krw,
                     sale_price_usd=excluded.sale_price_usd, net_weight_kg=excluded.net_weight_kg,
                     cube_volume_cm3=excluded.cube_volume_cm3, length_cm=excluded.length_cm,
                     width_cm=excluded.width_cm, height_cm=excluded.height_cm,
-                    model_count=excluded.model_count, newest_year=excluded.newest_year
+                    model_count=excluded.model_count, newest_year=excluded.newest_year,
+                    stock_qty=COALESCE(excluded.stock_qty,articles.stock_qty)
             """)
             db.execute("""
                 DELETE FROM article_models WHERE nomenclature_type='RENAULT'

@@ -58,7 +58,7 @@ services:
       timeout: 10s
       retries: 3
       start_period: 90s
-    networks: [frontend, backend]
+    networks: [frontend, backend, shop-provider]
   worker:
     <<: *common
     image: koravto-crm-api:${CRM_RELEASE:-current}
@@ -73,7 +73,17 @@ services:
       api: {condition: service_started}
       postgres: {condition: service_healthy}
       redis: {condition: service_healthy}
-    networks: [backend]
+    networks: [backend, shop-provider]
+  shop-provider:
+    <<: *common
+    build: ../integrations/shop
+    mem_limit: 192m
+    volumes: ["../data/secrets/shop:/provider:ro"]
+    tmpfs: ["/tmp:size=48m"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [shop-provider]
   assistant:
     <<: *common
     image: koravto-crm-api:${CRM_RELEASE:-current}
@@ -198,3 +208,4 @@ secrets:
 networks:
   frontend:
   backend:
+  shop-provider:

@@ -48,6 +48,7 @@ import "@mantine/core/styles.css";
 import "./i18n";
 import "./style.css";
 import { CatalogModels, Nomenclature, NomenclatureCount } from "./Nomenclature";
+import { StoreAdmin } from "./StoreAdmin";
 import { ShopifyCheckouts } from "./ShopifyCheckouts";
 import { GmailSettings } from "./GmailSettings";
 
@@ -650,6 +651,8 @@ const databasePages = [
 function workspacePage() {
   const catalogPage = databasePages.find(item => item.path === location.pathname);
   if (catalogPage) return catalogPage.id;
+  if (location.pathname === "/store/orders") return "storeOrders";
+  if (location.pathname === "/store/settings") return "storeSettings";
   if (location.pathname === "/reports/sales") return "salesSummary";
   if (location.pathname === "/assistant-training") return "assistantTraining";
   if (location.pathname === "/abandoned-checkouts") return "shopifyCheckouts";
@@ -975,6 +978,13 @@ function Workspace({
               )}
             </button>
           ))}
+          <Menu position="right-start" withinPortal shadow="sm"><Menu.Target>
+            <button type="button" className={"sales-nav-trigger"+(page.startsWith("store")?" active":"")} aria-label={t("storeMenu")}>
+              <ShoppingCart size={19}/><span className="nav-text">{t("storeMenu")}</span><ChevronDown size={15}/>
+            </button></Menu.Target><Menu.Dropdown>
+            {user.role==="admin" && <Menu.Item onClick={()=>{history.pushState({},"","/store/settings");setPage("storeSettings")}}>{t("settings")}</Menu.Item>}
+            <Menu.Item onClick={()=>{history.pushState({},"","/store/orders");setPage("storeOrders")}}>{t("storeOrders")}</Menu.Item>
+          </Menu.Dropdown></Menu>
           {user.role === "admin" && (
             <Menu position="right-start" withinPortal shadow="sm">
               <Menu.Target>
@@ -1074,6 +1084,8 @@ function Workspace({
           )}
           {page === "inbox" || page === "mail" ? (
             <Inbox key={page} user={user} mail={page === "mail"} />
+          ) : page === "storeOrders" || (page === "storeSettings" && user.role==="admin") ? (
+            <StoreAdmin settings={page==="storeSettings"} isAdmin={user.role==="admin"}/>
           ) : page === "nomenclature" ? (
             <Nomenclature />
           ) : page === "catalogModels" ? (

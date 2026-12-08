@@ -37,6 +37,7 @@ from app.api import (
     team_admin,
     webhooks,
 )
+from app.shop import api as shop
 from app.core.config import config
 from app.core.db import SessionLocal, engine
 from app.core.logging import configure_logging
@@ -63,6 +64,8 @@ app = FastAPI(
     lifespan=lifespan,
 )
 for router in (
+    shop.router,
+    shop.admin,
     auth.router,
     settings.router,
     parts_pricing.router,
@@ -151,7 +154,8 @@ async def protect_and_log(request: Request, call_next):
 @app.exception_handler(RequestValidationError)
 async def invalid_input(request, error):
     # Pydantic input values can contain passwords: never include them in the response.
-    return JSONResponse({"detail": "Проверьте заполнение полей"}, status_code=422)
+    detail = "Check the form fields" if request.url.path.startswith("/api/shop/") else "Проверьте заполнение полей"
+    return JSONResponse({"detail": detail}, status_code=422)
 
 
 @app.get("/health", include_in_schema=False)
