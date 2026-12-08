@@ -1,7 +1,9 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
+  Autocomplete,
   Button,
   Checkbox,
   Group,
@@ -368,9 +370,34 @@ export function TemplateAdmin() {
   );
 }
 
+export function OrderNumberInput({ orderNumbers, value, onChange }: {
+  orderNumbers: string[];
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const { t } = useTranslation("v1");
+  return (
+    <Autocomplete
+      label={t("orderNumber")}
+      placeholder={t("orderHint")}
+      required
+      value={value}
+      onChange={onChange}
+      data={orderNumbers}
+      comboboxProps={{ withinPortal: true, zIndex: 400 }}
+      filter={({ options, search }) => {
+        if (orderNumbers.includes(search)) return options;
+        const query = search.trim().toLowerCase();
+        return options.filter((o) => "value" in o && o.value.toLowerCase().includes(query));
+      }}
+    />
+  );
+}
+
 export function TemplateFill({
   item,
   conversation,
+  orderNumbers,
   sourceLanguage,
   onInsert,
   onClose,
@@ -378,16 +405,13 @@ export function TemplateFill({
 }: {
   item: Edition;
   conversation: Conversation;
+  orderNumbers: string[];
   sourceLanguage: string;
   lockLanguage: boolean;
   onInsert: (value: string, language: string, proof:string) => void;
   onClose: () => void;
 }) {
-  const [values, setValues] = useState<Values>(
-    conversation.order_numbers.length === 1
-      ? { order_no: conversation.order_numbers[0] }
-      : {},
-  );
+  const [values, setValues] = useState<Values>({});
   const [groups, setGroups] = useState<Values[][]>(item.groups.map(() => [{}])),
     [dateMode, setDateMode] = useState("date");
   const [error, setError] = useState(""),
@@ -395,6 +419,14 @@ export function TemplateFill({
     [language, setLanguage] = useState(sourceLanguage || "en");
   const [proof,setProof]=useState("");
   const [preview, setPreview] = useState<string | null>(null);
+  // Until edited, the default follows the 1C response even when it arrives after opening.
+  function withOrderDefault(fields: Values, keys: string[]) {
+    return keys.includes("order_no") ? { order_no: orderNumbers[0] ?? "", ...fields } : fields;
+  }
+  const filledValues = withOrderDefault(values, item.fields);
+  const filledGroups = groups.map((rows, g) =>
+    rows.map((row) => withOrderDefault(row, item.groups[g])),
+  );
   function scalar(k: string, v: string) {
     setPreview(null);
     setValues((a) => ({ ...a, [k]: v }));
@@ -415,6 +447,8 @@ export function TemplateFill({
         required: k !== "description",
         error: k !== "description" && !value ? "Заполните поле" : undefined,
       };
+    if (k === "order_no")
+      return <OrderNumberInput key={k} orderNumbers={orderNumbers} value={value} onChange={(v) => set(k, v)} />;
     if (k === "ship_day")
       return (
         <Select
@@ -428,7 +462,6 @@ export function TemplateFill({
       <TextInput
         key={k}
         {...props}
-        list={k === "order_no" ? "template-orders" : undefined}
         onChange={(e) => set(k, e.currentTarget.value)}
       />
     );
@@ -440,8 +473,8 @@ export function TemplateFill({
       const payload = {
         version: item.version,
         conversation_id: conversation.id,
-        values,
-        groups,
+        values: filledValues,
+        groups: filledGroups,
         language,
       };
       const r = await api<{ text: string; template_proof:string }>(
@@ -449,6 +482,9 @@ export function TemplateFill({
         "POST",
         payload,
       );
+      // Keep the displayed order consistent with the preview if the snapshot refreshes.
+      setValues(payload.values);
+      setGroups(payload.groups);
       setProof(r.template_proof);
       setPreview(r.text);
     } catch (e) {
@@ -464,7 +500,7 @@ export function TemplateFill({
       onClose={onClose}
       title={item.code + " · " + item.title}
     >
-      <div className="template-form">
+      <fieldset className="template-form template-fill" disabled={busy}>
         {item.review && <Alert color="yellow">Проверить · {item.review}</Alert>}
         <details>
           <summary>Когда применять и английский эталон</summary>
@@ -473,11 +509,6 @@ export function TemplateFill({
           {item.manager_note && <p>Отметка менеджеру · {item.manager_note}</p>}
           <pre>{item.body}</pre>
         </details>
-        <datalist id="template-orders">
-          {conversation.order_numbers.map((n) => (
-            <option key={n} value={n} />
-          ))}
-        </datalist>
         {item.fields.map((k) =>
           k === "date_or_days" ? (
             <div key={k}>
@@ -498,7 +529,7 @@ export function TemplateFill({
               {entry(dateMode, values, scalar)}
             </div>
           ) : (
-            entry(k, values, scalar)
+            entry(k, filledValues, scalar)
           ),
         )}
         {item.groups.map((keys, g) => (
@@ -508,7 +539,7 @@ export function TemplateFill({
                 ? ["Готовые позиции", "Недоступные позиции"][g]
                 : "Позиции"}
             </legend>
-            {groups[g].map((row, i) => (
+            {filledGroups[g].map((row, i) => (
               <div className="template-item" key={i}>
                 {keys.map((k) =>
                   entry(k, row, (name, v) =>
@@ -572,7 +603,7 @@ export function TemplateFill({
             Вставить в редактор
           </Button>
         )}
-      </div>
+      </fieldset>
     </Modal>
   );
 }

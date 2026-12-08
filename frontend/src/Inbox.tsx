@@ -821,6 +821,11 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
   const c = current.data;
   const replyParent = quoted || [...allMessages].reverse().find(m => m.mail && !m.is_private_note && !m.deleted);
   const onec = customer.data;
+  // 1C returns realizations by document date, newest first. Keep that order across duplicates.
+  const orderNumbers = useMemo(() => [...new Set([
+    ...(onec?.clients.flatMap((client) => client.realizations) ?? []),
+    ...(c?.order_numbers ?? []),
+  ].map((number) => number.trim()).filter(Boolean))], [onec?.clients, c?.order_numbers]);
   const displayName = c?.display_name || c?.name || c?.phone;
   function openCard() {
     if (narrow) {
@@ -1738,6 +1743,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                 <QuickReplyPicker
                   key={"quick-replies:" + c.id}
                   conversation={c}
+                  orderNumbers={orderNumbers}
                   text={message}
                   sourceLanguage={sourceLanguage}
                   onInsert={(value, language, proof, inserted) => {
