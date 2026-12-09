@@ -35,10 +35,9 @@ from app.models import (
 )
 from app.services.ai import (
     current,
+    enqueue_draft,
     latest_inbound,
     month_spend,
-    source_hash,
-    supersede,
 )
 from app.services.ai_config import BASE_PROMPT, AIConfig, config_version, settings
 from app.services.dialog_languages import Language, client_language, manager_language, source_for_send
@@ -320,7 +319,9 @@ async def _draft(conversation_id, user, db):
     row = db.scalar(
         select(AIDraft)
         .where(AIDraft.conversation_id == conversation_id)
-        .order_by(AIDraft.created_at.desc(), AIDraft.id.desc())
+        .order_by(
+            (AIDraft.decision == "pending").desc(), AIDraft.created_at.desc(), AIDraft.id.desc()
+        )
         .limit(1)
     )
     from app.services.sales_script import general_approved
@@ -347,18 +348,7 @@ def regenerate(conversation_id: str, user=Depends(writer), db: Session = Depends
         raise HTTPException(400, "Ключ OpenAI не настроен")
     if not settings(db).enabled or conversation.ai_mode == "off":
         raise HTTPException(409, "AI выключен")
-    supersede(db, conversation_id, "regenerated")
-    generation = (
-        db.scalar(select(func.max(AIDraft.generation)).where(AIDraft.inbound_id == inbound.id)) or 0
-    ) + 1
-    row = AIDraft(
-        conversation_id=conversation_id,
-        inbound_id=inbound.id,
-        generation=generation,
-        source_hash=source_hash(inbound),
-        policy={"manual_requested": True},
-    )
-    db.add(row)
+    row = enqueue_draft(db, inbound, manual=True)
     db.commit()
     emit("ai.changed", conversations=[conversation_id])
     return describe(row)

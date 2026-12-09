@@ -200,7 +200,7 @@ class AIAcceptance(unittest.TestCase):
             )
             db.add(m)
             db.flush()
-            queue_inbound(db, c, m)
+            queue_inbound(db, c.id)
             db.flush()
             self.did = db.scalar(select(AIDraft.id).where(AIDraft.inbound_id == m.id))
             put_setting(db, "ai.config", self.cfg.model_dump(), False, self.user)
@@ -351,6 +351,21 @@ class AIAcceptance(unittest.TestCase):
             self.assertEqual(embed.call_count, 1)
         with SessionLocal() as db:
             self.assertEqual(len(db.get(ApprovedExample, example).embedding), 1536)
+
+    def test_draft_panel_prefers_pending_generation_over_newer_cancelled_history(self):
+        with SessionLocal.begin() as db:
+            cancelled = AIDraft(
+                conversation_id=self.cid, inbound_id=self.mid, generation=2,
+                state="generating", decision="superseded", reason="new_message",
+            )
+            db.add(cancelled)
+            db.flush()
+            cancelled_id = cancelled.id
+        path = f"/api/conversations/{self.cid}/draft"
+        self.assertEqual(self.client.get(path).json()["item"]["id"], self.did)
+        with SessionLocal.begin() as db:
+            db.get(AIDraft, self.did).decision = "superseded"
+        self.assertEqual(self.client.get(path).json()["item"]["id"], cancelled_id)
 
     def test_manual_regeneration_with_human_flag_requires_manager_send(self):
         self.configure(modes={**self.cfg.modes, "shipping": ["auto", "auto"]})
@@ -535,7 +550,7 @@ class AIAcceptance(unittest.TestCase):
                 )
                 db.add(m)
                 db.flush()
-                queue_inbound(db, c, m)
+                queue_inbound(db, c.id)
                 db.commit()
             return output(classification())
 
