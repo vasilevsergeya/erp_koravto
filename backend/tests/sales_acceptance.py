@@ -22,6 +22,9 @@ for card in json.loads((DATA / "replies_v32_changes.json").read_text()):
 for card in json.loads((DATA / "replies_decisions_26_28.json").read_text()):
     code = card["code"]
     CARDS[code] = {**card, "version": CARDS.get(code, {}).get("version", 0) + 1}
+for card in json.loads((DATA / "replies_decisions_30_32.json").read_text()):
+    code = card["code"]
+    CARDS[code] = {**card, "version": CARDS.get(code, {}).get("version", 0) + 1}
 CARDS = {k: v for k, v in CARDS.items() if v["mode"] in ("fact", "base")}
 SCRIPT = json.loads((DATA / "sales_script_v1.json").read_text())
 
@@ -223,7 +226,7 @@ async def run_case(case, adapter):
     if i in (36, 37, 55, 56):
         good &= "FILTER" in r["text"] and {36:"299.00",37:"300.00",55:"100.00",56:"100.00"}[i] in r["text"]
     if i in (39, 63):
-        good &= not r.get("manager_note") and r.get("not_found_numbers") == queries
+        good &= r.get("supplier_numbers") == queries and r.get("not_found_numbers") == queries
     if i == 60:
         good &= "27.50" not in r["text"]
     if 65 <= i <= 77:
@@ -296,7 +299,7 @@ def acceptance_decisions(case, result, numbers):
             return False
         if not all(result["basis"]["template_titles"].get(k) for k in offered):
             return False
-    wanted = [n for n, k in zip(numbers, kinds) if k in (3, 4, 6)]
+    wanted = [n for n, k in zip(numbers, kinds) if k in (3, 4, 5, 6)]
     if result.get("manager_note", "") != ("запросить поставщиков: " + ", ".join(wanted) if wanted else ""):
         return False
     for field, kind in [("catalog_error_numbers", 6), ("not_found_numbers", 5)]:
@@ -314,12 +317,12 @@ def acceptance_decisions(case, result, numbers):
     if len(listed) != len(numbers):
         return False
     texts = ("available from our suppliers", "currently not available from Hyundai", "most likely not available",
-             "we need to check availability", "not available on the Korean domestic market", "we will check the price and availability")
+             "we need to check availability", "not found in our catalogs, we will check with our suppliers", "we will check the price and availability")
     if not all(n in line and texts[k-1] in line and ("USD " in line) == (k <= 4)
                for n, k, line in zip(numbers, kinds, listed, strict=True)):
         return False
     phrases = CARDS["T61"]["body"].splitlines()[-6:]
-    include = (any(k <= 4 for k in kinds), 1 in kinds, bool({3,4,6}.intersection(kinds)), 2 in kinds, 5 in kinds, 1 in kinds)
+    include = (any(k <= 4 for k in kinds), 1 in kinds, bool({3,4,5,6}.intersection(kinds)), 2 in kinds, 5 in kinds, 1 in kinds)
     return body.splitlines()[body.splitlines().index(listed[-1]) + 1:] == [p for p, yes in zip(phrases, include) if yes]
 
 

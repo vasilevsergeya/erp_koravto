@@ -1,0 +1,38 @@
+[
+  {
+    "code": "T61",
+    "title": "Price and availability by part number",
+    "kind": "Наличие и цена",
+    "trigger": "вопрос",
+    "when": "В блоке два и более полных номера и запрос цены или наличия.",
+    "fact": "Для каждого номера код определяет один из шести видов. Общий отказ даёт вид 6 для каждого номера.",
+    "manager_note": "",
+    "review": "",
+    "active": true,
+    "unless": "Один номер, запрет или отсутствие запроса цены и наличия.",
+    "mode": "fact",
+    "rules": [
+      "20",
+      "21"
+    ],
+    "body": "Hello!\nThank you for your request.\n• [PART NUMBER] — [DESCRIPTION] — USD [PRICE], available from our suppliers in Korea\n• [PART NUMBER] — [DESCRIPTION] — USD [PRICE], currently not available from Hyundai Mobis or its dealers in Korea\n• [PART NUMBER] — [DESCRIPTION] — USD [PRICE], most likely not available at warehouses in Korea at the moment, but we will check with our suppliers\n• [PART NUMBER] — [DESCRIPTION] — USD [PRICE], we need to check availability with our suppliers in Korea\n• [PART NUMBER] — not found in our catalogs, we will check with our suppliers\n• [PART NUMBER] — we will check the price and availability\nPrices exclude shipping and import duties.\nWe order available parts from our suppliers in Korea after your order. They normally take 5–10 business days to reach our warehouse, and the delivery time starts on the day we ship.\nWe will write to you here with the result of the check within 2 business days.\nFor parts that are currently not available, we can look for a used original part with the same number or check by your VIN whether Mobis lists a replacement part number.\nIf you have the VIN of the vehicle, please send it: it will help us identify the parts we could not find in our catalogs.\nPlease confirm which parts you need, and we will send you a link to the product or a PayPal invoice.\n"
+  },
+  {
+    "code": "T62",
+    "title": "Part number not found — we will check with suppliers",
+    "kind": "Наличие и цена",
+    "trigger": "вопрос",
+    "when": "Один полный номер не найден в проверенных каталогах. Требуется запрос поставщикам.",
+    "fact": "Renault подтвердил отсутствие номера. Для номера без точки оба запроса Mobis успешны, у обеих марок нет цены и магазинов.",
+    "manager_note": "запросить поставщиков",
+    "review": "",
+    "active": true,
+    "unless": "Любая ошибка, отсутствие цены при наличии магазинов или ответ Renault с карточкой без цены.",
+    "mode": "fact",
+    "rules": [
+      "20",
+      "21"
+    ],
+    "body": "Hello!\nThank you for your request.\n\nWe could not find [PART NUMBER] in our catalogs. We will check it with our suppliers and write to you here with the result within 2 business days.\n\nIf you have the VIN of the vehicle, please send it: it will help us identify the part.\n"
+  }
+]

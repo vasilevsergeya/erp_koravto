@@ -119,7 +119,7 @@ class CatalogKind(IntEnum):
 
 
 SINGLE_TEMPLATE = dict(zip(CatalogKind, ("T33", "T34", "T60", "T59", "T62", "T63"), strict=True))
-CHECK_SUPPLIERS = {CatalogKind.LIKELY_UNAVAILABLE, CatalogKind.CHECK_STOCK, CatalogKind.CHECK_PRICE}
+CHECK_SUPPLIERS = {CatalogKind.LIKELY_UNAVAILABLE, CatalogKind.CHECK_STOCK, CatalogKind.NOT_FOUND, CatalogKind.CHECK_PRICE}
 
 
 @dataclass(frozen=True)
