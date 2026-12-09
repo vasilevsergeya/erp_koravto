@@ -584,6 +584,11 @@ def select_reply(
     return result("generate")
 
 
+def catalog_list_text(header, items, phrases):
+    blocks = ["\n".join(header), "\n".join(items), *phrases]
+    return "\n\n".join(filter(None, blocks)) + "\n"
+
+
 def template_reply(card, answers, tracking, name):
     if card["code"] == "T61":
         header, rows, phrases = catalog_list_layout(card["body"])
@@ -594,9 +599,8 @@ def template_reply(card, answers, tracking, name):
             CatalogKind.NOT_FOUND in kinds, CatalogKind.AVAILABLE in kinds,
         )
         items = [render(SINGLE_TEMPLATE[a.kind], rows[a.kind - 1], a.slots(), []) for a in answers]
-        blocks = ["\n".join(header), "\n".join(items)]
-        blocks.extend(phrase for phrase, include in zip(phrases, conditions, strict=True) if include)
-        body = "\n\n".join(filter(None, blocks)) + "\n"
+        included = [phrase for phrase, include in zip(phrases, conditions, strict=True) if include]
+        body = catalog_list_text(header, items, included)
         if name and body.startswith("Hello!"):
             body = "Hello " + name + "!" + body[len("Hello!"):]
         return body

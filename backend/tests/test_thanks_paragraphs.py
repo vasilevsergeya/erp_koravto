@@ -13,7 +13,7 @@ from app.core.db import SessionLocal
 from app.core.settings import put_setting
 from app.models import QuickReply, QuickReplyRevision, Setting
 from app.services.ai_config import AIConfig
-from app.services.draft_assembly import Decision, features, select_reply, template_reply
+from app.services.draft_assembly import catalog_list_text, Decision, features, select_reply, template_reply
 from app.services.reply_templates import layout, render
 from app.services.sales_drafts import assemble
 from app.services.supplier_facts import CatalogAnswer, CatalogKind
@@ -65,7 +65,7 @@ def test_single_t61_item(kind):
 
 
 def test_list_with_no_matching_followup_phrase():
-    # A list with no facts has neither a bullet nor a follow-up paragraph.
+    assert catalog_list_text(["Hello!", "Thank you."], ["• A", "• B"], []) == "Hello!\nThank you.\n\n• A\n• B\n"
     assert template_reply(NEW["T61"], [], {}, "") == "Hello!\nThank you for your request.\n"
 
 
@@ -180,7 +180,7 @@ def test_migration_round_trip():
 
 @pytest.mark.skipif(os.getenv("CRM_INTEGRATION_TEST") != "1", reason="isolated PostgreSQL")
 def test_last_outbound_tracks_sent_edition():
-    from app.models import AIDraft, Conversation, Message, now
+    from app.models import AIDraft, Conversation, Message, now, uid
     from app.services.sales_drafts import collect
     from tests.test_bilingual_dialogs import BilingualAcceptance
     from datetime import timedelta
@@ -191,7 +191,7 @@ def test_last_outbound_tracks_sent_edition():
         with SessionLocal() as db:
             conversation = db.get(Conversation, setup.cid)
             draft = db.get(AIDraft, setup.did)
-            sent = Message(conversation_id=setup.cid, channel_id=conversation.channel_id,
+            sent = Message(external_id=uid(), conversation_id=setup.cid, channel_id=conversation.channel_id,
                            direction="out", author_type="manager", body="Synthetic", status="sent")
             db.add(sent)
             db.flush()
@@ -199,14 +199,14 @@ def test_last_outbound_tracks_sent_edition():
             draft.policy = {"kind": "options", "basis": {"templates": {"T65": 1, "T66": 1}}}
             draft.decision_input = {"option_code": "T65"}
             db.flush()
-            db.add(Message(conversation_id=setup.cid, channel_id=conversation.channel_id, direction="out",
+            db.add(Message(external_id=uid(), conversation_id=setup.cid, channel_id=conversation.channel_id, direction="out",
                            author_type="manager", body="https://www.trustpilot.com/review/example.invalid",
                            status="sent", created_at=now()-timedelta(days=40)))
             db.flush()
             ctx = collect(db, conversation, AIConfig())
             assert ctx["review_sent"]
             assert ctx["last_reply_was_thanks"] and not ctx["block"]
-            db.add(Message(conversation_id=setup.cid, channel_id=conversation.channel_id, direction="out",
+            db.add(Message(external_id=uid(), conversation_id=setup.cid, channel_id=conversation.channel_id, direction="out",
                            author_type="manager", body="Unrelated", status="sent", created_at=now()+timedelta(seconds=5)))
             db.flush()
             assert not collect(db, conversation, AIConfig())["last_reply_was_thanks"]
