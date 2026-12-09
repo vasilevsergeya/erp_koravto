@@ -157,6 +157,19 @@ def test_migration_round_trip():
         assert {k:(v,s) for k,v,b,s in conn.execute(sql)} == PREVIOUS
         command.upgrade(cfg, "head")
         assert sorted(conn.execute(sql)) == sorted(current)
+        command.downgrade(cfg, "0026_catalog_store")
+        with Session(bind=conn, join_transaction_mode="rollback_only") as db:
+            row = db.scalar(select(QuickReply).where(QuickReply.template_code == "T01"))
+            edited = {**PREVIOUS["T01"][1], "when": "Updated by a manager"}
+            row.version += 1
+            db.add(QuickReplyRevision(reply_id=row.id, version=row.version, snapshot=edited))
+            db.commit()
+        command.upgrade(cfg, "head")
+        migrated = next(s for code, v, b, s in conn.execute(sql) if code == "T01")
+        assert migrated["when"] == edited["when"] and migrated["body"] == NEW["T01"]["body"]
+        command.downgrade(cfg, "0026_catalog_store")
+        assert next(s for code, v, b, s in conn.execute(sql) if code == "T01") == edited
+        command.upgrade(cfg, "head")
         with Session(bind=conn, join_transaction_mode="rollback_only") as db:
             row = db.scalar(select(QuickReply).where(QuickReply.template_code == "T66"))
             row.version += 1
@@ -186,7 +199,12 @@ def test_last_outbound_tracks_sent_edition():
             draft.policy = {"kind": "options", "basis": {"templates": {"T65": 1, "T66": 1}}}
             draft.decision_input = {"option_code": "T65"}
             db.flush()
+            db.add(Message(conversation_id=setup.cid, channel_id=conversation.channel_id, direction="out",
+                           author_type="manager", body="https://www.trustpilot.com/review/example.invalid",
+                           status="sent", created_at=now()-timedelta(days=40)))
+            db.flush()
             ctx = collect(db, conversation, AIConfig())
+            assert ctx["review_sent"]
             assert ctx["last_reply_was_thanks"] and not ctx["block"]
             db.add(Message(conversation_id=setup.cid, channel_id=conversation.channel_id, direction="out",
                            author_type="manager", body="Unrelated", status="sent", created_at=now()+timedelta(seconds=5)))

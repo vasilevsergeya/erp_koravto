@@ -103,12 +103,11 @@ def collect(db, conversation, cfg):
     identifiers = []
     current_ids = {m.id for m in rows}
     previous = []
-    seen_review = False
+    seen_review = db.scalar(sent_messages.with_only_columns(Message.id).where(
+        Message.body.ilike("%trustpilot.com/review%")).limit(1)) is not None
     for m in {m.id: m for m in [*recent, *rows]}.values():
         if m.id not in current_ids:
             previous.append({"role": m.direction, "text": m.body[:2000], "kind": m.kind})
-        if m.direction == "out" and "trustpilot.com/review" in m.body.lower():
-            seen_review = True
         if m.direction == "in":
             feat = features([entry(m)])
             feat["product_links"] = [url for url in URL.findall(m.body) if product_link(url)]
