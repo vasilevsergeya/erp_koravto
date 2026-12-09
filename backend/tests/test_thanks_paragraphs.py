@@ -9,7 +9,7 @@ from alembic.config import Config
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.db import engine
+from app.core.db import SessionLocal
 from app.core.settings import put_setting
 from app.models import QuickReply, QuickReplyRevision, Setting
 from app.services.ai_config import AIConfig
@@ -20,6 +20,7 @@ from app.services.supplier_facts import CatalogAnswer, CatalogKind
 from app.services.translations import restore_paragraphs
 from app.services.translation_values import confirm_edits, EditCheck
 from app.template_data.editions_0027 import new_cards, previous_editions
+from tests.isolated_database import isolated_database
 from tests.sales_acceptance import CARDS, CASES, ROOT, fixture
 from tests.test_sales_script_v32 import decision, output
 
@@ -140,10 +141,9 @@ def test_translation_and_edit_paragraphs():
 def test_migration_round_trip():
     sql = select(QuickReply.template_code, QuickReply.version, QuickReply.body, QuickReplyRevision.snapshot).join(
         QuickReplyRevision, (QuickReply.id == QuickReplyRevision.reply_id) & (QuickReply.version == QuickReplyRevision.version))
-    # Other API tests may publish an unrelated card in their fixtures.
-    sql = sql.where(QuickReply.template_code.in_(NEW))
+    sql = sql.where(QuickReply.template_code.is_not(None))
     cfg = Config("alembic.ini")
-    with engine.connect() as conn:
+    with isolated_database(), SessionLocal() as isolated, isolated.get_bind().connect() as conn:
         conn.begin()
         cfg.attributes["connection"] = conn
         with Session(bind=conn, join_transaction_mode="rollback_only") as db:
@@ -163,3 +163,34 @@ def test_migration_round_trip():
             db.commit()
         with pytest.raises(RuntimeError, match="T66"):
             command.downgrade(cfg, "0026_catalog_store")
+
+
+@pytest.mark.skipif(os.getenv("CRM_INTEGRATION_TEST") != "1", reason="isolated PostgreSQL")
+def test_last_outbound_tracks_sent_edition():
+    from app.models import AIDraft, Conversation, Message, now
+    from app.services.sales_drafts import collect
+    from tests.test_bilingual_dialogs import BilingualAcceptance
+    from datetime import timedelta
+
+    setup = BilingualAcceptance("runTest")
+    setup.setUp()
+    try:
+        with SessionLocal() as db:
+            conversation = db.get(Conversation, setup.cid)
+            draft = db.get(AIDraft, setup.did)
+            sent = Message(conversation_id=setup.cid, channel_id=conversation.channel_id,
+                           direction="out", author_type="manager", body="Synthetic", status="sent")
+            db.add(sent)
+            db.flush()
+            draft.message_id, draft.decision = sent.id, "edited"
+            draft.policy = {"kind": "options", "basis": {"templates": {"T65": 1, "T66": 1}}}
+            draft.decision_input = {"option_code": "T65"}
+            db.flush()
+            ctx = collect(db, conversation, AIConfig())
+            assert ctx["last_reply_was_thanks"] and not ctx["block"]
+            db.add(Message(conversation_id=setup.cid, channel_id=conversation.channel_id, direction="out",
+                           author_type="manager", body="Unrelated", status="sent", created_at=now()+timedelta(seconds=5)))
+            db.flush()
+            assert not collect(db, conversation, AIConfig())["last_reply_was_thanks"]
+    finally:
+        setup.tearDown()

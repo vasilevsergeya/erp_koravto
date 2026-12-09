@@ -673,7 +673,7 @@ class TestSyntheticDialog:
                     snapshot = describe(db.get(AIDraft, new_id))
                     assert not snapshot["catalog_stale"]
                     assert any(f["value"] == "43.75" for f in snapshot["policy"]["basis"]["facts"])
-                    assert snapshot["policy"]["basis"]["templates"] == {"T33": 1}
+                    assert snapshot["policy"]["basis"]["templates"] == {"T33": CARDS["T33"]["version"]}
                 sent = fixture_case.client.post(
                     "/api/drafts/" + new_id + "/send",
                     json={"source_language": "en", "target_language": "original"},

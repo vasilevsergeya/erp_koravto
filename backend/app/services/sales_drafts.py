@@ -46,10 +46,10 @@ def supplier_note(numbers, limit=None):
     return prefix + ", ".join(shown) + f" (ещё {len(numbers) - len(shown)})"
 
 
-def sent_thanks(db, message):
-    if message is None:
-        return False
-    draft = db.scalar(select(AIDraft).where(AIDraft.message_id == message.id))
+def sent_thanks(db, sent_messages):
+    latest = sent_messages.with_only_columns(Message.id).order_by(
+        Message.timeline_at.desc(), Message.id.desc()).limit(1).scalar_subquery()
+    draft = db.scalar(select(AIDraft).where(AIDraft.message_id == latest))
     if not draft:
         return False
     editions = draft.policy.get("basis", {}).get("templates", {})
@@ -72,12 +72,10 @@ def collect(db, conversation, cfg):
         ~Message.is_private_note,
         Message.author_type != "system",
     )
+    sent_messages = visible.where(
+        Message.direction == "out", Message.status.in_(["sent", "delivered", "read"]))
     last_reply = db.scalar(
-        visible.where(
-            Message.direction == "out",
-            Message.status.in_(["sent", "delivered", "read"]),
-            Message.author_type.in_(["manager", "admin", "employee", "employee_phone", "user"]),
-        )
+        sent_messages.where(Message.author_type.in_(["manager", "admin", "employee", "employee_phone", "user"]))
         .order_by(Message.timeline_at.desc(), Message.id.desc())
         .limit(1)
     )
@@ -155,7 +153,7 @@ def collect(db, conversation, cfg):
         "conflicts": conflicts,
         "too_long": too_long,
         "review_sent": seen_review,
-        "last_reply_was_thanks": sent_thanks(db, last_reply),
+        "last_reply_was_thanks": sent_thanks(db, sent_messages),
         "name": customer.name if customer and customer.name_manual else "",
         "manager_language": manager_language(manager),
         "client_language": client_language(customer),
