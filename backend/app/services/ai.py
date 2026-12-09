@@ -654,6 +654,7 @@ async def process_draft(ctx, draft_id):
         from app.services.sales_drafts import assemble, collect, supplier_note
 
         context = collect(db, conversation, cfg)
+        context["manual_requested"] = manual_requested
         draft.state = "generating"
         draft.lease_until = now() + timedelta(seconds=LOOKUP_SECONDS + 240)
         draft.updated_at = now()

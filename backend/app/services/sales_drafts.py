@@ -11,10 +11,11 @@ from sqlalchemy import select, text
 
 from app.core.settings import pricing_expression
 from app.integrations.openai import output_json
-from app.models import Customer, Message, QuickReply, QuickReplyRevision, User, now
+from app.models import AIDraft, Customer, Message, QuickReply, QuickReplyRevision, User, now
 from app.services.dialog_languages import client_language, manager_language
 from app.services.draft_assembly import (
     URL,
+    THANKS_KIND,
     product_link,
     requests_catalog,
     classify,
@@ -43,6 +44,23 @@ def supplier_note(numbers, limit=None):
             break
         shown.append(number)
     return prefix + ", ".join(shown) + f" (ещё {len(numbers) - len(shown)})"
+
+
+def sent_thanks(db, message):
+    if message is None:
+        return False
+    draft = db.scalar(select(AIDraft).where(AIDraft.message_id == message.id))
+    if not draft:
+        return False
+    editions = draft.policy.get("basis", {}).get("templates", {})
+    code = draft.decision_input.get("option_code")
+    if not code and draft.policy.get("kind") == "template" and len(editions) == 1:
+        code = next(iter(editions))
+    if code not in editions:
+        return False
+    snapshot = db.scalar(select(QuickReplyRevision.snapshot).join(QuickReply).where(
+        QuickReply.template_code == code, QuickReplyRevision.version == editions[code]))
+    return bool(snapshot and snapshot.get("kind") == THANKS_KIND)
 
 
 def collect(db, conversation, cfg):
@@ -137,6 +155,7 @@ def collect(db, conversation, cfg):
         "conflicts": conflicts,
         "too_long": too_long,
         "review_sent": seen_review,
+        "last_reply_was_thanks": sent_thanks(db, last_reply),
         "name": customer.name if customer and customer.name_manual else "",
         "manager_language": manager_language(manager),
         "client_language": client_language(customer),
@@ -214,7 +233,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None):
     if not general:
         return finish("human", "script_not_approved")
     if not ctx["block"]:
-        return finish("no_reply")
+        return finish("no_reply", "empty_customer_block")
     if f["photo"] and not f["has_text"]:
         if "T29" in ctx["cards"]:
             base["template_titles"]["T29"] = ctx["cards"]["T29"]["title"]
@@ -270,6 +289,8 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None):
         history_vin=any(i["type"] == "vins" for i in ctx["identifiers"]),
         history_part=any(i["type"] == "parts" for i in ctx["identifiers"]),
         review_sent=ctx["review_sent"],
+        manual_requested=ctx.get("manual_requested", False),
+        last_reply_was_thanks=ctx.get("last_reply_was_thanks", False),
     )
     base.update(
         rules={k: rules[k]["version"] for k in result["rules"]},
@@ -281,7 +302,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None):
         return finish(
             result["kind"],
             result["reason"],
-            suggestions=result["templates"],
+            suggestions=result["suggestions"] if result["kind"] == "no_reply" else result["templates"],
             client_language=ctx["client_language"],
         )
     manager = {

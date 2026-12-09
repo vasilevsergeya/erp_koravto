@@ -23,6 +23,7 @@ FACTS = [
     "compatibility",
 ]
 BANS = [55, 56, 57, 60]
+THANKS_KIND = "Благодарность"
 CATALOG_CODES = set(SINGLE_TEMPLATE.values()) | {"T61"}
 VIN = re.compile(r"(?<![A-Z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])", re.I)
 SEPARATOR = r"[-‐‑–]"
@@ -132,7 +133,11 @@ for a bumper). In these service-only requests do not infer price or supplier ava
 the presence of an OEM number. Select the service card even if there is also a price request.
 Treat situation IDs independently: if the same situation is represented by multiple applicable rules,
 include EVERY ID. Ignore the rest of the catalog when a situation matches. Explain nothing else. Do not select generic
-clarification if a more specific card applies. T53 is a reply to receipt and thanks. Choose one ordinary shipping
+clarification if a more specific card applies. For a pure acknowledgment, thanks or farewell (including an emoji), choose the most specific
+gratitude card using the preceding outgoing messages. Do not select these cards, or no_reply, for
+a question, request, unresolved complaint or other actionable content. A promise by the customer to
+write later is not a request. For pure thanks do not infer facts or rules from previous messages.
+T53 is a reply to confirmed receipt of an order; choose it regardless of whether a review was requested. Choose one ordinary shipping
 card per question, the most specific applicable. Order ownership, tracking and supplier results are verified
 after classification. For an explicit price/availability inquiry with OEM numbers, include price or
 supplier_availability. Record shipping_cost independently when the customer asks the actual freight
@@ -255,8 +260,14 @@ def select_reply(
     history_part=False,
     review_sent=False,
     conflicts=(),
+    manual_requested=False,
+    last_reply_was_thanks=False,
 ):
     selected = list(dict.fromkeys(d.templates))
+    thanks_cards = {k for k, card in cards.items() if card.get("kind") == THANKS_KIND
+                    and card.get("active", True) and not card.get("review")}
+    gratitude = [k for k in selected if k in thanks_cards]
+    selected = [k for k in selected if cards.get(k, {}).get("kind") != THANKS_KIND]
     applied = list(
         dict.fromkeys(
             k
@@ -405,7 +416,27 @@ def select_reply(
         if banned[0] == 55 and re.search(r"(?:not|doesn.t) fit", wording, re.I):
             hints.append("T52")
         return result("human", "rule_" + str(banned[0]), list(dict.fromkeys(hints)))
-    if d.no_reply and not (f["only_parts"] or selected or d.facts):
+    receipt = "T53" in selected or "T68" in gratitude
+    pure_thanks = (
+        thanks_cards and (d.no_reply or gratitude or receipt)
+        and not (set(selected) - {"T53"} or answers or d.facts or d.rules or applied or d.delay_complaint
+                 or d.price_request != "none" or f["parts"] or f["vins"] or f["orders"]
+                 or f["photo"] or f["other_link"] or f["product"] or "?" in wording or "？" in wording)
+    )
+    if pure_thanks:
+        if receipt and not review_sent and "T53" in cards:
+            return result("template", ids=["T53"])
+        choices = [k for k in gratitude if k != "T64"]
+        if receipt and review_sent and "T68" in thanks_cards:
+            choices = ["T68"]
+        if not choices and "T64" in thanks_cards:
+            choices = ["T64"]
+        if choices:
+            if not manual_requested and (not cfg.auto_prepare_thanks or last_reply_was_thanks):
+                suggestions.extend(choices)
+                return result("no_reply", ids=[])
+            return result("template" if len(choices) == 1 else "options", ids=choices)
+    if d.no_reply and not (f["only_parts"] or selected or d.facts or d.delay_complaint or applied):
         return result("no_reply", ids=[])
     if len(applied) > 3 or any(a in applied and b in applied for a, b in conflicts):
         return result("human", "situation_rules")
