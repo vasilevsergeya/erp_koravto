@@ -54,3 +54,24 @@ def test_unknown_spaced_part(prefix, visible):
     assert ("865112S000" in draft["text"]) == visible
     if not visible:
         assert not draft["basis"]["facts"]
+
+
+@pytest.mark.parametrize("case_id", [83, 84, 85, 86])
+def test_separate_price_question_survives_shipping_only_classification(case_id):
+    cfg, ctx, lookup, queried = fixture(CASES[case_id - 1])
+    model = AsyncMock()
+    model.response.return_value = output(decision(templates=["T54"], facts=["shipping_cost"]))
+    draft = asyncio.run(assemble(model, cfg, ctx, lookup=lookup))
+    assert queried == ["97133L1100"] and "T33" in draft["basis"]["templates"]
+
+
+@pytest.mark.parametrize("wording", [
+    "Можете отправить 97133-L1100? Сколько стоит доставка?",
+    "Can you ship 97133-L1100? How much does shipping cost?",
+])
+def test_explicit_freight_only_does_not_query_catalog(wording):
+    cfg, ctx, lookup, queried = fixture({**CASES[83], "message":wording})
+    model = AsyncMock()
+    model.response.return_value = output(decision(templates=["T54"], facts=["shipping_cost"]))
+    asyncio.run(assemble(model, cfg, ctx, lookup=lookup))
+    assert not queried

@@ -193,7 +193,14 @@ def requests_catalog(d, features):
         r"\b(unit prices?|availability|available|stock|do you have|avez-vous|в наличии|цен[ау] детал\w*)\b",
         wording, re.I,
     )
-    if explicit_part_quote:
+    # A standalone price question after an identified part is sufficient to quote it,
+    # even if the classifier also selected the shipping-cost card.
+    standalone_price = re.search(
+        r"(?:^|[.?!¿,;\n])\s*¿?(?:сколько стоит(?: деталь)?|какая цена|cuánto cuesta|"
+        r"quel est (?:le|son) prix|how much (?:is it|does it cost)|what(?:'s| is) the price)"
+        r"\s*[?!.]*\s*$", wording, re.I,
+    )
+    if explicit_part_quote or standalone_price:
         return True
     return d.price_request != "none" or bool(set(d.facts) & {"price", "supplier_availability"})
 
