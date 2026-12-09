@@ -32,6 +32,7 @@ async def fetch_part(client, number, formula, membership=catalog_articles):
         articles = await asyncio.to_thread(membership, number)
     except (OSError, sqlite3.Error, TypeError, ValueError):
         return {**fact, "catalog_error": True}
+    fact["catalog_member"] = bool(articles)
     mobis = articles.get("MOBS")
     mobis_markup = mobis["markup"] if mobis else 0
     renault_markup = articles.get("RENAULT", {}).get("markup", 0)
@@ -93,6 +94,13 @@ async def fetch_part(client, number, formula, membership=catalog_articles):
             return fact
     fact["renault"] = await checked(renault, number)
     return fact
+
+
+def recognized_number(quote):
+    mobis = quote.get("mobis", {})
+    return bool(quote.get("catalog_member") or quote.get("mobs_catalog", {}).get("found")
+                or mobis.get("price", {}).get("usd") or mobis.get("stores", {}).get("available")
+                or quote.get("renault", {}).get("state") == "ok")
 
 
 async def fetch_parts(numbers, formula):

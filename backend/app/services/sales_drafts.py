@@ -27,7 +27,7 @@ from app.services.onec_customers import customer_snapshot
 from app.services.parts_pricing import SaleFormula
 from app.services.reply_templates import has_unfilled
 from app.services.sales_script import active
-from app.services.supplier_facts import CHECK_SUPPLIERS, CatalogKind, fetch_parts, outcome
+from app.services.supplier_facts import CHECK_SUPPLIERS, CatalogKind, fetch_parts, outcome, recognized_number
 
 
 def supplier_note(numbers, limit=None):
@@ -99,7 +99,7 @@ def collect(db, conversation, cfg):
             for key in ("vins", "parts", "orders", "product_links"):
                 identifiers.extend(
                     {"type": key, "value": v, "message_id": m.id, "date": m.created_at.isoformat()}
-                    for v in feat[key]
+                    for v in feat[key] if key != "parts" or v not in feat["unconfirmed_parts"]
                 )
     quotes = [db.get(Message, m.quoted_message_id) for m in rows if m.quoted_message_id]
     quoted = " ".join(
@@ -186,7 +186,7 @@ def public_facts(quotes, tracking):
 
 
 async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None):
-    f = ctx["features"]
+    f = dict(ctx["features"])
     rules = dict(ctx["scripts"])
     general = rules.pop("general", None)
     base = {
@@ -243,8 +243,14 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None):
         by_number = {q["number"]: q for q in fetched}
         for number in f["parts"]:
             quote = by_number.get(number) or dict(number=number, checked_at=now().isoformat(), catalog_error=True)
+            if number in f.get("unconfirmed_parts", ()) and not recognized_number(quote):
+                continue
             quotes.append(quote)
             answers.append(outcome(quote, cfg.catalog_year_limit, cfg.catalog_price_limit))
+    if f.get("unconfirmed_parts"):
+        verified = {q["number"] for q in quotes}
+        f["parts"] = [n for n in f["parts"] if n not in f["unconfirmed_parts"] or n in verified]
+        f["only_parts"] = bool(f["parts"] and f["only_parts"])
     tracking, order_error = ({}, "missing_order")
     if set(d.facts) & {"tracking", "order_status"} or d.delay_complaint or "T19" in d.templates:
         tracking, order_error = verified_order(

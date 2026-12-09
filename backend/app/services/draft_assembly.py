@@ -25,12 +25,16 @@ FACTS = [
 BANS = [55, 56, 57, 60]
 CATALOG_CODES = set(SINGLE_TEMPLATE.values()) | {"T61"}
 VIN = re.compile(r"(?<![A-Z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])", re.I)
-PART = re.compile(
-    r"(?<![\w#.-])(?=[A-Z0-9.-]*\d)(?:[A-Z0-9]{5}[-‐‑–]?[A-Z0-9]{5,8}|[A-Z0-9]{1,6}(?:\.[A-Z0-9]{1,9}){1,4})(?![\w-]|\.[A-Z0-9])",
+SEPARATOR = r"[-‐‑–]"
+POINTER = r"(?:[#№]|\b(?:No\.|P/N|PN|part number|номер детали)\s*:?)"
+COMPACT = rf"(?=[A-Z0-9.-]*\d)(?:[A-Z0-9]{{5}}{SEPARATOR}?[A-Z0-9]{{5,8}}|[A-Z0-9]{{1,6}}(?:\.[A-Z0-9]{{1,9}}){{1,4}})"
+# Each half must include a digit. Quantities with unit suffixes are not identifiers.
+SPACED = r"(?=[A-Z0-9]{0,4}\d)[A-Z0-9]{5}[ \t]+(?!\d+(?:PCS|UNITS)\b)(?=[A-Z0-9]{0,4}\d)[A-Z0-9]{5}"
+IDENTIFIER = re.compile(
+    r"(?<!\w)(?:order|заказ)\s*(?:no\.?|number|номер|[#№])?\s*(?P<order>[A-Z0-9-]*\d[A-Z0-9-]*)"
+    rf"|(?<![\w.\-])(?P<pointer>{POINTER}[ \t]*)?(?P<part>{COMPACT}|{SPACED})(?![\w-]|\.[A-Z0-9])"
+    r"|[#№]\s*(?P<short_order>[A-Z0-9-]*\d[A-Z0-9-]*)",
     re.I,
-)
-ORDER = re.compile(
-    r"(?:#|\b(?:order|заказ)\s*(?:no\.?|number|номер|№)?\s*)\s*([A-Z0-9-]*\d[A-Z0-9-]*)", re.I
 )
 URL = re.compile(r"https?://[^\s<>]+", re.I)
 
@@ -51,13 +55,21 @@ def features(block, quote=""):
     product = any(product_link(u) for u in urls)
     stripped = URL.sub(" ", content)
     vins = VIN.findall(stripped)
-    orders = ORDER.findall(stripped)
-    stripped = VIN.sub(" ", ORDER.sub(" ", stripped))
-    parts = list(dict.fromkeys(normalize_part_number(m.group()) for m in PART.finditer(stripped)))
-    only_parts = bool(parts and not PART.sub("", content).strip(" ,;\t\r\n/"))
+    stripped = VIN.sub(" ", stripped)
+    orders, parts = [], {}
+    for match in IDENTIFIER.finditer(stripped):
+        if raw := match["part"]:
+            number = normalize_part_number(raw)
+            explicit = bool(match["pointer"]) or not re.search(r"\s", raw)
+            parts[number] = explicit or parts.get(number, False)
+        else:
+            orders.append(match["order"] or match["short_order"])
+    remainder = IDENTIFIER.sub(" ", stripped)
+    only_parts = bool(parts and not (vins or orders or urls) and not remainder.strip(" ,;\t\r\n/"))
     return dict(
         wording=content,
-        parts=parts,
+        parts=list(parts),
+        unconfirmed_parts=[n for n in parts if not parts[n]],
         vins=vins,
         orders=orders,
         only_parts=only_parts,
@@ -68,7 +80,7 @@ def features(block, quote=""):
         other_link=bool(urls) and not product,
         photo=any(m["kind"] in ("image", "photo") for m in block),
         has_text=bool(content.strip()),
-        partial=bool(re.search(r"(?<!\w)(?=[A-Z0-9]*\d)[A-Z0-9]{5,9}(?!\w)", stripped, re.I)),
+        partial=bool(re.search(r"(?<!\w)(?=[A-Z0-9]*\d)[A-Z0-9]{5,9}(?!\w)", remainder, re.I)),
     )
 
 
