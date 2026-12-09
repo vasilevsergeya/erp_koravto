@@ -555,7 +555,7 @@ class TestSyntheticDialog:
                 assert delivered.count(signoff) == 1
                 if target == "en":
                     quick = setup.other_client.post("/api/reply-templates/T26/render", json={
-                        "version": 1, "conversation_id": setup.cid, "values": {"amount": "25"},
+                        "version": 2, "conversation_id": setup.cid, "values": {"amount": "25"},
                     })
                     assert quick.status_code == 200
                     assert delivered == quick.json()["text"] + mail_footer
