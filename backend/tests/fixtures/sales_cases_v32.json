@@ -773,5 +773,195 @@
     "codes": [
       "T45"
     ]
+  },
+  {
+    "id": 90,
+    "message": "Good evening. Do you have the part number #86511 2S000",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ]
+  },
+  {
+    "id": 91,
+    "message": "Price for 86511 2S000 and 92101 D3000 please",
+    "kind": "template",
+    "codes": [
+      "T61"
+    ],
+    "supplier_kinds": [
+      1,
+      1
+    ]
+  },
+  {
+    "id": 92,
+    "message": "Do you have injector 0445110126?",
+    "kind": "template",
+    "codes": [
+      "T62"
+    ],
+    "supplier_kinds": [
+      5
+    ]
+  },
+  {
+    "id": 93,
+    "message": "Please quote 865112S000, 0445110126 and 921012S000",
+    "kind": "template",
+    "codes": [
+      "T61"
+    ],
+    "supplier_kinds": [
+      1,
+      5,
+      2
+    ]
+  },
+  {
+    "id": 94,
+    "message": "My order #12345, where is it?",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 95,
+    "message": "Call me 010 1234 5678, I need a front bumper",
+    "kind": "template",
+    "codes": []
+  },
+  {
+    "id": 96,
+    "message": "I need 12345 10pcs",
+    "kind": "any",
+    "codes": []
+  },
+  {
+    "id": 97,
+    "message": "Thank you so much for your time! If I need anything else I will write again.",
+    "kind": "template",
+    "codes": [
+      "T65"
+    ],
+    "prior": "T19"
+  },
+  {
+    "id": 98,
+    "message": "Ok, thank you, I will think about it.",
+    "kind": "template",
+    "codes": [
+      "T66"
+    ],
+    "prior": "T33"
+  },
+  {
+    "id": 99,
+    "message": "Thanks, waiting.",
+    "kind": "template",
+    "codes": [
+      "T67"
+    ],
+    "prior": "T59"
+  },
+  {
+    "id": 100,
+    "message": "Thanks!",
+    "kind": "template",
+    "codes": [
+      "T64"
+    ]
+  },
+  {
+    "id": 101,
+    "message": "I got the refund, thank you for your help.",
+    "kind": "template",
+    "codes": [
+      "T69"
+    ],
+    "prior": "T22"
+  },
+  {
+    "id": 102,
+    "message": "I received the parcel today, everything is perfect, thank you!",
+    "kind": "template",
+    "codes": [
+      "T53"
+    ]
+  },
+  {
+    "id": 103,
+    "message": "I received the parcel today, everything is perfect, thank you!",
+    "kind": "template",
+    "codes": [
+      "T68"
+    ],
+    "review_sent": true
+  },
+  {
+    "id": 104,
+    "message": "Price for 86511-2S000 please. Thank you!",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "supplier_kinds": [
+      1
+    ]
+  },
+  {
+    "id": 105,
+    "message": "How long does delivery to Chile take? Thanks in advance!",
+    "kind": "template",
+    "codes": [
+      "T41"
+    ]
+  },
+  {
+    "id": 106,
+    "message": "Thank you! Do you also have 86511-2S000?",
+    "kind": "template",
+    "codes": [
+      "T33"
+    ],
+    "prior": "T19",
+    "supplier_kinds": [
+      1
+    ]
+  },
+  {
+    "id": 107,
+    "message": "Muchas gracias por la información, lo voy a pensar.",
+    "kind": "template",
+    "codes": [
+      "T66"
+    ],
+    "prior": "T33",
+    "language": "es"
+  },
+  {
+    "id": 108,
+    "message": "Thanks, but my order is already two weeks late!",
+    "kind": "human",
+    "codes": []
+  },
+  {
+    "id": 109,
+    "message": "👍",
+    "kind": "template",
+    "codes": [],
+    "prior": "T19"
+  },
+  {
+    "id": 110,
+    "message": "Thank you so much for your time! If I need anything else I will write again.",
+    "kind": "template",
+    "codes": [
+      "T65"
+    ],
+    "prior": "T19",
+    "auto": true
   }
 ]
