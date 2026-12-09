@@ -234,7 +234,7 @@ async def process_webhook(ctx, event_id: str):
                 if inbound:
                     from app.services.dialog_languages import remember_first_language
                     remember_first_language(db, conversation, message)
-                    queue_inbound(db, conversation, message)
+                    queue_inbound(db, conversation.id)
                 else:
                     supersede(db, conversation.id, "manual_reply")
                 if created_at >= conversation.updated_at:

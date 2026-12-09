@@ -522,7 +522,7 @@ export function DraftPanel({
                 size="xs"
                 variant="subtle"
                 disabled={
-                  busy || d?.state === "generating" || d?.state === "queued"
+                  busy || (pending && (d.state === "generating" || d.state === "queued"))
                 }
                 onClick={regenerate}
               >

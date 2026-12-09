@@ -151,13 +151,27 @@ def supersede(db, conversation_id, reason="new_message"):
     )
 
 
-def queue_inbound(db, conversation, message):
-    supersede(db, conversation.id)
-    db.add(
-        AIDraft(
-            conversation_id=conversation.id, inbound_id=message.id, source_hash=source_hash(message)
-        )
+def enqueue_draft(db, inbound, *, manual=False):
+    # The caller holds the conversation lock, serializing supersession and generation numbers.
+    supersede(db, inbound.conversation_id, "regenerated" if manual else "new_message")
+    previous = db.scalar(
+        select(func.max(AIDraft.generation)).where(AIDraft.inbound_id == inbound.id)
     )
+    draft = AIDraft(
+        conversation_id=inbound.conversation_id,
+        inbound_id=inbound.id,
+        generation=(previous or 0) + 1,
+        source_hash=source_hash(inbound),
+        policy={"manual_requested": True} if manual else {},
+    )
+    db.add(draft)
+    return draft
+
+
+def queue_inbound(db, conversation_id):
+    # A late arrival changes the block even when the most recent message stays the same.
+    inbound = latest_inbound(db, conversation_id)
+    return enqueue_draft(db, inbound)
 
 
 def current(db, draft, conversation):

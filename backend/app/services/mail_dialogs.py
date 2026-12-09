@@ -95,9 +95,8 @@ def import_letter(db, channel, address, letter, live):
                 msg.inbound_seq = dialog.inbound_seq
                 dialog.unread_count += 1
                 dialog.state = "waiting_us"
-                if live:
-                    db.flush()
-                    queue_inbound(db, dialog, msg)
+        if live and not sent and dialog.state == "waiting_us":
+            queue_inbound(db, dialog.id)
         db.flush()
 
 
