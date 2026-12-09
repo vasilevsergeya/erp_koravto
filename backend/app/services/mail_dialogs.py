@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from app.core.db import SessionLocal
 from app.core.settings import direct_secret
-from app.models import Conversation, Customer, CustomerIdentity, MailPhoneMatch, MailSync, Message, now, uid
+from app.models import AuditEvent, Conversation, Customer, CustomerIdentity, MailPhoneMatch, MailSync, Message, now, uid
 from app.services.customers import structure_lock
 from app.services.outbox import emit
 
@@ -46,6 +46,44 @@ def contact_dialog(db, channel, contact, at):
     db.add(conversation)
     db.flush()
     return conversation
+
+
+def latest_delivered_mail(db, dialog_id):
+    gmail_id = Message.mail_meta["provider_id"].astext
+    return db.scalar(select(Message).where(
+        Message.conversation_id == dialog_id, ~Message.deleted, ~Message.is_private_note,
+        Message.author_type != "system",
+        or_(Message.direction == "in", (Message.direction == "out") &
+            Message.status.in_(("sent", "delivered", "read"))),
+    ).order_by(
+        Message.timeline_at.desc(),
+        # IMAP dates have second precision. Gmail's hexadecimal IDs order ties across pages.
+        func.length(gmail_id).desc().nulls_last(), gmail_id.desc().nulls_last(), Message.id.desc(),
+    ).limit(1))
+
+
+def clear_gmail_reply_flag(db, dialog, imported=None):
+    """Caller holds the dialog lock. A later manual flag takes precedence over a delayed import."""
+    from app.services.ai import supersede
+    from app.services.response_state import refresh_unanswered
+
+    if dialog.chat_type != "email" or not dialog.unread_count:
+        return False
+    last = latest_delivered_mail(db, dialog.id)
+    if (last is None or last.direction != "out" or last.author_type != "external"
+            or (imported is not None and last.id != imported.id) or last.reply_acknowledged):
+        return False
+    manual = select(AuditEvent.id).where(
+        AuditEvent.target == dialog.id, AuditEvent.action == "conversation.requires_reply",
+        AuditEvent.created_at >= last.timeline_at,
+    ).exists()
+    if db.scalar(select(manual)):
+        return False
+    last.reply_through_seq = dialog.answered_seq = dialog.inbound_seq
+    last.reply_acknowledged = True
+    refresh_unanswered(db, dialog)
+    supersede(db, dialog.id, "manual_reply")
+    return True
 
 
 def import_letter(db, channel, address, letter, live):
@@ -88,13 +126,14 @@ def import_letter(db, channel, address, letter, live):
             remember_first_language(db, dialog, msg)
         if at < dialog.created_at:
             dialog.created_at = at
-        if at >= dialog.updated_at:
-            dialog.updated_at = at
-            if not sent and (live or letter["unread"]):
-                dialog.inbound_seq += 1
-                msg.inbound_seq = dialog.inbound_seq
-                dialog.unread_count += 1
-                dialog.state = "waiting_us"
+        dialog.updated_at = max(at, dialog.updated_at)
+        if sent:
+            clear_gmail_reply_flag(db, dialog, msg)
+        elif (live or letter["unread"]) and latest_delivered_mail(db, dialog.id).id == msg.id:
+            dialog.inbound_seq += 1
+            msg.inbound_seq = dialog.inbound_seq
+            dialog.unread_count += 1
+            dialog.state = "waiting_us"
         if live and not sent and dialog.state == "waiting_us":
             queue_inbound(db, dialog.id)
         db.flush()

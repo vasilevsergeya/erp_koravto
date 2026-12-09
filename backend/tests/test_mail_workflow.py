@@ -9,7 +9,7 @@ from app.api.inbox import MessageInput, enqueue
 from app.core.db import SessionLocal
 from app.integrations.mail_delivery import reply_message, rfc_message_id
 from app.integrations.mail_import import imap_batch
-from app.models import Conversation, Customer, CustomerIdentity, MailSync, Message, User, now, uid
+from app.models import AIDraft, AuditEvent, Conversation, Customer, CustomerIdentity, MailSync, Message, User, now, uid
 from app.services.customers import structure_lock
 from app.services.mail_dialogs import channel_for, channel_links, contact_dialog, import_letter
 from app.services.outbox import deliver_message
@@ -40,6 +40,50 @@ class MailReplyTests(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv("CRM_INTEGRATION_TEST") == "1", "Needs isolated Postgres and Redis")
 class MailWorkflowTests(unittest.IsolatedAsyncioTestCase):
+    async def test_direct_gmail_reply_and_later_inbound(self):
+        mailbox, buyer = "box@example.test", uid() + "@example.test"
+        channel = channel_for(mailbox)
+        letter = dict(contacts=[{"email": buyer}], text="Mail", unread=True)
+        start = 1794840000000
+        with SessionLocal() as db:
+            def receive(ident, seconds, sent=False, live=True):
+                import_letter(db, channel, mailbox, dict(letter, provider_id=ident, outgoing=sent,
+                              at=start + seconds * 1000), live)
+
+            receive("a0", 0)
+            receive("a2", 2)
+            dialog = db.scalars(select(Conversation).where(Conversation.chat_id == buyer)).one()
+            draft = db.scalars(select(AIDraft).where(
+                AIDraft.conversation_id == dialog.id, AIDraft.decision == "pending")).one()
+            receive("a1", 1, sent=True)  # Delayed Sent copy, followed by a newer question.
+            self.assertEqual((dialog.unread_count, draft.decision), (2, "pending"))
+            # A local send still in the queue is not part of the delivered correspondence.
+            db.add(Message(conversation_id=dialog.id, channel_id=channel, external_id=uid(),
+                           direction="out", author_type="user", status="queued"))
+            receive("a4", 2, sent=True, live=False)
+            self.assertEqual((dialog.unread_count, dialog.state, dialog.answered_seq),
+                             (0, "waiting_customer", 2))
+            self.assertEqual(draft.decision, "superseded")
+            receive("a3", 2)  # Same IMAP second, earlier Gmail message.
+            self.assertEqual(dialog.unread_count, 0)
+            receive("a5", 2)
+            receive("a4", 2, sent=True)
+            self.assertEqual((dialog.unread_count, dialog.state), (1, "waiting_us"))
+
+    async def test_delayed_gmail_reply_preserves_manual_flag(self):
+        from app.services.mail_dialogs import clear_gmail_reply_flag
+
+        channel, buyer = uid(), uid() + "@example.test"
+        letter = dict(contacts=[{"email": buyer}], text="Mail", at=1794840000000, unread=True)
+        with SessionLocal() as db:
+            import_letter(db, channel, "", dict(letter, provider_id="a1", outgoing=False), True)
+            dialog = db.scalars(select(Conversation).where(Conversation.chat_id == buyer)).one()
+            db.add(AuditEvent(target=dialog.id, action="conversation.requires_reply", created_at=now()))
+            import_letter(db, channel, "", dict(letter, at=letter["at"] + 1000,
+                          provider_id="a2", outgoing=True), True)
+            self.assertFalse(clear_gmail_reply_flag(db, dialog))
+            self.assertEqual((dialog.unread_count, dialog.state), (1, "waiting_us"))
+
     async def test_exact_onec_email_links_separate_cards_in_both_directions(self):
         channel, fingerprint = uid(), uid()
         buyer = uid() + "@example.test"
