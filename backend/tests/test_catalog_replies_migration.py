@@ -30,4 +30,5 @@ def test_downgrade_removes_only_draft_confirmation_setting():
 
         expected = saved.copy()
         del expected["confirm_draft_value_changes"]
+        del expected["auto_prepare_thanks"]
         assert connection.scalar(stored) == {"value": expected}

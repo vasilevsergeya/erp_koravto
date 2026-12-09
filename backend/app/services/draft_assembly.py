@@ -593,11 +593,10 @@ def template_reply(card, answers, tracking, name):
             bool(kinds & CHECK_SUPPLIERS), CatalogKind.UNAVAILABLE in kinds,
             CatalogKind.NOT_FOUND in kinds, CatalogKind.AVAILABLE in kinds,
         )
-        lines = [*header]
-        for answer in answers:
-            lines.append(render(SINGLE_TEMPLATE[answer.kind], rows[answer.kind - 1], answer.slots(), []))
-        lines.extend(phrase for phrase, include in zip(phrases, conditions, strict=True) if include)
-        body = "\n".join(lines) + "\n"
+        items = [render(SINGLE_TEMPLATE[a.kind], rows[a.kind - 1], a.slots(), []) for a in answers]
+        blocks = ["\n".join(header), "\n".join(items)]
+        blocks.extend(phrase for phrase, include in zip(phrases, conditions, strict=True) if include)
+        body = "\n\n".join(filter(None, blocks)) + "\n"
         if name and body.startswith("Hello!"):
             body = "Hello " + name + "!" + body[len("Hello!"):]
         return body

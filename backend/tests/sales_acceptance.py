@@ -13,19 +13,11 @@ from app.services.sales_drafts import assemble
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = json.loads((ROOT / "tests/fixtures/sales_cases_v32.json").read_text())
-from app.services.reply_templates import SEED
+from app.template_data.editions_0027 import DATA, new_cards, previous_editions
 
-DATA = SEED.parent
-CARDS = {r["code"]: {**r, "version": 1} for r in json.loads((DATA / "replies_v1.json").read_text())}
-for card in json.loads((DATA / "replies_v32_changes.json").read_text()):
-    CARDS[card["code"]] = {**card, "version": 2 if card["code"] in CARDS else 1}
-for card in json.loads((DATA / "replies_decisions_26_28.json").read_text()):
-    code = card["code"]
-    CARDS[code] = {**card, "version": CARDS.get(code, {}).get("version", 0) + 1}
-for card in json.loads((DATA / "replies_decisions_30_32.json").read_text()):
-    code = card["code"]
-    CARDS[code] = {**card, "version": CARDS.get(code, {}).get("version", 0) + 1}
-CARDS = {k: v for k, v in CARDS.items() if v["mode"] in ("fact", "base")}
+PREVIOUS = previous_editions()
+CARDS = {code: {**card, "version": PREVIOUS[code][0] + 1 if code in PREVIOUS else 1}
+         for code, card in new_cards(PREVIOUS).items() if card["mode"] in ("fact", "base")}
 SCRIPT = json.loads((DATA / "sales_script_v1.json").read_text())
 
 
@@ -323,7 +315,7 @@ def acceptance_decisions(case, result, numbers):
         return False
     phrases = CARDS["T61"]["body"].splitlines()[-6:]
     include = (any(k <= 4 for k in kinds), 1 in kinds, bool({3,4,5,6}.intersection(kinds)), 2 in kinds, 5 in kinds, 1 in kinds)
-    return body.splitlines()[body.splitlines().index(listed[-1]) + 1:] == [p for p, yes in zip(phrases, include) if yes]
+    return [line for line in body.splitlines()[body.splitlines().index(listed[-1]) + 1:] if line] == [p for p, yes in zip(phrases, include) if yes]
 
 
 async def run_live():
