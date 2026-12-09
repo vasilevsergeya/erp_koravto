@@ -49,8 +49,23 @@ const { chromium } = require("playwright");
         }
       }
     }
-    assert.equal(requests, 2);
-    console.log("Prepare passed for pending and superseded drafts in queued and generating states.");
+    for (const [reason, hint] of [
+      ["", "Клиент ничего не спросил. Чтобы ответить, нажмите «Подготовить»."],
+      ["empty_customer_block", "После нашего ответа клиент ничего не написал."],
+    ]) {
+      item = { id: "draft", state: "off", decision: "pending", reason, body: "",
+        policy: { suggestions: reason ? [] : ["T65"] } };
+      await page.goto(url);
+      await page.getByTitle("AI-помощник · Alt+A").click();
+      const panel = page.getByRole("region", { name: "Панель AI-помощника" });
+      await panel.getByText("Ответ не нужен", { exact: true }).waitFor();
+      await panel.getByText(hint, { exact: true }).waitFor();
+      if (!reason) await panel.getByText("Подсказки: T65").waitFor();
+      await panel.getByRole("button", { name: "Подготовить", exact: true }).click();
+      await panel.getByText("Готовится ответ AI…", { exact: true }).waitFor();
+    }
+    assert.equal(requests, 4);
+    console.log("Prepare passed for pending and superseded drafts in queued, generating, and off states.");
   } finally {
     await browser.close();
   }

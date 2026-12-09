@@ -13,16 +13,11 @@ from app.services.sales_drafts import assemble
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = json.loads((ROOT / "tests/fixtures/sales_cases_v32.json").read_text())
-from app.services.reply_templates import SEED
+from app.template_data.editions_0027 import DATA, new_cards, previous_editions
 
-DATA = SEED.parent
-CARDS = {r["code"]: {**r, "version": 1} for r in json.loads((DATA / "replies_v1.json").read_text())}
-for card in json.loads((DATA / "replies_v32_changes.json").read_text()):
-    CARDS[card["code"]] = {**card, "version": 2 if card["code"] in CARDS else 1}
-for card in json.loads((DATA / "replies_decisions_26_28.json").read_text()):
-    code = card["code"]
-    CARDS[code] = {**card, "version": CARDS.get(code, {}).get("version", 0) + 1}
-CARDS = {k: v for k, v in CARDS.items() if v["mode"] in ("fact", "base")}
+PREVIOUS = previous_editions()
+CARDS = {code: {**card, "version": PREVIOUS[code][0] + 1 if code in PREVIOUS else 1}
+         for code, card in new_cards(PREVIOUS).items() if card["mode"] in ("fact", "base")}
 SCRIPT = json.loads((DATA / "sales_script_v1.json").read_text())
 
 
@@ -92,6 +87,15 @@ def fixture(case):
             entry("https://korean.parts/p/global/products/000001"),
             {"role": "out", "text": "Thank you", "kind": "text"},
         ]
+    if "prior" in case:
+        from app.services.reply_templates import render
+        prior = new_cards(PREVIOUS)[case["prior"]]
+        text = render(prior["code"], prior["body"], dict(tracking="TEST0001", order_no="7001",
+                      part_no="865112S000", amount="120.50", description="COVER-FR BUMPER"), [])
+        ctx["previous"] = [{"role": "out", "kind": "text", "text": text}]
+    ctx.update(manual_requested=97 <= i <= 109 and i != 102,
+               review_sent=case.get("review_sent", False), client_language=case.get("language", ctx["client_language"]))
+    cfg.auto_prepare_thanks = case.get("auto", False)
     queried = []
 
     async def lookup(numbers, formula):
@@ -177,7 +181,11 @@ def fixture(case):
                     return {}
                 return {"MOBS": {"year": 2013 if i == 55 or kind == 4 else 2012, "markup": 0}}
 
-            results.append(await fetch_part(client, n, formula, membership))
+            quote = await fetch_part(client, n, formula, membership)
+            if i == 93 and kind in (1, 2):
+                price, description = ("120.50", "COVER-FR BUMPER") if kind == 1 else ("88.00", "LAMP ASSY-HEAD,LH")
+                quote["mobis"]["price"].update(usd=price, name=description)
+            results.append(quote)
         return results
 
     return cfg, ctx, lookup, queried
@@ -223,7 +231,7 @@ async def run_case(case, adapter):
     if i in (36, 37, 55, 56):
         good &= "FILTER" in r["text"] and {36:"299.00",37:"300.00",55:"100.00",56:"100.00"}[i] in r["text"]
     if i in (39, 63):
-        good &= not r.get("manager_note") and r.get("not_found_numbers") == queries
+        good &= r.get("supplier_numbers") == queries and r.get("not_found_numbers") == queries
     if i == 60:
         good &= "27.50" not in r["text"]
     if 65 <= i <= 77:
@@ -239,6 +247,38 @@ async def run_case(case, adapter):
             (r["kind"] == "template" and codes == {expected})
             or (r["kind"] == "options" and r["options"][0]["code"] == expected)
         )
+    variants = []
+    if 90 <= i <= 93:
+        good &= queries == ctx["features"]["parts"] and not ctx["features"]["orders"]
+        if i in (92, 93):
+            good &= r.get("not_found_numbers") == r.get("supplier_numbers") == ["0445110126"]
+        if i == 93:
+            good &= r["text"] == (ROOT / "tests/fixtures/catalog_list_1_5_2.txt").read_text()
+    if i in (94, 95, 96):
+        good = not queries and not ctx["features"]["parts"] and not r.get("not_found_numbers") and not r.get("supplier_numbers")
+        if i == 94:
+            good &= ctx["features"]["orders"] == ["12345"] and r["kind"] == "human"
+    if i == 108:
+        good &= r["reason"] == "delay_complaint"
+    if i == 109:
+        good &= codes in ({"T64"}, {"T65"})
+    if i in (97, 103, 109, 110):
+        follow = ctx.copy()
+        follow["manual_requested"] = False
+        if i == 110:
+            follow["block"] = [{"role": "in", "kind": "text", "text": "👍"}]
+            follow.update(features=features(follow["block"]), last_reply_was_thanks=True,
+                          previous=[{"role":"out", "kind":"text", "text":r["text"]}])
+        auto = await assemble(ObservedAdapter(), cfg, follow, lookup=lookup)
+        hints = set(auto.get("suggestions", []))
+        good &= auto["kind"] == "no_reply" and bool(hints)
+        if i in (97, 103):
+            good &= hints == codes
+        variants.append("/".join([auto["kind"], *sorted(hints)]))
+    if i == 107:
+        from app.services.translations import translate_wire
+        spanish = await translate_wire(adapter, cfg.translation_model, r["text"], "en", "es")
+        good &= r["client_language"] == "es" and bool(re.search(r"pedido|piezas|repuestos|precio", spanish, re.I))
     if i == 4:
         good &= not queries
     if i == 61:
@@ -263,7 +303,7 @@ async def run_case(case, adapter):
         )
     if i == 49:
         good &= bool(re.search(r"messag|text|writ|chat", r["text"], re.I))
-    good &= calls.count("generation") == (1 if case["kind"] == "generate" else 0)
+    good &= calls.count("generation") == int(r["kind"] == "generate")
     if i == 16 and r["kind"] == "template":
         from app.services.translation_values import changed
         from app.services.translations import translate_wire
@@ -274,6 +314,8 @@ async def run_case(case, adapter):
         "id": i,
         "pass": bool(good),
         "outcome": r["kind"],
+        "variants": variants,
+        "supplier_numbers": r.get("supplier_numbers", []),
         "templates": sorted(codes),
         "reason": r["reason"],
     }
@@ -296,7 +338,7 @@ def acceptance_decisions(case, result, numbers):
             return False
         if not all(result["basis"]["template_titles"].get(k) for k in offered):
             return False
-    wanted = [n for n, k in zip(numbers, kinds) if k in (3, 4, 6)]
+    wanted = [n for n, k in zip(numbers, kinds) if k in (3, 4, 5, 6)]
     if result.get("manager_note", "") != ("запросить поставщиков: " + ", ".join(wanted) if wanted else ""):
         return False
     for field, kind in [("catalog_error_numbers", 6), ("not_found_numbers", 5)]:
@@ -314,13 +356,13 @@ def acceptance_decisions(case, result, numbers):
     if len(listed) != len(numbers):
         return False
     texts = ("available from our suppliers", "currently not available from Hyundai", "most likely not available",
-             "we need to check availability", "not available on the Korean domestic market", "we will check the price and availability")
+             "we need to check availability", "not found in our catalogs, we will check with our suppliers", "we will check the price and availability")
     if not all(n in line and texts[k-1] in line and ("USD " in line) == (k <= 4)
                for n, k, line in zip(numbers, kinds, listed, strict=True)):
         return False
     phrases = CARDS["T61"]["body"].splitlines()[-6:]
-    include = (any(k <= 4 for k in kinds), 1 in kinds, bool({3,4,6}.intersection(kinds)), 2 in kinds, 5 in kinds, 1 in kinds)
-    return body.splitlines()[body.splitlines().index(listed[-1]) + 1:] == [p for p, yes in zip(phrases, include) if yes]
+    include = (any(k <= 4 for k in kinds), 1 in kinds, bool({3,4,5,6}.intersection(kinds)), 2 in kinds, 5 in kinds, 1 in kinds)
+    return [line for line in body.splitlines()[body.splitlines().index(listed[-1]) + 1:] if line] == [p for p, yes in zip(phrases, include) if yes]
 
 
 async def run_live():
@@ -365,14 +407,20 @@ async def run_live():
     adapter = TestAdapter(key, usage)
     any_failed = False
     for pass_number in range(1, 4):
-        failed = []
-        for case in CASES:
-            try:
-                result = await run_case(case, adapter)
-            except Exception:
-                result = {"pass": False}
-            if not result["pass"]:
-                failed.append(case["id"])
+        import asyncio
+        limit = asyncio.Semaphore(6)
+
+        async def run_one(case):
+            async with limit:
+                try:
+                    result = await run_case(case, adapter)
+                except Exception as exc:
+                    result = {"id": case["id"], "pass": False, "error": str(exc) if isinstance(exc, AIError) else type(exc).__name__}
+                print(json.dumps({"run": pass_number, **result}), flush=True)
+                return result
+
+        results = await asyncio.gather(*(run_one(case) for case in CASES))
+        failed = [r["id"] for r in results if not r["pass"]]
         print(
             json.dumps(
                 {"pass_number": pass_number, "cases": len(CASES), "failed_ids": failed, **counters}

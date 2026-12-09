@@ -23,14 +23,19 @@ FACTS = [
     "compatibility",
 ]
 BANS = [55, 56, 57, 60]
+THANKS_KIND = "Благодарность"
 CATALOG_CODES = set(SINGLE_TEMPLATE.values()) | {"T61"}
 VIN = re.compile(r"(?<![A-Z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])", re.I)
-PART = re.compile(
-    r"(?<![\w#.-])(?=[A-Z0-9.-]*\d)(?:[A-Z0-9]{5}[-‐‑–]?[A-Z0-9]{5,8}|[A-Z0-9]{1,6}(?:\.[A-Z0-9]{1,9}){1,4})(?![\w-]|\.[A-Z0-9])",
+SEPARATOR = r"[-‐‑–]"
+POINTER = r"(?:[#№]|\b(?:No\.|P/N|PN|part number|номер детали)\s*:?)"
+COMPACT = rf"(?=[A-Z0-9.-]*\d)(?:[A-Z0-9]{{5}}{SEPARATOR}?[A-Z0-9]{{5,8}}|[A-Z0-9]{{1,6}}(?:\.[A-Z0-9]{{1,9}}){{1,4}})"
+# Each half must include a digit. Quantities with unit suffixes are not identifiers.
+SPACED = r"(?=[A-Z0-9]{0,4}\d)[A-Z0-9]{5}[ \t]+(?!\d+(?:PCS|UNITS)\b)(?=[A-Z0-9]{0,4}\d)[A-Z0-9]{5}"
+IDENTIFIER = re.compile(
+    r"(?<!\w)(?:order|заказ)\s*(?:no\.?|number|номер|[#№])?\s*(?P<order>[A-Z0-9-]*\d[A-Z0-9-]*)"
+    rf"|(?<![\w.\-])(?P<pointer>{POINTER}[ \t]*)?(?P<part>{COMPACT}|{SPACED})(?![\w-]|\.[A-Z0-9])"
+    r"|[#№]\s*(?P<short_order>[A-Z0-9-]*\d[A-Z0-9-]*)",
     re.I,
-)
-ORDER = re.compile(
-    r"(?:#|\b(?:order|заказ)\s*(?:no\.?|number|номер|№)?\s*)\s*([A-Z0-9-]*\d[A-Z0-9-]*)", re.I
 )
 URL = re.compile(r"https?://[^\s<>]+", re.I)
 
@@ -51,13 +56,21 @@ def features(block, quote=""):
     product = any(product_link(u) for u in urls)
     stripped = URL.sub(" ", content)
     vins = VIN.findall(stripped)
-    orders = ORDER.findall(stripped)
-    stripped = VIN.sub(" ", ORDER.sub(" ", stripped))
-    parts = list(dict.fromkeys(normalize_part_number(m.group()) for m in PART.finditer(stripped)))
-    only_parts = bool(parts and not PART.sub("", content).strip(" ,;\t\r\n/"))
+    stripped = VIN.sub(" ", stripped)
+    orders, parts = [], {}
+    for match in IDENTIFIER.finditer(stripped):
+        if raw := match["part"]:
+            number = normalize_part_number(raw)
+            explicit = bool(match["pointer"]) or not re.search(r"\s", raw)
+            parts[number] = explicit or parts.get(number, False)
+        else:
+            orders.append(match["order"] or match["short_order"])
+    remainder = IDENTIFIER.sub(" ", stripped)
+    only_parts = bool(parts and not (vins or orders or urls) and not remainder.strip(" ,;\t\r\n/"))
     return dict(
         wording=content,
-        parts=parts,
+        parts=list(parts),
+        unconfirmed_parts=[n for n in parts if not parts[n]],
         vins=vins,
         orders=orders,
         only_parts=only_parts,
@@ -68,7 +81,7 @@ def features(block, quote=""):
         other_link=bool(urls) and not product,
         photo=any(m["kind"] in ("image", "photo") for m in block),
         has_text=bool(content.strip()),
-        partial=bool(re.search(r"(?<!\w)(?=[A-Z0-9]*\d)[A-Z0-9]{5,9}(?!\w)", stripped, re.I)),
+        partial=bool(re.search(r"(?<!\w)(?=[A-Z0-9]*\d)[A-Z0-9]{5,9}(?!\w)", remainder, re.I)),
     )
 
 
@@ -120,7 +133,11 @@ for a bumper). In these service-only requests do not infer price or supplier ava
 the presence of an OEM number. Select the service card even if there is also a price request.
 Treat situation IDs independently: if the same situation is represented by multiple applicable rules,
 include EVERY ID. Ignore the rest of the catalog when a situation matches. Explain nothing else. Do not select generic
-clarification if a more specific card applies. T53 is a reply to receipt and thanks. Choose one ordinary shipping
+clarification if a more specific card applies. For a pure acknowledgment, thanks or farewell (including an emoji), choose the most specific
+gratitude card using the preceding outgoing messages. Do not select these cards, or no_reply, for
+a question, request, unresolved complaint or other actionable content. A promise by the customer to
+write later is not a request. For pure thanks do not infer facts or rules from previous messages.
+T53 is a reply to confirmed receipt of an order; choose it regardless of whether a review was requested. Choose one ordinary shipping
 card per question, the most specific applicable. Order ownership, tracking and supplier results are verified
 after classification. For an explicit price/availability inquiry with OEM numbers, include price or
 supplier_availability. Record shipping_cost independently when the customer asks the actual freight
@@ -176,7 +193,14 @@ def requests_catalog(d, features):
         r"\b(unit prices?|availability|available|stock|do you have|avez-vous|в наличии|цен[ау] детал\w*)\b",
         wording, re.I,
     )
-    if explicit_part_quote:
+    # A standalone price question after an identified part is sufficient to quote it,
+    # even if the classifier also selected the shipping-cost card.
+    standalone_price = re.search(
+        r"(?:^|[.?!¿,;\n])\s*¿?(?:сколько стоит(?: деталь)?|какая цена|cuánto cuesta|"
+        r"quel est (?:le|son) prix|how much (?:is it|does it cost)|what(?:'s| is) the price)"
+        r"\s*[?!.]*\s*$", wording, re.I,
+    )
+    if explicit_part_quote or standalone_price:
         return True
     return d.price_request != "none" or bool(set(d.facts) & {"price", "supplier_availability"})
 
@@ -243,8 +267,14 @@ def select_reply(
     history_part=False,
     review_sent=False,
     conflicts=(),
+    manual_requested=False,
+    last_reply_was_thanks=False,
 ):
     selected = list(dict.fromkeys(d.templates))
+    thanks_cards = {k for k, card in cards.items() if card.get("kind") == THANKS_KIND
+                    and card.get("active", True) and not card.get("review")}
+    gratitude = [k for k in selected if k in thanks_cards]
+    selected = [k for k in selected if cards.get(k, {}).get("kind") != THANKS_KIND]
     applied = list(
         dict.fromkeys(
             k
@@ -393,7 +423,27 @@ def select_reply(
         if banned[0] == 55 and re.search(r"(?:not|doesn.t) fit", wording, re.I):
             hints.append("T52")
         return result("human", "rule_" + str(banned[0]), list(dict.fromkeys(hints)))
-    if d.no_reply and not (f["only_parts"] or selected or d.facts):
+    receipt = "T53" in selected or "T68" in gratitude
+    pure_thanks = (
+        thanks_cards and (d.no_reply or gratitude or receipt)
+        and not (set(selected) - {"T53"} or answers or d.facts or d.rules or applied or d.delay_complaint
+                 or d.price_request != "none" or f["parts"] or f["vins"] or f["orders"]
+                 or f["photo"] or f["other_link"] or f["product"] or "?" in wording or "？" in wording)
+    )
+    if pure_thanks:
+        if receipt and not review_sent and "T53" in cards:
+            return result("template", ids=["T53"])
+        choices = [k for k in gratitude if k != "T64"]
+        if receipt and review_sent and "T68" in thanks_cards:
+            choices = ["T68"]
+        if not choices and "T64" in thanks_cards:
+            choices = ["T64"]
+        if choices:
+            if not manual_requested and (not cfg.auto_prepare_thanks or last_reply_was_thanks):
+                suggestions.extend(choices)
+                return result("no_reply", ids=[])
+            return result("template" if len(choices) == 1 else "options", ids=choices)
+    if d.no_reply and not (f["only_parts"] or selected or d.facts or d.delay_complaint or applied):
         return result("no_reply", ids=[])
     if len(applied) > 3 or any(a in applied and b in applied for a, b in conflicts):
         return result("human", "situation_rules")
@@ -541,6 +591,11 @@ def select_reply(
     return result("generate")
 
 
+def catalog_list_text(header, items, phrases):
+    blocks = ["\n".join(header), "\n".join(items), *phrases]
+    return "\n\n".join(filter(None, blocks)) + "\n"
+
+
 def template_reply(card, answers, tracking, name):
     if card["code"] == "T61":
         header, rows, phrases = catalog_list_layout(card["body"])
@@ -550,11 +605,9 @@ def template_reply(card, answers, tracking, name):
             bool(kinds & CHECK_SUPPLIERS), CatalogKind.UNAVAILABLE in kinds,
             CatalogKind.NOT_FOUND in kinds, CatalogKind.AVAILABLE in kinds,
         )
-        lines = [*header]
-        for answer in answers:
-            lines.append(render(SINGLE_TEMPLATE[answer.kind], rows[answer.kind - 1], answer.slots(), []))
-        lines.extend(phrase for phrase, include in zip(phrases, conditions, strict=True) if include)
-        body = "\n".join(lines) + "\n"
+        items = [render(SINGLE_TEMPLATE[a.kind], rows[a.kind - 1], a.slots(), []) for a in answers]
+        included = [phrase for phrase, include in zip(phrases, conditions, strict=True) if include]
+        body = catalog_list_text(header, items, included)
         if name and body.startswith("Hello!"):
             body = "Hello " + name + "!" + body[len("Hello!"):]
         return body

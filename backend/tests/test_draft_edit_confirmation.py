@@ -173,7 +173,7 @@ def test_opened_reading_language(dialog):
 @pytest.mark.parametrize("edit", [True, False])
 def test_inserted_quick_reply_ignores_surrounding_values(dialog, edit):
     response = dialog.client.post("/api/reply-templates/T02/render", json={
-        "version": 1, "conversation_id": dialog.cid,
+        "version": 2, "conversation_id": dialog.cid,
         "values": {"part_no": "ABC123", "order_no": "731", "days": "3"}})
     assert response.status_code == 200, response.text
     rendered = response.json()

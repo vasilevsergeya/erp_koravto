@@ -82,7 +82,7 @@ class SendingAcceptance(unittest.TestCase):
 
     def test_three_paths_and_translation(self):
         render_path="/api/reply-templates/T02/render"
-        args={"version":1,"conversation_id":self.cid,"values":{"order_no":"1"}}
+        args={"version":2,"conversation_id":self.cid,"values":{"order_no":"1"}}
         self.assertEqual(self.client.post(render_path,json=args).status_code,422)
         args["values"].update(part_no="ABC123",days="3")
         response=self.client.post(render_path,json=args)

@@ -45,11 +45,12 @@ const states: Record<string, string> = {
   unavailable: "AI недоступен",
   not_configured: "Ключ OpenAI не настроен",
   disabled: "AI выключен",
-  off: "Выключен для этого вопроса",
+  off: "Ответ не нужен",
   escalated: "Нужен ответ менеджера",
   awaiting_script: "Общая редакция скрипта ещё не утверждена",
 };
 const reasons: Record<string, string> = {
+  empty_customer_block: "После нашего ответа клиент ничего не написал.",
   rule_55: "Претензия к детали, требование возврата, компенсации или открытый спор — решает менеджер",
   rule_56: "Клиент просит скидку или промокод — решает менеджер",
   rule_57: "Оптовый запрос о деталях, документах, ценах или условиях поставки — решает менеджер",
@@ -319,6 +320,7 @@ export function DraftPanel({
             </Alert>
           )}
           {data.data?.script_approved === false && !warnings.includes(reasonLabel("script_not_approved")) && <p>{reasonLabel("script_not_approved")}</p>}
+          {pending && d?.state === "off" && d.reason !== "empty_customer_block" && <p>Клиент ничего не спросил. Чтобы ответить, нажмите «Подготовить».</p>}
           {pending && !d?.body && warnings.map(label => <p key={label}>{label}</p>)}
           {pending && !!d?.policy.missing_facts?.length && <Alert color="orange">
             Не хватает: {d.policy.missing_facts.map(k => facts[k] || k).join(", ")}
@@ -545,6 +547,7 @@ type Config = {
   summary_model:string;
   tracking_enabled:boolean;
   confirm_draft_value_changes:boolean;
+  auto_prepare_thanks:boolean;
   catalog_year_limit:number;
   catalog_price_limit:number;
   catalog_ttl_hours:number;
@@ -801,6 +804,8 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
       </details>
       <details>
         <summary>Факты и проверка ответа</summary>
+        <Checkbox label="Готовить ответ на благодарность сразу, без кнопки" checked={c.auto_prepare_thanks}
+          onChange={(e)=>change("auto_prepare_thanks",e.currentTarget.checked)}/>
         <Checkbox label="Спрашивать, если менеджер изменил числа черновика" checked={c.confirm_draft_value_changes}
           onChange={(e)=>change("confirm_draft_value_changes",e.currentTarget.checked)}/>
         <Checkbox label="Предлагать T19 по трек-номеру подтверждённого заказа" checked={c.tracking_enabled} onChange={(e)=>change("tracking_enabled",e.currentTarget.checked)}/>

@@ -32,6 +32,7 @@ async def fetch_part(client, number, formula, membership=catalog_articles):
         articles = await asyncio.to_thread(membership, number)
     except (OSError, sqlite3.Error, TypeError, ValueError):
         return {**fact, "catalog_error": True}
+    fact["catalog_member"] = bool(articles)
     mobis = articles.get("MOBS")
     mobis_markup = mobis["markup"] if mobis else 0
     renault_markup = articles.get("RENAULT", {}).get("markup", 0)
@@ -95,6 +96,13 @@ async def fetch_part(client, number, formula, membership=catalog_articles):
     return fact
 
 
+def recognized_number(quote):
+    mobis = quote.get("mobis", {})
+    return bool(quote.get("catalog_member") or quote.get("mobs_catalog", {}).get("found")
+                or mobis.get("price", {}).get("usd") or mobis.get("stores", {}).get("available")
+                or quote.get("renault", {}).get("state") == "ok")
+
+
 async def fetch_parts(numbers, formula):
     limit = asyncio.Semaphore(3)
 
@@ -119,7 +127,7 @@ class CatalogKind(IntEnum):
 
 
 SINGLE_TEMPLATE = dict(zip(CatalogKind, ("T33", "T34", "T60", "T59", "T62", "T63"), strict=True))
-CHECK_SUPPLIERS = {CatalogKind.LIKELY_UNAVAILABLE, CatalogKind.CHECK_STOCK, CatalogKind.CHECK_PRICE}
+CHECK_SUPPLIERS = {CatalogKind.LIKELY_UNAVAILABLE, CatalogKind.CHECK_STOCK, CatalogKind.NOT_FOUND, CatalogKind.CHECK_PRICE}
 
 
 @dataclass(frozen=True)

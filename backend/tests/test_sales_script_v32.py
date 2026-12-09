@@ -555,7 +555,7 @@ class TestSyntheticDialog:
                 assert delivered.count(signoff) == 1
                 if target == "en":
                     quick = setup.other_client.post("/api/reply-templates/T26/render", json={
-                        "version": 1, "conversation_id": setup.cid, "values": {"amount": "25"},
+                        "version": 2, "conversation_id": setup.cid, "values": {"amount": "25"},
                     })
                     assert quick.status_code == 200
                     assert delivered == quick.json()["text"] + mail_footer
@@ -673,7 +673,7 @@ class TestSyntheticDialog:
                     snapshot = describe(db.get(AIDraft, new_id))
                     assert not snapshot["catalog_stale"]
                     assert any(f["value"] == "43.75" for f in snapshot["policy"]["basis"]["facts"])
-                    assert snapshot["policy"]["basis"]["templates"] == {"T33": 1}
+                    assert snapshot["policy"]["basis"]["templates"] == {"T33": CARDS["T33"]["version"]}
                 sent = fixture_case.client.post(
                     "/api/drafts/" + new_id + "/send",
                     json={"source_language": "en", "target_language": "original"},
