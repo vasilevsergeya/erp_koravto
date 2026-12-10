@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import case, func, or_, select, text, update
+from sqlalchemy import String, case, func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from app.api.auth import admin_user, current_user
@@ -368,6 +368,14 @@ def filtered_tasks(
     if related_me:
         query = query.where(or_(Task.author_id == user.id, Task.assignee_id == user.id))
     if q:
+        number_matches = []
+        number = re.fullmatch(r"(T-)?([0-9]+)", q.strip(), re.IGNORECASE)
+        if number:
+            prefix, digits = number.groups()
+            number_matches.append(Task.number.cast(String).contains(digits))
+            # A full code with leading zeros historically resolved to the unpadded number.
+            if prefix and digits.startswith("0") and len(digits) <= 18:
+                number_matches.append(Task.number == int(digits))
         query = query.where(
             or_(
                 Task.customer_id.in_(
@@ -385,7 +393,7 @@ def filtered_tasks(
                         )
                     )
                 ),
-                Task.number == (int(q[2:]) if re.fullmatch(r"T-[0-9]{1,18}", q) else -1),
+                *number_matches,
             )
         )
     if label:

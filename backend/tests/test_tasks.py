@@ -338,6 +338,21 @@ class TasksAcceptance(unittest.TestCase):
             201,
         )
 
+    def test_search_by_task_number_fragment(self):
+        task, _ = self.create()
+        digits = str(task["number"])
+        queries = [
+            digits, digits[:2], digits[1:-1], digits[-2:],
+            task["code"], "t-" + digits[1:-1], "T-0" + digits, f" {digits} ",
+        ]
+        for q in queries:
+            with self.subTest(q=q):
+                response = self.client.get("/api/tasks", params={"q": q, "board_id": self.board})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual([row["id"] for row in response.json()["items"]], [task["id"]])
+        missing = self.client.get("/api/tasks", params={"q": "9" * 20, "board_id": self.board})
+        self.assertEqual(missing.json()["total"], 0)
+
     def test_filters_report_scope_and_csv_formula_protection(self):
         task, _ = self.create(
             title="=HYPERLINK(test)",
