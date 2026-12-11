@@ -73,12 +73,14 @@ function ErrorState({ retry }: { retry: () => void }) {
   return <Alert color="red" title={copy.error}><Button variant="light" size="xs" onClick={retry}>{copy.retry}</Button></Alert>;
 }
 
-function ModelTable({ models }: { models: Model[] }) {
+type CardModel = Omit<Model, "brand" | "model_code"> & { brand: string | null; model_code: string | null };
+
+function ModelTable({ models }: { models: CardModel[] }) {
   const { copy } = useLabels();
   return <table className="nom-table">
     <thead><tr>{[copy.brand, copy.modelEn, copy.modelKo, copy.year, copy.code].map(h => <th key={h}>{h}</th>)}</tr></thead>
-    <tbody>{models.map(m => <tr key={JSON.stringify([m.brand, m.model_code])}>
-      <td>{m.brand}</td><td>{m.name_en || "—"}</td><td lang="ko">{m.name_ko || "—"}</td><td>{m.year ?? "—"}</td><td>{m.model_code}</td>
+    <tbody>{models.map(m => <tr key={JSON.stringify([m.brand, m.model_code, m.name_en, m.year])}>
+      <td>{m.brand || "—"}</td><td>{m.name_en || "—"}</td><td lang="ko">{m.name_ko || "—"}</td><td>{m.year ?? "—"}</td><td>{m.model_code || "—"}</td>
     </tr>)}</tbody>
   </table>;
 }
@@ -112,7 +114,7 @@ function PartCard({ part, close }: { part: PartKey; close: () => void }) {
   const { part_number: number, nomenclature_type } = part;
   const detail = useQuery({
     queryKey: ["nomenclature", "article", number, nomenclature_type],
-    queryFn: () => api<{ article: Part; models: Model[]; compatible_numbers?: string[] }>("/api/nomenclature/article?" + new URLSearchParams({ number, nomenclature_type })),
+    queryFn: () => api<{ article: Part; models: CardModel[]; compatible_numbers?: string[] }>("/api/nomenclature/article?" + new URLSearchParams({ number, nomenclature_type })),
   });
   const result = detail.data;
   return <Modal opened onClose={close} title={<strong className="nom-number">{number}</strong>}

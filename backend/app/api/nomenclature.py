@@ -91,7 +91,15 @@ def article(number: str = Query(min_length=1, max_length=100),
             ORDER BY m.year DESC,m.brand,m.name_en,m.model_code
         """, (row["part_number"],row["nomenclature_type"])).fetchall()
         extra = {}
-        if row["nomenclature_type"] == "BGWR":
+        if row["nomenclature_type"] in ("BSCH", "DLPH", "DNSO"):
+            models.extend(db.execute("""
+                SELECT NULL AS brand, NULL AS model_code, vehicle_name AS name_en,
+                       NULL AS name_ko, NULLIF(source_year, 0) AS year
+                FROM article_onec_model_labels
+                WHERE part_number=? AND nomenclature_type=?
+                ORDER BY source_year DESC, vehicle_name COLLATE NOCASE
+            """, (row["part_number"], row["nomenclature_type"])))
+        if row["nomenclature_type"] in ("BGWR", "BSCH", "DLPH", "DNSO"):
             numbers = db.execute("""
                 SELECT compatible_number FROM article_compatible_numbers
                 WHERE part_number=? AND nomenclature_type=?
