@@ -123,6 +123,22 @@ class TasksAcceptance(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    def test_task_filters_follow_the_user_across_sessions(self):
+        path = f"/api/users/{self.staff}/task-filters"
+        other_path = f"/api/users/{self.admin}/task-filters"
+        default = {"view": "all"}
+        chosen = {"view": "mine", "board_id": self.board, "sort": "due", "q": "1001"}
+        self.assertEqual(self.staff_client.get(path).json(), default)
+        self.assertEqual(self.staff_client.put(path, json=chosen).json(), chosen)
+        with self.session(self.staff) as second_session:
+            self.assertEqual(second_session.get(path).json(), chosen)
+        self.assertEqual(self.client.get(other_path).json(), default)
+        self.assertEqual(self.client.get(path).status_code, 403)
+        self.assertEqual(self.client.put(path, json=default).status_code, 403)
+        self.assertEqual(self.staff_client.get(path).json(), chosen)
+        self.assertEqual(self.staff_client.put(path, json=default).json(), default)
+        self.assertEqual(self.staff_client.get(path).json(), default)
+
     def test_menu_counts_only_assigned_unfinished_tasks(self):
         def count(client):
             return client.get("/api/conversations/counts").json()["open_tasks"]

@@ -4,7 +4,8 @@ import { memberOptions, type Member } from "./team";
 import { openConversation } from "./customer-api";
 import Markdown from "react-markdown";
 import { useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useDebouncedValue } from "@mantine/hooks";
 import {
   ActionIcon,
   Alert,
@@ -746,7 +747,11 @@ export function TaskDialogs({ user }: { user: User }) {
                 label={t("comment")}
                 value={comment}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+                  if (
+                    e.key === "Enter" &&
+                    (e.ctrlKey || e.metaKey) &&
+                    !e.nativeEvent.isComposing
+                  ) {
                     e.preventDefault();
                     if (!e.repeat) void addComment();
                   }
@@ -1137,14 +1142,59 @@ type BoardAction = {
 
 export function TasksPage({ user }: { user: User }) {
   const { t } = useTranslation("tasks");
+  const preferences = useQuery({
+    queryKey: ["task-filters", user.id],
+    queryFn: () =>
+      api<Record<string, string>>(`/api/users/${user.id}/task-filters`),
+    staleTime: Infinity,
+  });
+  if (!preferences.data) {
+    if (preferences.error)
+      return (
+        <Alert color="red">
+          {errorText(preferences.error)}{" "}
+          <Button onClick={() => void preferences.refetch()}>
+            {t("refresh")}
+          </Button>
+        </Alert>
+      );
+    return <Loader />;
+  }
+  return <TaskViews key={user.id} user={user} filters={preferences.data} />;
+}
+
+function TaskViews({
+  user,
+  filters,
+}: {
+  user: User;
+  filters: Record<string, string>;
+}) {
+  const { t } = useTranslation("tasks");
   const query = useQueryClient();
   const { boards, types, team, config } = useCatalogs();
   const [mode, setMode] = useState("kanban");
-  const [filters, setFilters] = useState<Record<string, string>>({
-    view: "all",
+  const filterKey = ["task-filters", user.id];
+  const save = useMutation({
+    scope: { id: "task-filters-" + user.id },
+    mutationFn: async (next: Record<string, string>) => {
+      // Skip superseded edits that were queued while a save was in flight.
+      if (query.getQueryData(filterKey) === next)
+        await api(`/api/users/${user.id}/task-filters`, "PUT", next);
+    },
   });
+  function setFilters(next: Record<string, string>) {
+    const active = Object.fromEntries(
+      Object.entries(next).filter(([, value]) => value),
+    );
+    const snapshot = query.setQueryData<Record<string, string>>(filterKey, {
+      ...active,
+      view: active.view || "all",
+    });
+    if (snapshot) save.mutate(snapshot);
+  }
   const [page, setPage] = useState(0);
-  const [search, setSearch] = useState("");
+  const [search] = useDebouncedValue(filters.q || "", 300);
   const [error, setError] = useState("");
   const [settings, setSettings] = useState<BoardAction | null>(null);
   const [drag, setDrag] = useState<{ task: Task; height: number } | null>(null);
@@ -1153,18 +1203,11 @@ export function TasksPage({ user }: { user: User }) {
     null,
   );
   const busy = !!moving;
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setFilters((f) => ({ ...f, q: search }));
-      setPage(0);
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [search]);
-  const board =
-    filters.board_id || boards.data?.find((b) => !b.archived)?.id || "";
+  const board = filters.board_id || "";
   const params = new URLSearchParams({
-    ...Object.fromEntries(Object.entries(filters).filter(([, v]) => v)),
-    ...(mode === "kanban" ? { board_id: board } : {}),
+    ...Object.fromEntries(
+      Object.entries({ ...filters, q: search }).filter(([, v]) => v),
+    ),
     offset: String(page * 100),
   });
   const tasks = useQuery({
@@ -1174,11 +1217,11 @@ export function TasksPage({ user }: { user: User }) {
     enabled: mode !== "report",
   });
   const change = (key: string, value: string | null) => {
-    setFilters((f) => ({
-      ...f,
+    setFilters({
+      ...query.getQueryData<Record<string, string>>(filterKey),
       [key]: value || "",
       ...(key === "board_id" ? { status_id: "" } : {}),
-    }));
+    });
     setPage(0);
   };
   async function move(task: Task, status: string) {
@@ -1199,6 +1242,11 @@ export function TasksPage({ user }: { user: User }) {
     }
   }
   const selectedBoard = boards.data?.find((b) => b.id === board);
+  const visibleBoards = selectedBoard
+    ? [selectedBoard]
+    : boards.data?.filter((b) =>
+        tasks.data?.items.some((task) => task.board_id === b.id),
+      ) || [];
   const zone = config.data?.timezone || "Asia/Seoul";
   return (
     <div className="tasks-page">
@@ -1220,7 +1268,6 @@ export function TasksPage({ user }: { user: User }) {
             variant="light"
             onClick={() => {
               setMode("list");
-              setSearch("");
               setFilters({ view: "mine" });
               setPage(0);
             }}
@@ -1244,9 +1291,7 @@ export function TasksPage({ user }: { user: User }) {
               createTask(
                 undefined,
                 undefined,
-                selectedBoard &&
-                  !selectedBoard.archived &&
-                  (mode === "kanban" || filters.board_id)
+                selectedBoard && !selectedBoard.archived
                   ? selectedBoard.id
                   : undefined,
               )
@@ -1271,17 +1316,20 @@ export function TasksPage({ user }: { user: User }) {
             <TextInput
               className="task-search"
               placeholder={t("search")}
-              value={search}
-              onChange={(e) => setSearch(e.currentTarget.value)}
+              value={filters.q || ""}
+              maxLength={200}
+              onChange={(e) => change("q", e.currentTarget.value)}
               aria-label={t("search")}
             />
             <Select
               aria-label={t("board")}
               placeholder={t("board")}
-              data={options(boards.data)}
-              value={mode === "kanban" ? board : filters.board_id || null}
-              onChange={(v) => change("board_id", v)}
-              clearable={mode !== "kanban"}
+              data={[
+                { value: "all", label: t("all") },
+                ...options(boards.data),
+              ]}
+              value={board || "all"}
+              onChange={(v) => change("board_id", v === "all" ? null : v)}
             />
             <Select
               aria-label={t("status")}
@@ -1302,7 +1350,7 @@ export function TasksPage({ user }: { user: User }) {
               data={["open", "all", "mine", "created", "overdue"].map(
                 (value) => ({ value, label: t(value) }),
               )}
-              value={filters.view || "open"}
+              value={filters.view || "all"}
               onChange={(v) => change("view", v)}
             />
             <Select
@@ -1338,6 +1386,7 @@ export function TasksPage({ user }: { user: User }) {
               placeholder={t("labelFilter")}
               aria-label={t("labelFilter")}
               value={filters.label || ""}
+              maxLength={200}
               onChange={(e) => change("label", e.currentTarget.value)}
             />
             <Select
@@ -1353,7 +1402,6 @@ export function TasksPage({ user }: { user: User }) {
               variant="subtle"
               onClick={() => {
                 setFilters({ view: "all" });
-                setSearch("");
                 setPage(0);
               }}
             >
@@ -1367,6 +1415,12 @@ export function TasksPage({ user }: { user: User }) {
               {t("export")}
             </Button>
           </div>
+          {save.error && (
+            <Alert color="red">
+              {errorText(save.error)}{" "}
+              <Button onClick={() => setFilters(filters)}>{t("save")}</Button>
+            </Alert>
+          )}
           {(error || tasks.error || boards.error) && (
             <Alert color="red">
               {error || errorText(tasks.error || boards.error)}
@@ -1396,170 +1450,201 @@ export function TasksPage({ user }: { user: User }) {
           )}
           {tasks.isLoading && <Loader />}
           {mode === "kanban" ? (
-            <div className="task-kanban" aria-busy={busy}>
-              {selectedBoard?.statuses.map((status) => {
-                const target =
-                  drag &&
-                  dropColumn === status.id &&
-                  status.id !== drag.task.status_id;
-                const arrival = target
-                  ? drag.task
-                  : moving?.status === status.id
-                    ? moving.task
-                    : null;
-                const items = tasks.data?.items || [];
-                const column = items.filter(
-                  (x) =>
-                    (x.id === moving?.task.id ? moving.status : x.status_id) ===
-                    status.id,
-                );
-                // A status change updates the timestamp. Other sort modes keep the task's list position.
-                const cards = !arrival
-                  ? column
-                  : (filters.sort || "updated") === "updated"
-                    ? [arrival, ...column.filter((x) => x.id !== arrival.id)]
-                    : items.filter(
-                        (x) => x.id === arrival.id || x.status_id === status.id,
-                      );
-                return (
-                  <section
-                    className={
-                      "task-column" + (target ? " is-drop-target" : "")
-                    }
-                    key={status.id}
-                    onDragOver={(e) => {
-                      if (!drag || busy || drag.task.status_id === status.id)
-                        return;
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = "move";
-                      setDropColumn(status.id);
-                    }}
-                    onDragLeave={(e) => {
-                      if (
-                        e.relatedTarget instanceof Node &&
-                        e.currentTarget.contains(e.relatedTarget)
-                      )
-                        return;
-                      setDropColumn((current) =>
-                        current === status.id ? null : current,
-                      );
-                    }}
-                    onDrop={(e) => {
-                      if (
-                        !drag ||
-                        e.dataTransfer.getData(taskDragType) !== drag.task.id
-                      )
-                        return;
-                      e.preventDefault();
-                      setDrag(null);
-                      setDropColumn(null);
-                      void move(drag.task, status.id);
-                    }}
-                  >
-                    <h3>
-                      <i style={{ background: status.color }} />
-                      {status.name}
-                      <span>{column.length}</span>
-                      {user.role === "admin" && (
-                        <ActionIcon
-                          variant="subtle"
-                          color="gray"
-                          size="sm"
-                          aria-label={t("editColumn") + " · " + status.name}
-                          title={t("editColumn")}
-                          onClick={() =>
-                            setSettings({
-                              kind: "editColumn",
-                              boardId: board,
-                              statusId: status.id,
-                            })
-                          }
-                        >
-                          <Pencil size={14} />
-                        </ActionIcon>
-                      )}
-                    </h3>
-                    {cards.map((task) =>
-                      target && task.id === drag.task.id ? (
-                        <div
-                          className="task-drop-slot"
-                          key={task.id}
-                          aria-hidden="true"
-                          style={{ height: drag.height }}
-                        />
-                      ) : (
-                        <article
-                          key={task.id}
-                          className={
-                            "task-card" +
-                            (task.overdue ? " overdue" : "") +
-                            (drag?.task.id === task.id ? " is-dragging" : "") +
-                            (moving?.task.id === task.id ? " is-landing" : "")
-                          }
-                          draggable={!busy}
-                          onDragStart={(e) => {
-                            if (busy) {
-                              e.preventDefault();
-                              return;
-                            }
-                            e.dataTransfer.effectAllowed = "move";
-                            e.dataTransfer.setData(taskDragType, task.id);
-                            setDropColumn(null);
-                            setDrag({ task, height: taskDragImage(e) });
-                          }}
-                          onDragEnd={() => {
-                            setDrag(null);
-                            setDropColumn(null);
-                          }}
-                        >
-                          <GripVertical
-                            className="task-grip"
-                            size={16}
-                            aria-hidden="true"
-                          />
-                          <button onClick={() => openTask(task.code)}>
-                            <small>
-                              {task.code} · {task.type_name}
-                            </small>
-                            <strong>{task.title}</strong>
-                            {task.customer_name && (
-                              <span>↗ {task.customer_name}</span>
-                            )}
-                            <span>{task.assignee_name}</span>
-                            <span
-                              className={task.overdue ? "task-overdue" : ""}
+            visibleBoards.map((kanbanBoard) => (
+              <section key={kanbanBoard.id} aria-label={kanbanBoard.name}>
+                {!selectedBoard && (
+                  <h3 className="task-board-heading">{kanbanBoard.name}</h3>
+                )}
+                <div className="task-kanban" aria-busy={busy}>
+                  {kanbanBoard.statuses.map((status) => {
+                    const target =
+                      drag &&
+                      drag.task.board_id === kanbanBoard.id &&
+                      dropColumn === status.id &&
+                      status.id !== drag.task.status_id;
+                    const arrival = target
+                      ? drag.task
+                      : moving?.task.board_id === kanbanBoard.id &&
+                          moving.status === status.id
+                        ? moving.task
+                        : null;
+                    const items = (tasks.data?.items || []).filter(
+                      (task) => task.board_id === kanbanBoard.id,
+                    );
+                    const column = items.filter(
+                      (x) =>
+                        (x.id === moving?.task.id
+                          ? moving.status
+                          : x.status_id) === status.id,
+                    );
+                    // A status change updates the timestamp. Other sort modes keep the task's list position.
+                    const cards = !arrival
+                      ? column
+                      : (filters.sort || "updated") === "updated"
+                        ? [
+                            arrival,
+                            ...column.filter((x) => x.id !== arrival.id),
+                          ]
+                        : items.filter(
+                            (x) =>
+                              x.id === arrival.id || x.status_id === status.id,
+                          );
+                    return (
+                      <section
+                        className={
+                          "task-column" + (target ? " is-drop-target" : "")
+                        }
+                        key={status.id}
+                        onDragOver={(e) => {
+                          if (
+                            !drag ||
+                            busy ||
+                            drag.task.board_id !== kanbanBoard.id ||
+                            drag.task.status_id === status.id
+                          )
+                            return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = "move";
+                          setDropColumn(status.id);
+                        }}
+                        onDragLeave={(e) => {
+                          if (
+                            e.relatedTarget instanceof Node &&
+                            e.currentTarget.contains(e.relatedTarget)
+                          )
+                            return;
+                          setDropColumn((current) =>
+                            current === status.id ? null : current,
+                          );
+                        }}
+                        onDrop={(e) => {
+                          if (
+                            !drag ||
+                            drag.task.board_id !== kanbanBoard.id ||
+                            e.dataTransfer.getData(taskDragType) !==
+                              drag.task.id
+                          )
+                            return;
+                          e.preventDefault();
+                          setDrag(null);
+                          setDropColumn(null);
+                          void move(drag.task, status.id);
+                        }}
+                      >
+                        <h3>
+                          <i style={{ background: status.color }} />
+                          {status.name}
+                          <span>{column.length}</span>
+                          {user.role === "admin" && (
+                            <ActionIcon
+                              variant="subtle"
+                              color="gray"
+                              size="sm"
+                              aria-label={t("editColumn") + " · " + status.name}
+                              title={t("editColumn")}
+                              onClick={() =>
+                                setSettings({
+                                  kind: "editColumn",
+                                  boardId: kanbanBoard.id,
+                                  statusId: status.id,
+                                })
+                              }
                             >
-                              {dateText(task.due_at, zone, task.due_date_only)}
-                            </span>
-                          </button>
-                          <Select
-                            size="xs"
-                            aria-label={t("status") + " " + task.code}
-                            data={options(selectedBoard.statuses)}
-                            value={status.id}
-                            disabled={busy}
-                            onChange={(value) => {
-                              if (value) void move(task, value);
-                            }}
-                          />
-                        </article>
-                      ),
-                    )}
-                  </section>
-                );
-              })}
-              {selectedBoard && user.role === "admin" && (
-                <Button
-                  variant="light"
-                  leftSection={<Plus size={16} />}
-                  onClick={() =>
-                    setSettings({ kind: "addColumn", boardId: board })
-                  }
-                >
-                  {t("addColumn")}
-                </Button>
-              )}
-            </div>
+                              <Pencil size={14} />
+                            </ActionIcon>
+                          )}
+                        </h3>
+                        {cards.map((task) =>
+                          target && task.id === drag.task.id ? (
+                            <div
+                              className="task-drop-slot"
+                              key={task.id}
+                              aria-hidden="true"
+                              style={{ height: drag.height }}
+                            />
+                          ) : (
+                            <article
+                              key={task.id}
+                              className={
+                                "task-card" +
+                                (task.overdue ? " overdue" : "") +
+                                (drag?.task.id === task.id
+                                  ? " is-dragging"
+                                  : "") +
+                                (moving?.task.id === task.id
+                                  ? " is-landing"
+                                  : "")
+                              }
+                              draggable={!busy}
+                              onDragStart={(e) => {
+                                if (busy) {
+                                  e.preventDefault();
+                                  return;
+                                }
+                                e.dataTransfer.effectAllowed = "move";
+                                e.dataTransfer.setData(taskDragType, task.id);
+                                setDropColumn(null);
+                                setDrag({ task, height: taskDragImage(e) });
+                              }}
+                              onDragEnd={() => {
+                                setDrag(null);
+                                setDropColumn(null);
+                              }}
+                            >
+                              <GripVertical
+                                className="task-grip"
+                                size={16}
+                                aria-hidden="true"
+                              />
+                              <button onClick={() => openTask(task.code)}>
+                                <small>
+                                  {task.code} · {task.type_name}
+                                </small>
+                                <strong>{task.title}</strong>
+                                {task.customer_name && (
+                                  <span>↗ {task.customer_name}</span>
+                                )}
+                                <span>{task.assignee_name}</span>
+                                <span
+                                  className={task.overdue ? "task-overdue" : ""}
+                                >
+                                  {dateText(
+                                    task.due_at,
+                                    zone,
+                                    task.due_date_only,
+                                  )}
+                                </span>
+                              </button>
+                              <Select
+                                size="xs"
+                                aria-label={t("status") + " " + task.code}
+                                data={options(kanbanBoard.statuses)}
+                                value={status.id}
+                                disabled={busy}
+                                onChange={(value) => {
+                                  if (value) void move(task, value);
+                                }}
+                              />
+                            </article>
+                          ),
+                        )}
+                      </section>
+                    );
+                  })}
+                  {selectedBoard && user.role === "admin" && (
+                    <Button
+                      variant="light"
+                      leftSection={<Plus size={16} />}
+                      onClick={() =>
+                        setSettings({ kind: "addColumn", boardId: board })
+                      }
+                    >
+                      {t("addColumn")}
+                    </Button>
+                  )}
+                </div>
+              </section>
+            ))
           ) : (
             <div className="surface task-table">
               <Table highlightOnHover>

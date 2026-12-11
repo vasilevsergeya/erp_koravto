@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import String, case, func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.api.auth import admin_user, current_user
@@ -23,6 +24,7 @@ from app.models import (
     Conversation,
     Customer,
     Notification,
+    Setting,
     Task,
     TaskComment,
     TaskHistory,
@@ -46,6 +48,47 @@ def task_upload(
 
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class TaskFilters(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    view: Literal["all", "open", "mine", "created", "overdue"] = "all"
+    sort: Literal["updated", "due", "created", "number"] = "updated"
+    board_id: str = Field("", max_length=36)
+    status_id: str = Field("", max_length=36)
+    type_id: str = Field("", max_length=36)
+    author_id: str = Field("", max_length=36)
+    assignee_id: str = Field("", max_length=36)
+    label: str = Field("", max_length=200)
+    q: str = Field("", max_length=200)
+    created_from: datetime | None = None
+    created_to: datetime | None = None
+    related_me: Literal["true"] | None = None
+
+
+def task_filter_key(user_id: str, user=Depends(current_user)):
+    if user_id != user.id:
+        raise HTTPException(403, "Доступны только свои настройки")
+    return f"tasks.filters.{user.id}"
+
+
+@router.get("/users/{user_id}/task-filters")
+def read_task_filters(key=Depends(task_filter_key), db: Session = Depends(get_db)):
+    row = db.get(Setting, key)
+    return row.value["value"] if row else {"view": "all"}
+
+
+@router.put("/users/{user_id}/task-filters")
+def save_task_filters(body: TaskFilters, key=Depends(task_filter_key), db: Session = Depends(get_db)):
+    filters = body.model_dump(mode="json", exclude_defaults=True)
+    filters["view"] = body.view
+    value = {"value": filters}
+    statement = insert(Setting).values(key=key, value=value, is_secret=False)
+    db.execute(statement.on_conflict_do_update(
+        index_elements=[Setting.key], set_={"value": value, "updated_at": now()}
+    ))
+    db.commit()
+    return filters
 
 
 class TaskFields(Input):
