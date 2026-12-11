@@ -18,6 +18,7 @@ type PartKey = Pick<Part, "part_number" | "nomenclature_type">;
 type Page = { items: Part[]; next: string | null; next_type: string | null };
 const labels = {
   ru: {
+    compatibleNumbers: "Совместимые каталожные номера из 1С", noCompatibleNumbers: "В 1С не указаны совместимые номера.",
     unit: "шт.",
     fields: ["Артикул", "Тип", "Наименование EN", "Наименование KO", "Закупочная цена, ₩", "Доп. наценка, ₩", "Цена, USD", "HS-код", "Вес, кг", "Размеры Д × Ш × В, см", "Совместимых моделей", "Год новейшей модели", "Остаток"],
     search: "Поиск по артикулу", placeholder: "Артикул целиком или первые символы",
@@ -28,6 +29,7 @@ const labels = {
     noModels: "В каталоге нет данных о совместимых моделях", close: "Закрыть",
   },
   en: {
+    compatibleNumbers: "Compatible part numbers from 1C", noCompatibleNumbers: "No compatible part numbers listed in 1C.",
     unit: "pcs.",
     fields: ["Part number", "Type", "English name", "Korean name", "Purchase price, ₩", "Extra markup, ₩", "Price, USD", "HS code", "Weight, kg", "L × W × H, cm", "Compatible models", "Latest model year", "Stock"],
     search: "Search by part number", placeholder: "Full part number or first characters",
@@ -110,7 +112,7 @@ function PartCard({ part, close }: { part: PartKey; close: () => void }) {
   const { part_number: number, nomenclature_type } = part;
   const detail = useQuery({
     queryKey: ["nomenclature", "article", number, nomenclature_type],
-    queryFn: () => api<{ article: Part; models: Model[] }>("/api/nomenclature/article?" + new URLSearchParams({ number, nomenclature_type })),
+    queryFn: () => api<{ article: Part; models: Model[]; compatible_numbers?: string[] }>("/api/nomenclature/article?" + new URLSearchParams({ number, nomenclature_type })),
   });
   const result = detail.data;
   return <Modal opened onClose={close} title={<strong className="nom-number">{number}</strong>}
@@ -118,6 +120,12 @@ function PartCard({ part, close }: { part: PartKey; close: () => void }) {
     {detail.isPending ? <Loader aria-label={copy.loading} /> : detail.isError ? <ErrorState retry={() => detail.refetch()} /> : result && <>
       <dl className="nom-facts">{cells(result.article, locale, copy.cube).slice(1).map((value, i) =>
         <div key={i}><dt>{copy.fields[i + 1]}</dt><dd>{value}</dd></div>)}</dl>
+      {result.compatible_numbers && <section>
+        <h3 className="nom-models-heading">{copy.compatibleNumbers}</h3>
+        {result.compatible_numbers.length > 0
+          ? <ul>{result.compatible_numbers.map(value => <li key={value}>{value}</li>)}</ul>
+          : <p>{copy.noCompatibleNumbers}</p>}
+      </section>}
       <h3 className="nom-models-heading">{copy.models} <span>({result.models.length})</span></h3>
       {result.models.length === 0 ? <p>{copy.noModels}</p> : <div className="nom-scroll nom-models">
         <ModelTable models={result.models} />

@@ -90,4 +90,12 @@ def article(number: str = Query(min_length=1, max_length=100),
             WHERE am.part_number=? AND am.nomenclature_type=?
             ORDER BY m.year DESC,m.brand,m.name_en,m.model_code
         """, (row["part_number"],row["nomenclature_type"])).fetchall()
-    return {"article": with_stock(session, [row])[0], "models": [dict(model) for model in models]}
+        extra = {}
+        if row["nomenclature_type"] == "BGWR":
+            numbers = db.execute("""
+                SELECT compatible_number FROM article_compatible_numbers
+                WHERE part_number=? AND nomenclature_type=?
+                ORDER BY compatible_number
+            """, (row["part_number"], row["nomenclature_type"]))
+            extra["compatible_numbers"] = [item["compatible_number"] for item in numbers]
+    return {"article": with_stock(session, [row])[0], "models": [dict(model) for model in models], **extra}
