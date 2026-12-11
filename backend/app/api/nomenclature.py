@@ -92,11 +92,13 @@ def article(number: str = Query(min_length=1, max_length=100),
         """, (row["part_number"],row["nomenclature_type"])).fetchall()
         extra = {}
         if row["nomenclature_type"] in ("BGWR", "BSCH", "DLPH", "DNSO", "GMKR", "GMPK", "GRRT", "HHYD", "HNKG",
-                                        "KOBO", "KYNG", "NOBX", "OEM", "RBLD", "STRB", "TLKR", "UNCN", "USED"):
+                                        "KOBO", "KYNG", "NOBX", "OEM", "RBLD", "STRB", "TLKR", "UNCN", "USED", "SSYG"):
             numbers = db.execute("""
                 SELECT compatible_number FROM article_compatible_numbers
                 WHERE part_number=? AND nomenclature_type=?
                 ORDER BY compatible_number
             """, (row["part_number"], row["nomenclature_type"]))
-            extra["compatible_numbers"] = [item["compatible_number"] for item in numbers]
+            compatible_numbers = [item["compatible_number"] for item in numbers]
+            if compatible_numbers or row["nomenclature_type"] != "SSYG":
+                extra["compatible_numbers"] = compatible_numbers
     return {"article": with_stock(session, [row])[0], "models": [dict(model) for model in models], **extra}
