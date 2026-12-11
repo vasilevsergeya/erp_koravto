@@ -91,7 +91,8 @@ def article(number: str = Query(min_length=1, max_length=100),
             ORDER BY m.year DESC,m.brand,m.name_en,m.model_code
         """, (row["part_number"],row["nomenclature_type"])).fetchall()
         extra = {}
-        if row["nomenclature_type"] in ("BGWR", "BSCH", "DLPH", "DNSO", "GMKR", "GMPK", "GRRT", "HHYD", "HNKG"):
+        if row["nomenclature_type"] in ("BGWR", "BSCH", "DLPH", "DNSO", "GMKR", "GMPK", "GRRT", "HHYD", "HNKG",
+                                        "KOBO", "KYNG", "NOBX", "OEM", "RBLD"):
             numbers = db.execute("""
                 SELECT compatible_number FROM article_compatible_numbers
                 WHERE part_number=? AND nomenclature_type=?
