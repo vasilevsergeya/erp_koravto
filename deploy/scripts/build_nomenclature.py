@@ -13,9 +13,9 @@ from contextlib import closing
 from pathlib import Path
 
 if __package__:
-    from .onec_catalog_models import preserve_onec_models
+    from .onec_catalog_models import preserve_article_matches, preserve_onec_models
 else:
-    from onec_catalog_models import preserve_onec_models
+    from onec_catalog_models import preserve_article_matches, preserve_onec_models
 
 
 def preserve_other_makes(db, output):
@@ -54,6 +54,7 @@ def preserve_other_makes(db, output):
         FROM previous.article_models am JOIN previous.models p ON p.id=am.model_id
         WHERE am.nomenclature_type<>'MOBS'
     """)
+    preserve_article_matches(db)
     if db.execute("PRAGMA previous.table_info(article_compatible_numbers)").fetchone():
         db.execute("""CREATE TABLE article_compatible_numbers (
             part_number TEXT NOT NULL COLLATE NOCASE, nomenclature_type TEXT NOT NULL,
