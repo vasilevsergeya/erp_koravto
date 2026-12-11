@@ -12,12 +12,18 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
+if __package__:
+    from .onec_catalog_models import preserve_onec_models
+else:
+    from onec_catalog_models import preserve_onec_models
+
 
 def preserve_other_makes(db, output):
     """Keep other makes and their typed fitments when rebuilding the Mobis portion."""
     db.execute("ATTACH ? AS previous", (output.resolve().as_uri() + "?mode=ro",))
     if not db.execute("PRAGMA previous.table_info(models)").fetchall():
         return
+    preserve_onec_models(db)
     db.execute("""
         INSERT INTO models(brand,model_code,name_en,name_ko,year)
         SELECT brand,model_code,name_en,name_ko,year FROM previous.models p
@@ -48,6 +54,17 @@ def preserve_other_makes(db, output):
         FROM previous.article_models am JOIN previous.models p ON p.id=am.model_id
         WHERE am.nomenclature_type<>'MOBS'
     """)
+    if db.execute("PRAGMA previous.table_info(article_compatible_numbers)").fetchone():
+        db.execute("""CREATE TABLE article_compatible_numbers (
+            part_number TEXT NOT NULL COLLATE NOCASE, nomenclature_type TEXT NOT NULL,
+            compatible_number TEXT NOT NULL COLLATE NOCASE,
+            PRIMARY KEY(part_number,nomenclature_type,compatible_number),
+            FOREIGN KEY(part_number,nomenclature_type) REFERENCES articles ON DELETE CASCADE
+        ) WITHOUT ROWID""")
+        db.execute("""INSERT INTO article_compatible_numbers
+            SELECT r.part_number,r.nomenclature_type,r.compatible_number
+            FROM previous.article_compatible_numbers r JOIN articles a
+            USING(part_number,nomenclature_type)""")
 
 
 def restore_markups(db, pricing_formula):
