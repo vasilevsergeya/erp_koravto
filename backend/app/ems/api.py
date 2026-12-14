@@ -1,5 +1,6 @@
 """Internal staff area. Only development receipts and marked previews are possible."""
 
+import base64
 import hashlib
 import json
 import re
@@ -131,7 +132,7 @@ def example():
                     qty=2,
                     grams=245,
                     cents=2640,
-                    hs="842123",
+                    hs="8421231000",
                     origin="KR",
                 ),
                 Line(
@@ -140,7 +141,7 @@ def example():
                     qty=1,
                     grams=310,
                     cents=1570,
-                    hs="842131",
+                    hs="8421311000",
                     origin="KR",
                 ),
             ],
@@ -187,6 +188,11 @@ def signature(data):
             data, sort_keys=True, default=lambda model: model.model_dump(), ensure_ascii=False
         ).encode()
     ).hexdigest()
+
+
+def order_reference(record_id: str) -> str:
+    # NewDEV enforces 30 characters (ERR-122). Base32 keeps the full UUID in 26.
+    return "ERP" + base64.b32encode(UUID(record_id).bytes).decode("ascii").rstrip("=")
 
 
 @router.get("/invoices/{ident}")
@@ -278,7 +284,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             raise HTTPException(422, "Проверьте поля. " + " · ".join(problems[:15]))
     data = dict(number=source["number"], sender=sender.model_dump(), parcel=p.model_dump())
     record_id = uid()
-    reference = "ERP" + record_id.replace("-", "").upper()
+    reference = order_reference(record_id)
     fp = signature([str(ident), body.mode, data, signature(creds.model_dump()) if dev else ""])
     data.update(
         reference=reference, stamp=now().astimezone(ZoneInfo("Asia/Seoul")).date().isoformat()
@@ -302,8 +308,14 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             return dict(describe(old), issues=validation)
         old.state = "requesting"
         old.error = ""
-        reference = decrypt(old.snapshot, old.id)["reference"]
         record_id = old.id
+        snapshot = decrypt(old.snapshot, old.id)
+        reference = snapshot["reference"]
+        if len(reference) > 30:
+            # Only an explicitly rejected legacy request may change its reference.
+            reference = order_reference(record_id)
+            snapshot["reference"] = reference
+            old.snapshot = encrypt(snapshot, record_id)
     db.add(AuditEvent(user_id=user.id, action="ems." + body.mode, target=record_id))
     db.commit()
     if dev:

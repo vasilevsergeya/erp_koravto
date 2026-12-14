@@ -64,6 +64,11 @@ def apply_dev(credentials: Credentials, p: Parcel, sender: Sender, reference: st
     root = ElementTree.fromstring(raw)
     values = {el.tag.split("}")[-1].lower(): (el.text or "").strip() for el in root.iter()}
     if code := values.get("error_code"):
+        # ERR-223 covers unrelated errors. Never expose the raw message with shipment data.
+        if code == "ERR-223":
+            hs = re.search(r"HSCODE\s*:\s*([0-9]{6,10})\b", values.get("message", ""))
+            if hs and any(item.hs == hs[1] for item in p.items):
+                raise Rejection(f"{code}. Проверьте HS-код {hs[1]} в списке товаров.")
         raise Rejection(code if re.fullmatch(r"ERR-[0-9]{3}", code) else "API")
     tracking = values.get("regino", "")
     prefix = "MG" if p.service == "31" else "PW"

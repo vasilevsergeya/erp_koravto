@@ -1,3 +1,4 @@
+import re
 from decimal import Decimal
 from io import BytesIO
 from types import SimpleNamespace
@@ -28,11 +29,20 @@ def parcel():
     return api.example()
 
 
+def test_order_reference_preserves_full_uuid_within_dev_limit():
+    record_id = str(uuid4())
+    ref = api.order_reference(record_id)
+    assert re.fullmatch(r"ERP[A-Z2-7]{26}", ref)
+    assert api.order_reference(record_id) == ref
+    assert api.order_reference(record_id[:-1] + ("1" if record_id[-1] == "0" else "0")) != ref
+
+
 def test_amounts_weights_and_addresses(parcel):
     s, p = parcel
     v = fields(p, s, "ref")
     assert v["value"] == "26.40;15.70"
     assert v["weight"] == "490;310"
+    assert v["hs_code"] == "8421231000;8421311000"
     assert v["EM_gubun"] == "Merchandise;Merchandise"
     assert v["receiveaddr1"] == "NSW" and v["receiveaddr3"] == p.recipient.street
     assert v["premiumcd"] == "31" and v["em_ee"] == "em"
@@ -130,6 +140,20 @@ def test_xml_and_only_development_endpoint(parcel):
         post.return_value = response("EG000000001KR")
         with pytest.raises(ValueError):
             koreapost.apply_dev(creds, p, s, "ref")
+        for hs in ("8421311000", "999999"):
+            post.return_value = httpx.Response(
+                200,
+                request=httpx.Request("POST", koreapost.DEV_URL),
+                content=(
+                    "<xsync><error_code>ERR-223</error_code>"
+                    f"<message>private HSCODE : {hs} 는 존재하지 않습니다.</message></xsync>"
+                ).encode(),
+            )
+            with pytest.raises(koreapost.Rejection) as rejection:
+                koreapost.apply_dev(creds, p, s, "ref")
+            message = str(rejection.value)
+            assert message.startswith("ERR-223") and "private" not in message
+            assert (hs in message) == (hs == p.items[1].hs)
 
 
 class S3:
@@ -207,10 +231,20 @@ def test_api_duplicate_storage_and_auth():
         cfg = client.put("/api/ems/settings", json={"credentials": credentials})
         assert cfg.status_code == 200 and credentials["security"] not in cfg.text
         body.update(mode="dev", confirm=True)
+        with patch.object(api, "order_reference", return_value="ERP" + "A" * 32):
+            dev.side_effect = koreapost.Rejection("ERR-122")
+            rejected = client.post(url + "/documents", json=body).json()
+            assert rejected["state"] == "rejected"
+        dev.side_effect = None
         for _ in range(2):
-            assert client.post(url + "/documents", json=body).json()["tracking"] == "MG000000001KR"
-        assert dev.call_count == 1 and len(s3.items) == 2
+            result = client.post(url + "/documents", json=body).json()
+            assert result["tracking"] == "MG000000001KR" and result["id"] == rejected["id"]
+        assert dev.call_count == 2 and len(s3.items) == 2
+        ref = dev.call_args.args[-1]
+        assert ref == api.order_reference(result["id"])
         with session() as db:
+            doc = db.get(EmsDocument, result["id"])
+            assert api.decrypt(doc.snapshot, doc.id)["reference"] == ref
             assert all(
                 "Sydney" not in record.snapshot for record in db.scalars(select(EmsDocument))
             )
