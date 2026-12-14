@@ -1,0 +1,371 @@
+"""Internal staff area. Only development receipts and marked previews are possible."""
+
+import hashlib
+import json
+import re
+from typing import Annotated, Literal
+from uuid import UUID
+from zoneinfo import ZoneInfo
+
+from botocore.exceptions import BotoCoreError, ClientError
+from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import Field
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from app.api.auth import admin_user
+from app.api.inbox import writer
+from app.core.config import config
+from app.core.db import get_db
+from app.core.security import decrypt, encrypt
+from app.core.settings import direct_secret, put_setting
+from app.ems import invoices, koreapost
+from app.ems.documents import render
+from app.ems.parcel import Address, Input, Line, Parcel, Sender, errors
+from app.models import AuditEvent, EmsDocument, now, uid
+from app.services.storage import s3_client
+
+router = APIRouter(prefix="/api/ems")
+DB = Annotated[Session, Depends(get_db)]
+SETTINGS = "ems.development"
+DEMO = UUID("00000000-0000-4000-8000-000000000001")
+
+
+class Settings(Input):
+    sender: Sender = Field(default_factory=Sender)
+    credentials: koreapost.Credentials = Field(default_factory=koreapost.Credentials)
+
+
+def settings(db):
+    return Settings.model_validate(direct_secret(db, SETTINGS) or {})
+
+
+def config_info(value, admin):
+    result = {"sender": value.sender, "missing": value.credentials.missing(), "mode": "dev"}
+    if admin:
+        result["configured"] = {k: bool(v) for k, v in value.credentials.model_dump().items()}
+    return result
+
+
+@router.get("/settings")
+def get_config(db: DB, user=Depends(writer)):
+    return config_info(settings(db), user.role == "admin")
+
+
+@router.put("/settings")
+def set_config(body: Settings, db: DB, user=Depends(admin_user)):
+    previous = settings(db)
+    for k, v in previous.credentials.model_dump().items():
+        if not getattr(body.credentials, k):
+            setattr(body.credentials, k, v)
+    put_setting(db, SETTINGS, body.model_dump(), True, user.id)
+    db.commit()
+    return config_info(body, True)
+
+
+class Search(Input):
+    number: str = Field(min_length=1, max_length=100)
+
+
+@router.post("/search")
+def search(body: Search, db: DB, user=Depends(writer)):
+    return invoices.request(db, number=body.number)
+
+
+def describe(record):
+    return {
+        "id": record.id,
+        "mode": record.mode,
+        "state": record.state,
+        "created": record.created_at,
+        "tracking": record.receipt.get("tracking", ""),
+        "error": record.error,
+        "printable": record.state in ("saving", "ready"),
+    }
+
+
+@router.get("/documents")
+def recent(db: DB, user=Depends(writer), invoice_id: UUID | None = None):
+    stmt = select(EmsDocument)
+    if invoice_id:
+        stmt = stmt.where(EmsDocument.invoice_id == str(invoice_id))
+    return [
+        dict(describe(r), number=decrypt(r.snapshot, r.id)["number"])
+        for r in db.scalars(stmt.order_by(EmsDocument.created_at.desc()).limit(20))
+    ]
+
+
+def example():
+    return (
+        Sender(
+            name="Example Parts",
+            street="1 Example-ro",
+            city="Incheon",
+            region="Incheon",
+            postal="22000",
+            phone="+82 32 000 0000",
+            mobile="+82 10 0000 0000",
+            email="sender@example.com",
+        ),
+        Parcel(
+            service="31",
+            country="AU",
+            gross=990,
+            length=28,
+            width=19,
+            height=12,
+            recipient=Address(
+                name="Test Recipient",
+                street="10 Example Street",
+                city="Sydney",
+                region="NSW",
+                postal="2000",
+                phone="+61 400 000 000",
+                email="recipient@example.com",
+            ),
+            items=[
+                Line(
+                    part="TEST-001",
+                    description="Oil filter",
+                    qty=2,
+                    grams=245,
+                    cents=2640,
+                    hs="842123",
+                    origin="KR",
+                ),
+                Line(
+                    part="TEST-002",
+                    description="Air filter",
+                    qty=1,
+                    grams=310,
+                    cents=1570,
+                    hs="842131",
+                    origin="KR",
+                ),
+            ],
+        ),
+    )
+
+
+def order(db, ident):
+    if ident == DEMO:
+        sender, p = example()
+        return dict(
+            number="DEMO-EMS",
+            channel="",
+            carrier="EMS",
+            date="",
+            sender=sender,
+            parcel=p,
+            blocked=[],
+            demo=True,
+        )
+    inv, p = invoices.load(db, ident)
+    blocked = []
+    if inv.closed or inv.tracking:
+        blocked.append("В 1С уже есть трек или накладная закрыта.")
+    if inv.returns:
+        blocked.append("В 1С есть возвраты. Проверьте состав отправки.")
+    if inv.carrier and not re.search(r"ems|korea\s*post", inv.carrier, re.I):
+        blocked.append("В 1С выбран другой перевозчик.")
+    return dict(
+        number=inv.number,
+        channel=inv.channel,
+        carrier=inv.carrier,
+        date=inv.date,
+        sender=settings(db).sender,
+        parcel=p,
+        blocked=blocked,
+        demo=False,
+    )
+
+
+def signature(data):
+    return hashlib.sha256(
+        json.dumps(
+            data, sort_keys=True, default=lambda model: model.model_dump(), ensure_ascii=False
+        ).encode()
+    ).hexdigest()
+
+
+@router.get("/invoices/{ident}")
+def invoice(ident: UUID, db: DB, user=Depends(writer)):
+    result = order(db, ident)
+    return dict(
+        result,
+        id=ident,
+        revision=signature(result),
+        issues=errors(result["parcel"], result["sender"]),
+    )
+
+
+class Issue(Input):
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    mode: Literal["preview", "dev"]
+    parcel: Parcel
+    confirm: bool = False
+
+
+def render_record(record):
+    data = decrypt(record.snapshot, record.id)
+    return render(
+        Parcel.model_validate(data["parcel"]),
+        Sender.model_validate(data["sender"]),
+        data["number"] + "   /   " + data["reference"],
+        data["stamp"],
+        record.receipt,
+    )
+
+
+def bucket():
+    cfg = config()
+    return getattr(cfg, "catalog_media_bucket", "") or cfg.s3_bucket
+
+
+def storage_key(record):
+    return f"pdf_ems/test/{UUID(record.id)}.pdf"
+
+
+def save(db, record):
+    # The immutable, encrypted snapshot and receipt are already committed.
+    # Retrying storage must neither consult 1C again nor re-submit to the carrier.
+    pdf = render_record(record)
+    try:
+        if not bucket():
+            raise ValueError
+        key = storage_key(record)
+        client = s3_client()
+        client.put_object(
+            Bucket=bucket(),
+            Key=key,
+            Body=pdf,
+            ContentType="application/pdf",
+            CacheControl="private, no-store",
+            ServerSideEncryption="AES256",
+        )
+        saved = client.get_object(Bucket=bucket(), Key=key)["Body"].read(len(pdf) + 1)
+        if saved != pdf:
+            raise ValueError
+        record.storage_key = key
+        record.state = "ready"
+        record.error = ""
+    except (ValueError, BotoCoreError, ClientError, OSError):
+        record.error = "Не удалось подтвердить запись в S3. Проверьте доступ к pdf_ems/."
+    db.commit()
+    return describe(record)
+
+
+@router.post("/invoices/{ident}/documents")
+def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
+    source = order(db, ident)
+    if signature(source) != body.revision:
+        raise HTTPException(409, "Накладная или отправитель изменились. Откройте накладную заново.")
+    original = source["parcel"]
+    p = body.parcel
+    if [(i.part, i.qty, i.cents) for i in p.items] != [
+        (i.part, i.qty, i.cents) for i in original.items
+    ]:
+        raise HTTPException(409, "Артикулы, количества и суммы должны совпадать с 1С.")
+    sender = source["sender"]
+    validation = errors(p, sender)
+    dev = body.mode == "dev"
+    creds = settings(db).credentials
+    if dev:
+        if not body.confirm or (ident == DEMO and p != original):
+            raise HTTPException(422, "Подтвердите тестовую передачу. Демо разрешено без правок.")
+        if problems := source["blocked"] + validation + creds.missing():
+            raise HTTPException(422, "Проверьте поля. " + " · ".join(problems[:15]))
+    data = dict(number=source["number"], sender=sender.model_dump(), parcel=p.model_dump())
+    record_id = uid()
+    reference = "ERP" + record_id.replace("-", "").upper()
+    fp = signature([str(ident), body.mode, data, signature(creds.model_dump()) if dev else ""])
+    data.update(
+        reference=reference, stamp=now().astimezone(ZoneInfo("Asia/Seoul")).date().isoformat()
+    )
+    created = db.scalar(
+        insert(EmsDocument)
+        .values(
+            id=record_id,
+            invoice_id=str(ident),
+            fingerprint=fp,
+            mode=body.mode,
+            snapshot=encrypt(data, record_id),
+            state="requesting" if dev else "saving",
+        )
+        .on_conflict_do_nothing(index_elements=["fingerprint"])
+        .returning(EmsDocument.id)
+    )
+    if not created:
+        old = db.scalar(select(EmsDocument).where(EmsDocument.fingerprint == fp).with_for_update())
+        if old.state != "rejected":
+            return dict(describe(old), issues=validation)
+        old.state = "requesting"
+        old.error = ""
+        reference = decrypt(old.snapshot, old.id)["reference"]
+        record_id = old.id
+    db.add(AuditEvent(user_id=user.id, action="ems." + body.mode, target=record_id))
+    db.commit()
+    if dev:
+        try:
+            receipt = koreapost.apply_dev(creds, p, sender, reference)
+        except koreapost.Rejection as exc:
+            record = db.get(EmsDocument, record_id)
+            record.state = "rejected"
+            record.error = "Korea Post отклонила тест. Код " + str(exc)
+            db.commit()
+            return describe(record)
+        except Exception:
+            record = db.get(EmsDocument, record_id)
+            record.state = "uncertain"
+            record.error = "Ответ EMS не подтверждён. Автоматический повтор отключён."
+            db.commit()
+            return describe(record)
+        record = db.get(EmsDocument, record_id)
+        record.receipt = receipt
+        record.state = "saving"
+        db.commit()
+    return dict(save(db, db.get(EmsDocument, record_id)), issues=validation)
+
+
+@router.post("/documents/{ident}/save")
+def retry_storage(ident: UUID, db: DB, user=Depends(writer)):
+    record = db.get(EmsDocument, str(ident), with_for_update=True)
+    if not record or record.state not in ("ready", "saving"):
+        raise HTTPException(409, "Документ пока недоступен.")
+    if record.state == "ready":
+        return describe(record)
+    db.add(AuditEvent(user_id=user.id, action="ems.retry_storage", target=record.id))
+    return save(db, record)
+
+
+@router.get("/documents/{ident}/pdf")
+def pdf(ident: UUID, db: DB, user=Depends(writer)):
+    record = db.get(EmsDocument, str(ident))
+    if not record or record.state not in ("ready", "saving"):
+        raise HTTPException(404, "Документ недоступен.")
+    db.add(AuditEvent(user_id=user.id, action="ems.open_pdf", target=record.id))
+    db.commit()
+    if record.state == "ready":
+        try:
+            if record.storage_key != storage_key(record):
+                raise ValueError
+            content = (
+                s3_client()
+                .get_object(Bucket=bucket(), Key=record.storage_key)["Body"]
+                .read(4000001)
+            )
+            if not content.startswith(b"%PDF-") or len(content) > 4000000:
+                raise ValueError
+        except (BotoCoreError, ClientError, ValueError, OSError):
+            content = render_record(record)
+    else:
+        content = render_record(record)
+    return Response(
+        content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="EMS-TEST-{ident}.pdf"',
+            "Cache-Control": "private, no-store",
+        },
+    )

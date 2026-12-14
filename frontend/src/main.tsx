@@ -48,6 +48,7 @@ import "@mantine/core/styles.css";
 import "./i18n";
 import "./style.css";
 import { CatalogModels, Nomenclature, NomenclatureCount } from "./Nomenclature";
+import { Ems } from "./Ems";
 import { StoreAdmin } from "./StoreAdmin";
 import { ShopifyCheckouts } from "./ShopifyCheckouts";
 import { GmailSettings } from "./GmailSettings";
@@ -651,6 +652,7 @@ const databasePages = [
 function workspacePage() {
   const catalogPage = databasePages.find(item => item.path === location.pathname);
   if (catalogPage) return catalogPage.id;
+  if (location.pathname === "/store/ems") return "storeEms";
   if (location.pathname === "/store/orders") return "storeOrders";
   if (location.pathname === "/store/settings") return "storeSettings";
   if (location.pathname === "/reports/sales") return "salesSummary";
@@ -984,6 +986,7 @@ function Workspace({
             </button></Menu.Target><Menu.Dropdown>
             {user.role==="admin" && <Menu.Item onClick={()=>{history.pushState({},"","/store/settings");setPage("storeSettings")}}>{t("settings")}</Menu.Item>}
             <Menu.Item onClick={()=>{history.pushState({},"","/store/orders");setPage("storeOrders")}}>{t("storeOrders")}</Menu.Item>
+            <Menu.Item onClick={()=>{history.pushState({},"","/store/ems");setPage("storeEms")}}>Отправки EMS</Menu.Item>
           </Menu.Dropdown></Menu>
           {user.role === "admin" && (
             <Menu position="right-start" withinPortal shadow="sm">
@@ -1079,11 +1082,13 @@ function Workspace({
         <div className="page-body">
           {page !== "inbox" && page !== "mail" && (
             <div className="page-heading">
-              <h1>{t(page)}{page === "nomenclature" && <NomenclatureCount />}</h1>
+              <h1>{page==="storeEms"?"Отправки EMS":t(page)}{page === "nomenclature" && <NomenclatureCount />}</h1>
             </div>
           )}
           {page === "inbox" || page === "mail" ? (
             <Inbox key={page} user={user} mail={page === "mail"} />
+          ) : page === "storeEms" ? (
+            <Ems admin={user.role==="admin"}/>
           ) : page === "storeOrders" || (page === "storeSettings" && user.role==="admin") ? (
             <StoreAdmin settings={page==="storeSettings"} isAdmin={user.role==="admin"}/>
           ) : page === "nomenclature" ? (

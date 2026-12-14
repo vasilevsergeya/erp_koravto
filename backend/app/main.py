@@ -37,6 +37,7 @@ from app.api import (
     team_admin,
     webhooks,
 )
+from app.ems import api as ems
 from app.shop import api as shop
 from app.core.config import config
 from app.core.db import SessionLocal, engine
@@ -64,6 +65,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 for router in (
+    ems.router,
     shop.router,
     shop.admin,
     auth.router,
