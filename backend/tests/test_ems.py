@@ -71,8 +71,36 @@ def test_premium_and_continuation(parcel):
     assert errors(p, s)
 
 
+def test_preview_prints_sales_number_and_marks_unmeasured_box(parcel):
+    sender, p = parcel
+    p.gross = p.width = 0
+    record = SimpleNamespace(id="test", snapshot="encrypted", receipt={})
+    snapshot = dict(
+        number="ТЕСТ-1",
+        channel="#TEST",
+        sender=sender.model_dump(),
+        parcel=p.model_dump(),
+        reference="ERPTEST",
+        stamp="2026-01-01",
+    )
+    with (
+        patch.object(api, "decrypt", return_value=snapshot),
+        patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw,
+    ):
+        api.render_record(record)
+        texts = [call.args[3] for call in draw.call_args_list]
+        assert any("#TEST   /   ERPTEST" in text for text in texts)
+        assert sum(text.count("PENDING") for text in texts) == 4
+        assert errors(p, sender)
+        draw.reset_mock()
+        del snapshot["channel"]
+        snapshot["number"] = "OLD-1"
+        api.render_record(record)
+        assert any("OLD-1   /   ERPTEST" in call.args[3] for call in draw.call_args_list)
+
+
 def test_onec_values_and_catalog_identity(parcel):
-    _, p = parcel
+    sender, p = parcel
     inv = invoices.Invoice(
         id=uuid4(),
         number="A-1",
@@ -85,8 +113,8 @@ def test_onec_values_and_catalog_identity(parcel):
         currency="840",
         country="AU",
         weight_kg=Decimal("1.234"),
-        length=10,
-        width=11,
+        length=34,
+        width=21,
         height=12,
         recipient=p.recipient,
         items=[
@@ -114,6 +142,14 @@ def test_onec_values_and_catalog_identity(parcel):
         _, p = invoices.load(None, inv.id)
     assert p.gross == 1234 and p.net == 210 and p.total == 1013
     assert p.items[0].hs == "123456" and not p.items[0].origin
+    p.items[0].origin = "KR"
+    request = fields(p, sender, "TEST")
+    keys = ("boxlength", "boxwidth", "boxheight", "totweight")
+    assert [request[k] for k in keys] == ["34", "21", "12", "1234"]
+    with patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw:
+        render(p, sender, "TEST", "2026-01-01", {})
+        printed = [call.args[3] for call in draw.call_args_list]
+        assert sum("1234 g" in line and "34 x 21 x 12 cm" in line for line in printed) == 2
 
 
 def test_xml_and_only_development_endpoint(parcel):

@@ -31,6 +31,12 @@ def render(p: Parcel, sender: Sender, reference: str, stamp: str, receipt: dict)
     country = countries_by_alpha2.get(p.country)
     destination = country.name.upper() if country else p.country
     service = "EMS Premium" if p.service == "32" else "EMS"
+    gross = f"{p.gross} g" if p.gross else "PENDING"
+    dimensions = (
+        f"{p.length} x {p.width} x {p.height} cm"
+        if p.length and p.width and p.height
+        else "PENDING"
+    )
 
     def box(x, y, width, height, stroke=RULE, fill=None):
         c.setStrokeColor(HexColor(stroke))
@@ -193,7 +199,7 @@ def render(p: Parcel, sender: Sender, reference: str, stamp: str, receipt: dict)
     line(124, end + 86, 260, end + 86)
     for n, v in enumerate(
         [
-            f"Gross   {p.gross} g      /      {p.length} x {p.width} x {p.height} cm",
+            f"Gross   {gross}      /      Dimensions   {dimensions}",
             "Office   " + receipt.get("office", "-"),
             "Receipt   " + receipt.get("receipt", "-"),
             "Postage   " + receipt.get("fee", "-") + " KRW",
@@ -228,7 +234,7 @@ def render(p: Parcel, sender: Sender, reference: str, stamp: str, receipt: dict)
         label(
             0,
             end + 23,
-            f"Gross weight   {p.gross} g       /       Dimensions   {p.length} x {p.width} x {p.height} cm       /       Packages   1",
+            f"Gross weight   {gross}       /       Dimensions   {dimensions}       /       Packages   1",
             10,
             True,
         )

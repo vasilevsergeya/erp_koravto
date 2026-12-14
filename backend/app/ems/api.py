@@ -215,10 +215,16 @@ class Issue(Input):
 
 def render_record(record):
     data = decrypt(record.snapshot, record.id)
+    # The international label uses Latin text. Prefer the sales order when the
+    # internal invoice prefix cannot be printed, keeping both IDs in the snapshot.
+    order_id = data["number"]
+    channel = data.get("channel", "")
+    if not order_id.isascii() and channel and channel.isascii() and channel.isprintable():
+        order_id = channel
     return render(
         Parcel.model_validate(data["parcel"]),
         Sender.model_validate(data["sender"]),
-        data["number"] + "   /   " + data["reference"],
+        order_id + "   /   " + data["reference"],
         data["stamp"],
         record.receipt,
     )
@@ -287,7 +293,9 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     reference = order_reference(record_id)
     fp = signature([str(ident), body.mode, data, signature(creds.model_dump()) if dev else ""])
     data.update(
-        reference=reference, stamp=now().astimezone(ZoneInfo("Asia/Seoul")).date().isoformat()
+        channel=source["channel"],
+        reference=reference,
+        stamp=now().astimezone(ZoneInfo("Asia/Seoul")).date().isoformat(),
     )
     created = db.scalar(
         insert(EmsDocument)
