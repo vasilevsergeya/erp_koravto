@@ -54,13 +54,13 @@ async function run() {
       }
       if (p.startsWith("/api/ems/")) {
         emsCalls.push(p + url.search);
-        if (p.endsWith("/settings")) return send({ missing: [] });
+        if (p.endsWith("/settings")) return send({ missing: [], mode: "production" });
         if (p === "/api/ems/documents") return send(documents);
         if (route.request().method() === "POST") {
           const body = route.request().postDataJSON();
           submissions.push(body);
           if (p.endsWith("/regenerate")) return send(documents[0]);
-          if (body.confirm !== (body.mode === "dev") || !p.includes(rows[25].id)) errors.push("wrong preview");
+          if (body.confirm !== (body.mode === "production") || !p.includes(rows[25].id)) errors.push("wrong preview");
           documents.unshift({ id: body.mode, mode: body.mode, options: body.parcel, state: "ready",
             number: rows[25].number, printable: true, created: new Date().toISOString() });
           return send(documents[0]);
@@ -88,7 +88,8 @@ async function run() {
     assert.equal(await page.locator(".ems-search").count(), 0);
     assert.ok(emsCalls.includes("/api/ems/invoices/" + rows[25].id));
     assert.ok(emsCalls.filter(x => x.includes("/documents")).every(x => x.endsWith("?invoice_id=" + rows[25].id)));
-    await button("Сформировать PDF").click();
+    await text("Рабочий режим").waitFor();
+    await button("Предпросмотр PDF").click();
     const dialog = page.getByRole("dialog").filter({ hasText: "Параметры EMS" });
     const radio = name => dialog.getByRole("radio", {name, exact:true});
     const exportFlag = dialog.getByRole("checkbox", { name: /수출면장건/ });
@@ -99,7 +100,7 @@ async function run() {
     await radio("EMS Premium").check();
     await dialog.getByText("Отмена").click();
     assert.equal(submissions.length, 0);
-    await button("Сформировать PDF").click();
+    await button("Предпросмотр PDF").click();
     assert.ok(await radio("EMS").isChecked());
     await radio("Merchandise 상품").check();
     await exportFlag.check();
@@ -115,17 +116,24 @@ async function run() {
     await radio("Sample 상품견본").check();
     await exportFlag.uncheck();
     await dialog.getByText("Создать PDF").click();
-    await text(/Новая версия PDF/).waitFor();
+    await text(/Предпросмотр добавлен/).waitFor();
     assert.deepEqual(submissions[1], { service: "32", category: "Sample", export_required: false,
       export_number: "", export_split: false });
-    await button("Тест EMS с трек-номером").click();
+    const register = button("Оформить EMS с трек-номером");
+    await register.click();
+    await dialog.getByText("Реальная заявка на забор посылки").waitFor();
+    await dialog.getByText("Отмена").click();
+    assert.equal(submissions.length, 2);
+    await register.click();
     await radio("EMS").check();
-    const submit = dialog.getByText("Передать в тестовый API", { exact: true });
+    const submit = dialog.getByText("Зарегистрировать в Korea Post", { exact: true });
     assert.ok(await submit.isDisabled());
     await dialog.getByRole("textbox").fill("AAA00000000001");
     assert.equal(submissions.length, 2);
     await submit.click();
-    await text("Тест EMS").waitFor();
+    await text("Заявка Korea Post").waitFor();
+    assert.equal(submissions[2].mode, "production");
+    assert.ok(await register.isDisabled());
     assert.ok(submissions[2].confirm);
     assert.equal(submissions[2].parcel.export_number, "AAA00000000001");
     assert.equal(submissions[2].parcel.service, "31");

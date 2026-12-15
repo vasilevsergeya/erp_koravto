@@ -9,6 +9,7 @@ from reportlab.lib.colors import HexColor
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen.canvas import Canvas
 
+from app.ems.koreapost import POSTPAID, valid_track
 from app.ems.label import draw_label
 from app.ems.parcel import Parcel, Sender, usd
 
@@ -28,10 +29,17 @@ def render(
     *,
     label_only: bool = False,
     postpaid: bool = True,
+    production: bool = False,
 ) -> bytes:
+    if production and (
+        not postpaid or receipt.get("prcpaymethcd") != POSTPAID
+        or not valid_track(p.service, receipt.get("tracking", ""), production=True)
+    ):
+        raise ValueError("Unconfirmed Korea Post receipt")
     data = BytesIO()
     c = Canvas(data, pagesize=A4, pageCompression=1)
-    c.setTitle("TEST - EMS / CN23" + ("" if label_only else " / Commercial invoice"))
+    title = "EMS / CN23" if production else "TEST - EMS / CN23"
+    c.setTitle(title + ("" if label_only else " / Commercial invoice"))
     c.setAuthor("KORAVTO ERP")
     left = 27
     top = A4[1] - 30
@@ -162,11 +170,12 @@ def render(
         label(389, y + 13, p.category.upper() + "  /  USD", 8, True)
         return y + 20
 
-    draw_label(c, p, sender, reference, stamp, receipt, destination, postpaid)
+    draw_label(c, p, sender, reference, stamp, receipt, destination, postpaid, production)
     if label_only:
         c.save()
         return data.getvalue()
-    test(0)
+    if not production:
+        test(0)
     label(0, 58, "COMMERCIAL INVOICE", 20, True, BLUE)
     label(540, 45, service + "     /     " + (track or "PREVIEW"), 10, True, INK, 230, True)
     label(540, 60, f"{stamp}     /     1 of 1", 9, False, INK, 230, True)
@@ -191,7 +200,8 @@ def render(
     label(0, end + 66, "I certify that the information in this invoice is true and correct.", 9)
     line(0, end + 99, 260, end + 99)
     label(0, end + 112, "Authorised signature and date", 8, True, BLUE)
-    test(743)
+    if not production:
+        test(743)
     c.showPage()
     c.save()
     return data.getvalue()

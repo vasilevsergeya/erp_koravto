@@ -1,4 +1,4 @@
-"""Korea Post 2026-04. Read the contract, submit only to R01-01 NewDEV."""
+"""Korea Post 2026-04, C01-02 and R01-01. Never retry registration."""
 
 import re
 from http.client import HTTPSConnection
@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives.padding import PKCS7
 from app.ems.parcel import Input, Parcel, Sender, fields
 
 DEV_URL = "https://eship.epost.go.kr/api.EmsApplyInsertReceiveTempCmdNewDEV.ems"
+PRODUCTION_URL = "https://eship.epost.go.kr/api.EmsApplyInsertReceiveTempCmdNew.ems"
 POSTPAID = "12"
 
 
@@ -102,19 +103,45 @@ class PaymentMismatch(Exception):
     """Do not retry automatically when the postal receipt is already issued."""
 
 
+def valid_track(service: str, tracking: str, *, production: bool) -> bool:
+    # Non-document prefixes, manual notes 10 and 29. Never promote a DEV number.
+    prefixes = {"31": "EG", "32": "UP"} if production else {"31": "MG", "32": "PW"}
+    return service in prefixes and bool(re.fullmatch(prefixes[service] + r"[0-9]{9}KR", tracking))
+
+
 def apply_dev(credentials: Credentials, p: Parcel, sender: Sender, reference: str):
+    return _apply(credentials, p, sender, reference, production=False)
+
+
+def apply_production(credentials: Credentials, p: Parcel, sender: Sender, reference: str):
+    return _apply(credentials, p, sender, reference, production=True)
+
+
+def _apply(credentials: Credentials, p: Parcel, sender: Sender, reference: str, *, production: bool):
     payload = encrypt_request(credentials, fields(p, sender, reference))
     require_postpaid(credentials)
     with httpx.Client(
         timeout=httpx.Timeout(20, connect=5), trust_env=False, follow_redirects=False
     ) as client:
         response = client.post(
-            DEV_URL, data={"key": credentials.key, "option": "001", "regData": payload}
+            PRODUCTION_URL if production else DEV_URL,
+            data={"key": credentials.key, "option": "001", "regData": payload},
         )
         response.raise_for_status()
         raw = response.content
-    values = values_of(xml(raw).iter())
+    root = xml(raw)
+    if production:
+        for field in ("orderno", "regino", "prcpaymethcd", "error_code"):
+            if sum(el.tag.split("}")[-1].lower() == field for el in root.iter()) > 1:
+                raise ValueError("Ambiguous postal response")
+    values = values_of(root.iter())
     if code := values.get("error_code"):
+        if production and (
+            any(values.get(k) for k in ("regino", "receiveseq", "reqno"))
+            or code not in {"ERR-004", "ERR-006", "ERR-111", "ERR-122", "ERR-123",
+                            "ERR-222", "ERR-223", "ERR-322", "ERR-423"}
+        ):
+            raise ValueError("Registration cannot be ruled out")
         # ERR-223 covers unrelated errors. Never expose the raw message with shipment data.
         if code == "ERR-223":
             hs = re.search(r"HSCODE\s*:\s*([0-9]{6,10})\b", values.get("message", ""))
@@ -122,15 +149,19 @@ def apply_dev(credentials: Credentials, p: Parcel, sender: Sender, reference: st
                 raise Rejection(f"{code}. Проверьте HS-код {hs[1]} в списке товаров.")
         raise Rejection(code if re.fullmatch(r"ERR-[0-9]{3}", code) else "API")
     tracking = values.get("regino", "")
-    prefix = "MG" if p.service == "31" else "PW"
-    if values.get("orderno") != reference or not re.fullmatch(prefix + r"[0-9]{9}KR", tracking):
-        raise ValueError("Unexpected development receipt")
+    if values.get("orderno") != reference or not valid_track(
+        p.service, tracking, production=production
+    ):
+        raise ValueError("Unexpected postal receipt")
     if values.get("prcpaymethcd") != POSTPAID:
         raise PaymentMismatch
     return {
         "tracking": tracking,
         "prcpaymethcd": POSTPAID,
         "receipt": values.get("receiveseq", "")[:14],
+        "reservation": values.get("reqno", "")[:16],
         "fee": values.get("prerecevprc", "")[:15],
+        "office_code": values.get("treatporegipocd", "")[:7],
+        "exchange": values.get("exchgpocd", "")[:10],
         "office": values.get("treatporegipoengnm", "")[:60],
     }

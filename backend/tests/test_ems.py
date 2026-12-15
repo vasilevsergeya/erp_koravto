@@ -307,7 +307,7 @@ class S3:
         if self.blocked:
             raise ClientError({"Error": {"Code": "AccessDenied"}}, "PutObject")
         assert (
-            params["Key"].startswith("pdf_ems/test/") and params["ContentType"] == "application/pdf"
+            params["Key"].startswith(("pdf_ems/test/", "pdf_ems/production/")) and params["ContentType"] == "application/pdf"
         )
         assert params["ServerSideEncryption"] == "AES256"
         self.items[params["Key"]] = params["Body"]
@@ -495,3 +495,148 @@ def test_header_only_rounding(parcel, grams, qty, expected):
             fields(p, sender, "test")
     p.items = []
     assert p.declaration.grams == 0 and errors(p, sender)
+
+
+@pytest.mark.parametrize("service,prefix", [("31", "EG"), ("32", "UP")])
+def test_production_receipts_require_matching_postpaid_response(parcel, service, prefix):
+    sender, p = parcel
+    p.service = service
+    creds = koreapost.Credentials(
+        key="test", customer="0011223344", security="0123456789ABCDEF", approval="TEST"
+    )
+
+    def reply(track, payment="12", ref="ref", extra=""):
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", koreapost.PRODUCTION_URL),
+            content=(
+                f"<xsync><orderno>{ref}</orderno><regino>{track}</regino>"
+                f"<prcpaymethcd>{payment}</prcpaymethcd><treatporegipocd>12345</treatporegipocd>"
+                f"<exchgPoCd>AUSYD</exchgPoCd>{extra}</xsync>"
+            ).encode(),
+        )
+
+    tracking = prefix + "000000001KR"
+    with (
+        patch.object(koreapost, "require_postpaid") as verify,
+        patch("httpx.Client.post", return_value=reply(tracking)) as post,
+    ):
+        receipt = koreapost.apply_production(creds, p, sender, "ref")
+        verify.assert_called_once_with(creds)
+        assert post.call_args.args[0] == "https://eship.epost.go.kr/api.EmsApplyInsertReceiveTempCmdNew.ems"
+        assert set(post.call_args.kwargs["data"]) == {"key", "option", "regData"}
+        assert receipt["tracking"] == tracking and receipt["office_code"] == "12345"
+        assert receipt["exchange"] == "AUSYD"
+        for bad in (
+            reply("MG000000001KR"), reply("PW000000001KR"),
+            reply(("UP" if service == "31" else "EG") + "000000001KR"),
+            reply(tracking, ref="other"), reply(tracking, extra="<regino>other</regino>"),
+            reply(tracking, extra="<error_code>ERR-223</error_code>"),
+            reply("", extra="<error_code>ERR-999</error_code>"),
+        ):
+            post.return_value = bad
+            with pytest.raises(ValueError):
+                koreapost.apply_production(creds, p, sender, "ref")
+        post.return_value = reply(tracking, payment="10")
+        with pytest.raises(koreapost.PaymentMismatch):
+            koreapost.apply_production(creds, p, sender, "ref")
+        post.return_value = reply("", extra="<error_code>ERR-223</error_code>")
+        with pytest.raises(koreapost.Rejection):
+            koreapost.apply_production(creds, p, sender, "ref")
+
+    with (
+        patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw,
+        patch("app.ems.label.Code128", autospec=True) as barcode,
+    ):
+        barcode.return_value.width = 150
+        pdf = render(p, sender, "ref", "2026-01-01", receipt, production=True)
+        assert pdf.count(b"/Type /Page\n") == 2
+        strings = [call.args[3] for call in draw.call_args_list]
+        assert strings.count(tracking) == 4 and barcode.call_count == 4
+        assert "12345" in strings and "AUSYD" in strings
+        assert all("TEST" not in t and "PREVIEW" not in t and "NOT VALID" not in t for t in strings)
+        for invalid in ({}, {"tracking": "MG000000001KR"}, {"prcpaymethcd": "10"}):
+            with pytest.raises(ValueError):
+                render(p, sender, "ref", "2026-01-01", receipt | invalid if invalid else {}, production=True)
+
+
+def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
+    engine = create_engine(
+        "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
+    )
+    for table in (User, Setting, AuditEvent, EmsDocument):
+        table.__table__.create(engine)
+    session = sessionmaker(bind=engine, expire_on_commit=False)
+
+    def get_session():
+        with session() as db:
+            yield db
+
+    app = FastAPI()
+    app.include_router(api.router)
+    app.dependency_overrides[get_db] = get_session
+    client = TestClient(app)
+    user = SimpleNamespace(role="manager", id=str(uuid4()))
+    app.dependency_overrides[current_user] = lambda: user
+    source = api.order(None, api.DEMO) | {"demo": False, "number": "INV"}
+    settings = api.Settings(sender=source["sender"], credentials=koreapost.Credentials(
+        key="test", customer="0011223344", security="0123456789ABCDEF", approval="TEST"
+    ))
+    monkeypatch.setattr(api, "settings", lambda db: settings)
+    url = "/api/ems/invoices/" + str(uuid4())
+    demo_url = "/api/ems/invoices/" + str(api.DEMO)
+    body = dict(mode="production", revision=api.signature(source),
+                parcel=source["parcel"].model_dump(), confirm=True)
+    s3 = S3()
+    receipt = {"tracking": "EG000000001KR", "prcpaymethcd": "12"}
+    with (
+        patch.object(api, "order", return_value=source),
+        patch.object(api, "s3_client", return_value=s3),
+        patch.object(api, "bucket", return_value="test"),
+        patch.object(koreapost, "apply_production", return_value=receipt) as send,
+        patch.object(koreapost, "apply_dev") as dev,
+    ):
+        def submit(data, path=url):
+            return client.post(path + "/documents", json=data)
+
+        monkeypatch.delenv("EMS_PRODUCTION", raising=False)
+        assert submit(body).status_code == 409
+        monkeypatch.setenv("EMS_PRODUCTION", "1")
+        assert client.get("/api/ems/settings").json()["mode"] == "production"
+        assert submit(body, demo_url).status_code == 422
+        assert submit(body | {"mode": "dev"}).status_code == 409
+        for confirm in (False, 1, "true"):
+            assert submit(body | {"confirm": confirm}).status_code == 422
+        assert submit(body | {"revision": "a" * 64}).status_code == 409
+        assert submit(body | {"mode": "preview", "confirm": False}).json()["mode"] == "preview"
+        source["blocked"] = ["closed"]
+        assert submit(body | {"revision": api.signature(source)}).status_code == 422
+        source["blocked"] = []
+        send.assert_not_called()
+        send.side_effect = koreapost.ContractError("postpaid")
+        rejected = submit(body).json()
+        assert rejected["state"] == "rejected"
+        send.side_effect = None
+        issued = submit(body).json()
+        assert issued["state"] == "saving" and issued["tracking"] == receipt["tracking"]
+        assert issued["reference"] != rejected["reference"]
+        changed = body | {"parcel": body["parcel"] | {"service": "32", "width": 12}}
+        assert submit(changed).json()["existing"]
+        s3.blocked = False
+        base = "/api/ems/documents/" + issued["id"]
+        assert client.post(base + "/save").json()["state"] == "ready"
+        assert list(s3.items) == ["pdf_ems/production/" + issued["id"] + ".pdf"]
+        for query in ("", "?label_only=true"):
+            pdf = client.get(base + "/pdf" + query)
+            assert pdf.content.startswith(b"%PDF-") and "TEST" not in pdf.headers["Content-Disposition"]
+        new = client.post(base + "/regenerate").json()
+        assert new["mode"] == "preview" and not new["tracking"]
+        assert submit(body).json()["id"] == issued["id"]
+        assert send.call_count == 2
+        other_url = "/api/ems/invoices/" + str(uuid4())
+        send.side_effect = TimeoutError
+        unknown = submit(body, other_url).json()
+        assert unknown["state"] == "uncertain" and not unknown["printable"]
+        assert submit(changed, other_url).json()["id"] == unknown["id"]
+        assert send.call_count == 3
+        dev.assert_not_called()

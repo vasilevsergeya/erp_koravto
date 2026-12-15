@@ -80,12 +80,15 @@ type Invoice = {
   declaration: Omit<Line, "part">;
 };
 type Config = {
+  mode: "dev" | "production";
   sender: Sender;
   missing: string[];
   configured?: Record<string, boolean>;
 };
 type Doc = {
   id: string;
+  reference?: string;
+  existing?: boolean;
   options?: Options;
   number?: string;
   created: string;
@@ -123,7 +126,8 @@ const states: Record<string, string> = {
 };
 const usd = (cents: number) => (cents / 100).toFixed(2) + " USD";
 
-type Request = { mode: "dev" | "preview" } | { mode: "regenerate"; doc: Doc };
+type IssueMode = "dev" | "production" | "preview";
+type Request = { mode: IssueMode } | { mode: "regenerate"; doc: Doc };
 
 function ShippingDialog({ request, invoice, close, submit }: {
   request: Request;
@@ -132,6 +136,7 @@ function ShippingDialog({ request, invoice, close, submit }: {
   submit: (values: Options) => void;
 }) {
   const dev = request.mode === "dev";
+  const live = request.mode === "production";
   const source = request.mode === "regenerate" ? request.doc.options : invoice?.parcel;
   const number = request.mode === "regenerate" ? request.doc.number : invoice?.number;
   const [service, setService] = useState(source?.service ?? "31");
@@ -140,7 +145,7 @@ function ShippingDialog({ request, invoice, close, submit }: {
   const [declaration, setDeclaration] = useState(source?.export_number ?? "");
   const [split, setSplit] = useState(source?.export_split ?? false);
   const standardExport = required && service === "31";
-  const invalid = standardExport && (dev || !!declaration) && !/^[A-Z0-9]{14,15}$/.test(declaration);
+  const invalid = standardExport && (live || dev || !!declaration) && !/^[A-Z0-9]{14,15}$/.test(declaration);
   const demoExport = standardExport && dev && invoice?.demo;
   return (
     <Modal opened onClose={close} centered size="md" zIndex={1200}
@@ -167,7 +172,7 @@ function ShippingDialog({ request, invoice, close, submit }: {
           <Alert color="orange">Для теста с номером декларации откройте накладную из 1С.</Alert>
         ) : (
           <Stack gap="xs">
-            <TextInput label="Номер экспортной декларации" required={dev}
+            <TextInput label="Номер экспортной декларации" required={live || dev}
               description="14–15 латинских букв или цифр. Обязателен для передачи в EMS."
               value={declaration} maxLength={15}
               onChange={(e) => setDeclaration(e.currentTarget.value.trim().toUpperCase())}
@@ -178,7 +183,20 @@ function ShippingDialog({ request, invoice, close, submit }: {
           </Stack>
         ))}
         <Text size="sm" fw={500} c="teal.9">요금후납 · Постоплата по договору</Text>
-        {dev ? (
+        {live && invoice ? (
+          <Alert color="orange" title="Реальная заявка на забор посылки">
+            <Text size="sm" fw={600}>
+              {service === "32" ? "EMS Premium" : "EMS"} · {category} · {invoice.parcel.gross} г
+            </Text>
+            <Text size="sm">
+              {invoice.parcel.recipient.name} · {invoice.parcel.recipient.city} · {invoice.parcel.country}
+            </Text>
+            <Text size="sm" mt="xs">
+              Проверьте адрес, тип вложения, описание и код HS. После подтверждения
+              Korea Post получит данные отправителя, получателя и товаров.
+            </Text>
+          </Alert>
+        ) : dev ? (
           <Alert color="orange">
             В тестовый API Korea Post будут переданы данные отправителя, получателя,
             товаров и выбранные параметры. Реальная отправка не создаётся.
@@ -196,7 +214,7 @@ function ShippingDialog({ request, invoice, close, submit }: {
             export_number: standardExport ? declaration : "",
             export_split: standardExport && split,
           })}>
-            {dev ? "Передать в тестовый API" : "Создать PDF"}
+            {live ? "Зарегистрировать в Korea Post" : dev ? "Передать в тестовый API" : "Создать PDF"}
           </Button>
         </Group>
       </Stack>
@@ -292,6 +310,8 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
     await recent(id);
   };
   const p = invoice?.parcel;
+  const live = cfg?.mode === "production";
+  const registered = invoice && docs.find((d) => d.mode === "production" && d.state !== "rejected");
   const update = (patch: Partial<Parcel>) => {
     if (invoice) {
       setInvoice({
@@ -311,22 +331,24 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
     );
     await recent(invoice?.id);
     setNote(
-      "Новая версия PDF добавлена в начало списка. Предыдущая сохранена. " +
+      "Предпросмотр добавлен в список. Предыдущий PDF сохранён. " +
         (next.issues?.join(" · ") || ""),
     );
   };
-  const issue = async (mode: "dev" | "preview", options: Options) => {
+  const issue = async (mode: IssueMode, options: Options) => {
     if (!invoice || !p) return;
     const parcel = { ...p, ...options };
     update(options);
     const d = await api<Doc>(
       endpoint + "/invoices/" + invoice.id + "/documents",
       "POST",
-      { mode, parcel, revision: invoice.revision, confirm: mode === "dev" },
+      { mode, parcel, revision: invoice.revision, confirm: mode !== "preview" },
     );
     setInvoice({ ...invoice, parcel, issues: d.issues || [] });
     setNote(
-      d.printable
+      d.existing
+        ? "Заявка по этой накладной уже есть. Повторный запрос в Korea Post не отправлен."
+        : d.printable
         ? "PDF готов. Откройте его в списке документов."
         : "Проверьте результат запроса в списке документов.",
     );
@@ -347,10 +369,14 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
       <fieldset disabled={busy}>
         <Group justify="space-between" mb="sm">
           <Group gap="xs">
-            <Badge color="orange" variant="light" size="lg">
-              Тестовый режим
-            </Badge>
-            <span>Без отправки посылки и вызова курьера</span>
+            {cfg && (
+              <Badge color={live ? "teal" : "orange"} variant="light" size="lg">
+                {live ? "Рабочий режим" : "Тестовый режим"}
+              </Badge>
+            )}
+            {cfg && <span>{live
+              ? "Регистрация в Korea Post после подтверждения"
+              : "Без отправки посылки и вызова курьера"}</span>}
           </Group>
           {admin && cfg && (
             <Button
@@ -417,8 +443,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
               ))}
             </div>
             <p>
-              Пустые поля договора сохраняют прежние значения. Доступен только
-              тестовый API.
+              Пустые поля договора сохраняют прежние значения.
             </p>
             <Button type="submit" size="sm">
               Сохранить настройки
@@ -659,33 +684,42 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
               )}
               {!!cfg?.missing.length && (
                 <p>
-                  Для теста API заполните в настройках EMS следующие поля —{" "}
+                  Для регистрации заполните в настройках EMS следующие поля —{" "}
                   {cfg.missing.join(", ")}.
                 </p>
               )}
               {invoice.demo && (
                 <p>
-                  В демо используются вымышленные данные. Для теста API оставьте
-                  их без правок.
+                  {live ? "Для учебной накладной доступен только предпросмотр."
+                    : "В демо используются вымышленные данные. Для теста API оставьте их без правок."}
                 </p>
+              )}
+              {registered && (
+                <Alert color={registered.printable ? "teal" : "orange"}>
+                  {registered.printable
+                    ? "Квитанция уже оформлена. Трек " + registered.tracking + ". Для печати откройте бланк ниже."
+                    : "Заявка уже передана на обработку. Проверьте её статус в списке документов."}
+                </Alert>
               )}
               <Group mt="md">
                 <Button
                   leftSection={<FileText size={16} />}
                   onClick={() => setRequest({ mode: "preview" })}
                 >
-                  Сформировать PDF
+                  Предпросмотр PDF
                 </Button>
-                <Button
-                  variant="light"
+                {!(live && invoice.demo) && <Button
+                  variant={live ? "filled" : "light"}
+                  color={live ? "teal" : undefined}
                   leftSection={<PackageCheck size={16} />}
                   disabled={
-                    !cfg || !!cfg.missing.length || !!invoice.blocked.length
+                    !cfg?.mode || !!cfg.missing.length || !!invoice.blocked.length ||
+                    (live && !!registered)
                   }
-                  onClick={() => setRequest({ mode: "dev" })}
+                  onClick={() => cfg && setRequest({ mode: cfg.mode })}
                 >
-                  Тест EMS с трек-номером
-                </Button>
+                  {live ? "Оформить EMS с трек-номером" : "Тест EMS с трек-номером"}
+                </Button>}
               </Group>
               <small>
                 Предпросмотр не передаёт данные в Korea Post. Правки действуют
@@ -732,7 +766,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
               <Group gap="sm">
                 <b>{d.number}</b>
                 <span>{new Date(d.created).toLocaleString("ru-RU")}</span>
-                <span>{d.mode === "dev" ? "Тест EMS" : "Предпросмотр"}</span>
+                <span>{d.mode === "production" ? "Заявка Korea Post" : d.mode === "dev" ? "Тест EMS" : "Предпросмотр"}</span>
                 {d.options && <span>
                   {d.options.service === "32" ? "EMS Premium" : "EMS"} · {d.options.category}
                   {d.options.export_required && " · 수출면장건"}
@@ -794,6 +828,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                 )}
               </Group>
               {d.error && <p role="alert">{d.error}</p>}
+              {d.reference && !d.printable && <p>Номер для сверки с Korea Post · {d.reference}</p>}
             </div>
           ))}
         </div>

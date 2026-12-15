@@ -1,4 +1,4 @@
-"""Internal staff area. Only development receipts and marked previews are possible."""
+"""Staff-only EMS registration, immutable receipts and marked previews."""
 
 import base64
 import hashlib
@@ -21,7 +21,7 @@ from app.core.config import config
 from app.core.db import get_db
 from app.core.security import decrypt, encrypt
 from app.core.settings import direct_secret, put_setting
-from app.ems import invoices, koreapost
+from app.ems import invoices, koreapost, registration_mode
 from app.ems.documents import render
 from app.ems.parcel import Address, Input, Line, Parcel, Sender, ShippingOptions, errors
 from app.models import AuditEvent, EmsDocument, now, uid
@@ -29,6 +29,7 @@ from app.services.storage import s3_client
 
 router = APIRouter(prefix="/api/ems")
 DB = Annotated[Session, Depends(get_db)]
+# Historical encryption context. The same Korea Post contract serves both methods.
 SETTINGS = "ems.development"
 DEMO = UUID("00000000-0000-4000-8000-000000000001")
 
@@ -43,7 +44,7 @@ def settings(db):
 
 
 def config_info(value, admin):
-    result = {"sender": value.sender, "missing": value.credentials.missing(), "mode": "dev"}
+    result = {"sender": value.sender, "missing": value.credentials.missing(), "mode": registration_mode()}
     if admin:
         result["configured"] = {k: bool(v) for k, v in value.credentials.model_dump().items()}
     return result
@@ -81,6 +82,7 @@ def describe(record):
         "state": record.state,
         "created": record.created_at,
         "tracking": record.receipt.get("tracking", ""),
+        "reference": order_reference(record.id) if record.mode == "production" else "",
         "error": record.error,
         "printable": record.state in ("saving", "ready"),
     }
@@ -90,7 +92,9 @@ def describe(record):
 def recent(db: DB, user=Depends(writer), invoice_id: UUID | None = None):
     stmt = select(EmsDocument)
     if invoice_id:
-        stmt = stmt.where(EmsDocument.invoice_id == str(invoice_id))
+        # A registered shipment must stay accessible even after 20 new previews.
+        active = (EmsDocument.mode == "production") & (EmsDocument.state != "rejected")
+        stmt = stmt.where(EmsDocument.invoice_id == str(invoice_id)).order_by(active.desc())
     documents = []
     for r in db.scalars(stmt.order_by(EmsDocument.created_at.desc()).limit(20)):
         saved = decrypt(r.snapshot, r.id)
@@ -211,9 +215,9 @@ def invoice(ident: UUID, db: DB, user=Depends(writer)):
 
 class Issue(Input):
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
-    mode: Literal["preview", "dev"]
+    mode: Literal["preview", "dev", "production"]
     parcel: Parcel
-    confirm: bool = False
+    confirm: bool = Field(default=False, strict=True)
 
 
 def saved_parcel(data):
@@ -240,6 +244,7 @@ def render_record(record, *, label_only: bool = False):
         stamp,
         record.receipt,
         label_only=label_only,
+        production=getattr(record, "mode", "preview") == "production",
         postpaid="category" in data["parcel"] and (
             not record.receipt.get("tracking")
             or record.receipt.get("prcpaymethcd") == koreapost.POSTPAID
@@ -253,7 +258,8 @@ def bucket():
 
 
 def storage_key(record):
-    return f"pdf_ems/test/{UUID(record.id)}.pdf"
+    folder = "production" if record.mode == "production" else "test"
+    return f"pdf_ems/{folder}/{UUID(record.id)}.pdf"
 
 
 def save(db, record):
@@ -287,6 +293,14 @@ def save(db, record):
 
 @router.post("/invoices/{ident}/documents")
 def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
+    register = body.mode != "preview"
+    production = body.mode == "production"
+    if production and ident == DEMO:
+        raise HTTPException(422, "Для учебной накладной доступен только предпросмотр.")
+    if register and body.mode != registration_mode():
+        raise HTTPException(409, "Режим EMS изменился. Обновите страницу.")
+    if register and not body.confirm:
+        raise HTTPException(422, "Подтвердите передачу заявки в Korea Post.")
     source = order(db, ident)
     if signature(source) != body.revision:
         raise HTTPException(409, "Накладная или отправитель изменились. Откройте накладную заново.")
@@ -313,11 +327,8 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     )
     sender = source["sender"]
     validation = errors(p, sender)
-    dev = body.mode == "dev"
     creds = settings(db).credentials
-    if dev:
-        if not body.confirm:
-            raise HTTPException(422, "Подтвердите передачу в тестовый API Korea Post.")
+    if register:
         if ident == DEMO and (
             body.parcel != original.model_copy(update=p.options()) or p.export_number
         ):
@@ -327,7 +338,12 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     data = dict(number=source["number"], sender=sender.model_dump(), parcel=p.model_dump())
     record_id = uid()
     reference = order_reference(record_id)
-    fp = signature([str(ident), body.mode, data, signature(creds.model_dump()) if dev else ""])
+    # Changing dimensions, service, address or credentials cannot bypass the lock.
+    fp = (
+        signature(["production", str(ident)])
+        if production else
+        signature([str(ident), body.mode, data, signature(creds.model_dump()) if register else ""])
+    )
     data.update(
         channel=source["channel"],
         reference=reference,
@@ -341,13 +357,17 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             fingerprint=fp,
             mode=body.mode,
             snapshot=encrypt(data, record_id),
-            state="requesting" if dev else "saving",
+            state="requesting" if register else "saving",
         )
-        .on_conflict_do_nothing(index_elements=["fingerprint"])
+        .on_conflict_do_nothing()
         .returning(EmsDocument.id)
     )
     if not created:
         old = db.scalar(select(EmsDocument).where(EmsDocument.fingerprint == fp).with_for_update())
+        if old is None:
+            raise HTTPException(409, "Обновите список документов и проверьте результат заявки.")
+        if production:
+            return dict(describe(old), existing=True)
         if old.state != "rejected":
             return dict(describe(old), issues=validation)
         old.state = "requesting"
@@ -362,16 +382,20 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             old.snapshot = encrypt(snapshot, record_id)
     db.add(AuditEvent(user_id=user.id, action="ems." + body.mode, target=record_id))
     db.commit()
-    if dev:
+    if register:
         try:
-            receipt = koreapost.apply_dev(creds, p, sender, reference)
+            apply = koreapost.apply_production if production else koreapost.apply_dev
+            receipt = apply(creds, p, sender, reference)
         except (koreapost.Rejection, koreapost.ContractError) as exc:
             record = db.get(EmsDocument, record_id)
             record.state = "rejected"
+            if production:
+                # Preserve the rejected snapshot. A corrected application gets a new reference.
+                record.fingerprint = signature(["rejected", record_id])
             record.error = (
                 f"Заявка не отправлена. {exc}" if isinstance(exc, koreapost.ContractError)
-                else "Korea Post отклонила тест. Код " + str(exc)
-            )
+                else "Korea Post отклонила заявку. Код " + str(exc)
+            )[:100]
             db.commit()
             return describe(record)
         except Exception as exc:
@@ -380,7 +404,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             record.error = (
                 "В ответе EMS не подтверждена постоплата 요금후납. Повтор отключён."
                 if isinstance(exc, koreapost.PaymentMismatch)
-                else "Ответ EMS не подтверждён. Автоматический повтор отключён."
+                else "Ответ EMS не подтверждён. Сверьте заявку с Korea Post. Повтор отключён."
             )
             db.commit()
             return describe(record)
@@ -475,11 +499,12 @@ def pdf(ident: UUID, db: DB, user=Depends(writer), label_only: bool = False):
     else:
         content = render_record(record)
     form = "LABEL-" if label_only else ""
+    mark = "" if record.mode == "production" else "TEST-"
     return Response(
         content,
         media_type="application/pdf",
         headers={
-            "Content-Disposition": f'inline; filename="EMS-{form}TEST-{ident}.pdf"',
+            "Content-Disposition": f'inline; filename="EMS-{form}{mark}{ident}.pdf"',
             "Cache-Control": "private, no-store",
         },
     )

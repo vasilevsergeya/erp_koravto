@@ -1,4 +1,4 @@
-"""One A4 sheet for the EMS test flow. Coordinates in points from the top left."""
+"""One EMS A4 sheet. Coordinates in points from the top left."""
 
 import re
 from pathlib import Path
@@ -10,6 +10,7 @@ from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
+from app.ems.koreapost import valid_track
 from app.ems.parcel import Parcel, Sender, usd
 
 FONT_FILE = Path("/usr/share/fonts/truetype/nanum/NanumGothic.ttf")
@@ -36,7 +37,8 @@ def street(a):
 
 
 class Sheet:
-    def __init__(self, canvas: Canvas):
+    def __init__(self, canvas: Canvas, production: bool = False):
+        self.production = production
         self.c = canvas
         self.c.setLineWidth(0.9)
         self.c.setStrokeColor(BLACK)
@@ -206,7 +208,7 @@ class Sheet:
         self.center(302.5, 387, "보험이용여부,받는사람 전화번호 기재필)", 6, 105)
         self.center(302.5, 401, sender.name, 7, 104)
 
-    def postage(self, p, gross, fee, office, postpaid):
+    def postage(self, p, gross, fee, office, postpaid, exchange=""):
         self.rect(357, 280, 568, 408)
         self.line(459.5, 280, 459.5, 408)
         for y in (299.5, 316):
@@ -249,7 +251,8 @@ class Sheet:
         for i, x in enumerate((517, 543)):
             self.line(x, 316, x, 337)
             self.center(x + 12.5, 331, p.country[i : i + 1], 13, 22)
-        self.text(470, 345, "교환국 코드", 7, 90)
+        self.text(470, 345, "교환국 코드", 7, 43)
+        self.center(540, 345, exchange, 8, 48)
         self.center(514, 357, "Signature 담당자서명", 6, 103)
         self.center(514, 372.5, office, 8, 100)
         self.center(514, 389, "보험가액(Insurance value)", 6, 103)
@@ -261,7 +264,8 @@ class Sheet:
             self.line(x, y, x + 238, y)
         self.center(x + 65, 450, "영수증", 11, 60)
         self.center(x + 150, 450, f"( {date} )", 11, 124)
-        self.center(x + 217, 450, "TEST", 8, 35, TEST)
+        if not self.production:
+            self.center(x + 217, 450, "TEST", 8, 35, TEST)
         for y, label, value in [
             (478, "등기번호", track),
             (506.5, "발송인명", sender.name),
@@ -290,7 +294,8 @@ class Sheet:
             self.text(73.5, y + 6, name, 8, 106)
         self.barcode(track, 295.5, 774, 810)
         self.center(295.5, 823, track, 12, 152)
-        self.center(385, 794, "TEST", 8, 28, TEST)
+        if not self.production:
+            self.center(385, 794, "TEST", 8, 28, TEST)
         for x, rows in (
             (450, ("Country", country, date, time)),
             (533, ("Weight", gross, "Postage", fee.replace(",", ""))),
@@ -308,10 +313,13 @@ def draw_label(
     receipt: dict,
     country: str,
     postpaid: bool,
+    production: bool = False,
 ):
-    sheet = Sheet(canvas)
+    sheet = Sheet(canvas, production)
     track = receipt.get("tracking", "")
-    if not re.fullmatch(r"(?:MG|PW)[0-9]{9}KR", track):
+    if not valid_track(p.service, track, production=production):
+        if production:
+            raise ValueError("Missing or invalid production tracking")
         track = ""
     date, _, time = stamp.partition(" ")
     date = date.replace("-", ".") + "."
@@ -324,10 +332,11 @@ def draw_label(
     sheet.text(
         27.5,
         23,
-        f"{service}   /   TEST   /   {mode}   /   NOT VALID FOR POSTING",
-        8,
+        f"KOREA POST   /   {service}" if production
+        else f"{service}   /   TEST   /   {mode}   /   NOT VALID FOR POSTING",
+        11 if production else 8,
         306,
-        color=TEST,
+        color=BLUE if production else TEST,
     )
     sheet.text(348, 23, reference, 8, 219)
     if not p.declaration.qty or not p.declaration.grams:
@@ -345,7 +354,7 @@ def draw_label(
     sheet.center(503, 105.5, receipt.get("office_code", ""), 8, 124)
     sheet.parties(sender, p, country)
     sheet.customs(p, sender)
-    sheet.postage(p, gross, fee, receipt.get("office", ""), postpaid)
+    sheet.postage(p, gross, fee, receipt.get("office", ""), postpaid, receipt.get("exchange", ""))
     canvas.saveState()
     canvas.setDash(2, 2)
     sheet.line(21, 416, 574, 416)

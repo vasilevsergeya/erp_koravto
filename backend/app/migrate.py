@@ -3,6 +3,8 @@ from alembic.config import Config
 from sqlalchemy import text
 
 from app.core.db import engine
+from app.ems import registration_mode
+from app.ems.schema import enable_production
 
 
 def main():
@@ -15,6 +17,8 @@ def main():
         try:
             config.attributes["connection"] = connection
             command.upgrade(config, "head")
+            if registration_mode() == "production":
+                enable_production(connection)
             connection.commit()
         finally:
             connection.rollback()

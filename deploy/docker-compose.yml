@@ -46,6 +46,7 @@ services:
     environment:
       <<: *app-env
       MOBIS_ALERT_TO: ${MOBIS_ALERT_TO:-}
+      EMS_PRODUCTION: ${EMS_PRODUCTION:-0}
     volumes:
       - ../data/mobis-pool/admin:/run/mobis-admin:ro
       - ../data/files:/data/files
