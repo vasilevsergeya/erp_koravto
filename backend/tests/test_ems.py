@@ -10,6 +10,7 @@ import pytest
 from botocore.exceptions import ClientError
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy import create_engine, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
@@ -20,7 +21,7 @@ from app.api.auth import current_user
 from app.core.db import get_db
 from app.ems import api, invoices, koreapost
 from app.ems.documents import render
-from app.ems.parcel import errors, fields
+from app.ems.parcel import ShippingOptions, errors, fields
 from app.models import AuditEvent, EmsDocument, Setting, User
 
 
@@ -44,7 +45,8 @@ def test_amounts_weights_and_addresses(parcel):
     assert v["contents"] == "CAR PARTS" and v["number"] == "3"
     assert v["weight"] == "330" and v["totweight"] == "990"
     assert v["hs_code"] == "8708999000" and "modelno" not in v
-    assert v["EM_gubun"] == "Merchandise"
+    assert v["EM_gubun"] == "Sample"
+    assert v["xprtnoyn"] == "N" and "xprtno1" not in v
     assert v["receiveaddr1"] == "NSW" and v["receiveaddr3"] == p.recipient.street
     assert v["premiumcd"] == "31" and v["em_ee"] == "em"
     assert v["sendermobile1"] == "82" and v["sendermobile2"] == "10"
@@ -159,27 +161,124 @@ def test_onec_values_and_header_weight(parcel):
         assert sum("1234 g" in line and "34 x 21 x 12 cm" in line for line in printed) == 1
 
 
+@pytest.mark.parametrize("service", ["31", "32"])
+@pytest.mark.parametrize("category", ["Sample", "Merchandise"])
+@pytest.mark.parametrize("export", [False, True])
+def test_options_in_api_cn23_and_invoice(parcel, service, category, export):
+    s, p = parcel
+    p.service, p.category, p.export_required = service, category, export
+    if service == "31" and export:
+        with pytest.raises(ValueError, match="номер экспортной"):
+            fields(p, s, "ref")
+        p.export_number = "AAA00000000001"
+    v = fields(p, s, "ref")
+    assert (v["premiumcd"], v["EM_gubun"]) == (service, category)
+    assert "paytypecd" not in v and "prcpaymethcd" not in v
+    if service == "32":
+        assert v["premiumexportyn"] == ("Y" if export else "N")
+        assert "xprtnoyn" not in v and "xprtno1" not in v
+    else:
+        assert "premiumexportyn" not in v and v["xprtnoyn"] == ("Y" if export else "N")
+        if export:
+            assert v["xprtno1"] == p.export_number
+            assert v["totdivsendyn1"] == "Y" and v["wrapcnt1"] == "1"
+            p.export_split = True
+            assert fields(p, s, "ref")["totdivsendyn1"] == "N"
+    with (
+        patch("app.ems.label.Sheet.checkbox", autospec=True) as check,
+        patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw,
+    ):
+        render(p, s, "DEMO", "2026-01-01", {})
+        boxes = {(c.args[1], c.args[2]): c.args[3] for c in check.call_args_list}
+        assert boxes[30, 375] == (category == "Sample")
+        assert boxes[131, 375] == (category == "Merchandise")
+        assert boxes[210, 375] == export
+        assert boxes[371, 358] and not boxes[371, 349]
+        assert category.upper() + "  /  USD" in [c.args[3] for c in draw.call_args_list]
+
+
+def test_bad_options_and_legacy_snapshot(parcel):
+    for bad in (
+        {"category": "Gift"}, {"service": "14"}, {"export_required": 1},
+        {"export_number": "AAA00000000001"}, {"export_required": True, "export_number": "XXX"},
+        {"prcpaymethcd": "10"}, {"export_split": True},
+        {"service": "32", "export_required": True, "export_number": "AAA00000000001"},
+    ):
+        with pytest.raises(ValidationError):
+            ShippingOptions.model_validate({"service": "31"} | bad)
+    s, p = parcel
+    old = p.model_dump(exclude={"category", "export_required", "export_number", "export_split"})
+    assert api.saved_parcel({"parcel": old}).category == "Merchandise"
+    snapshot = dict(number="OLD", sender=s.model_dump(), parcel=old, reference="ERP", stamp="TEST")
+    record = SimpleNamespace(id="test", snapshot="encrypted", receipt={})
+    with (
+        patch.object(api, "decrypt", return_value=snapshot),
+        patch("app.ems.label.Sheet.checkbox", autospec=True) as check,
+    ):
+        api.render_record(record, label_only=True)
+        boxes = {(c.args[1], c.args[2]): c.args[3] for c in check.call_args_list}
+        assert boxes[131, 375] and not boxes[30, 375] and not boxes[371, 358]
+
+
+@pytest.mark.parametrize("payment", ["10", "", "12"])
+def test_contract_preflight(parcel, payment):
+    s, p = parcel
+    creds = koreapost.Credentials(
+        key="test", customer="0011223344", security="0123456789ABCDEF", approval="TEST"
+    )
+    with patch.object(koreapost, "HTTPSConnection") as https, patch("httpx.Client.post") as post:
+        response = https.return_value.getresponse.return_value
+        response.status = 200
+        response.read.return_value = (
+            "<xsync><contractInfo><apprno>OTHER</apprno><prcpaymethcd>12</prcpaymethcd>"
+            "</contractInfo><contractInfo><apprno>TEST</apprno>"
+            f"<prcpaymethcd>{payment}</prcpaymethcd></contractInfo></xsync>"
+        ).encode()
+        if payment == "12":
+            koreapost.require_postpaid(creds)
+        else:
+            with pytest.raises(koreapost.ContractError):
+                koreapost.apply_dev(creds, p, s, "ref")
+        post.assert_not_called()
+        method, url = https.return_value.request.call_args.args
+        assert method == "GET" and url.startswith("/api.EmsPrcPayMethodList.ems?regkey=test")
+        assert "TEST" not in url and "0011223344" not in url
+        response.read.return_value = b"<html>not a contract</html>"
+        with pytest.raises(koreapost.ContractError):
+            koreapost.apply_dev(creds, p, s, "ref")
+        post.assert_not_called()
+
+
 def test_xml_and_only_development_endpoint(parcel):
     s, p = parcel
     creds = koreapost.Credentials(
         key="test", customer="0011223344", security="0123456789ABCDEF", approval="TEST"
     )
 
-    def response(track):
+    def response(track, payment="12"):
         return httpx.Response(
             200,
             request=httpx.Request("POST", koreapost.DEV_URL),
             content=(
-                "<xsync><orderno><![CDATA[ref]]></orderno><regino>" + track + "</regino></xsync>"
+                f"<xsync><orderno><![CDATA[ref]]></orderno><regino>{track}</regino>"
+                f"<prcpaymethcd>{payment}</prcpaymethcd></xsync>"
             ).encode(),
         )
 
-    with patch("httpx.Client.post", return_value=response("MG000000001KR")) as post:
+    with (
+        patch.object(koreapost, "require_postpaid") as verify,
+        patch("httpx.Client.post", return_value=response("MG000000001KR")) as post,
+    ):
         assert koreapost.apply_dev(creds, p, s, "ref")["tracking"] == "MG000000001KR"
+        verify.assert_called_once_with(creds)
         assert post.call_args.args[0].endswith("NewDEV.ems")
         values = post.call_args.kwargs["data"]
         assert set(values) == {"key", "option", "regData"} and bytes.fromhex(values["regData"])
         assert "Sydney" not in str(values)
+        for payment in ("10", ""):
+            post.return_value = response("MG000000001KR", payment)
+            with pytest.raises(koreapost.PaymentMismatch):
+                koreapost.apply_dev(creds, p, s, "ref")
         post.return_value = response("EG000000001KR")
         with pytest.raises(ValueError):
             koreapost.apply_dev(creds, p, s, "ref")
@@ -308,7 +407,8 @@ def test_api_duplicate_storage_and_auth():
         changed["parcel"].gross = 1480
         changed["parcel"].items[0].qty = 1
         with patch.object(api, "order", return_value=changed) as refresh:
-            new = client.post(dev_url + "/regenerate").json()
+            options = ShippingOptions(service="32", category="Merchandise", export_required=True)
+            new = client.post(dev_url + "/regenerate", json=options.model_dump()).json()
             refresh.assert_called_once()
             assert refresh.call_args.args[1] == api.DEMO
         assert new["id"] != result["id"] and new["mode"] == "preview"
@@ -321,7 +421,23 @@ def test_api_duplicate_storage_and_auth():
             saved = db.get(EmsDocument, new["id"])
             decoded = api.decrypt(saved.snapshot, saved.id)
             assert decoded["regenerated_from"] == result["id"]
+            assert api.saved_parcel(decoded).options() == options.model_dump()
             assert api.Parcel.model_validate(decoded["parcel"]).declaration.grams == 740
+        assert client.get("/api/ems/documents").json()[0]["options"] == options.model_dump()
+        body["parcel"].update(options.model_dump())
+        assert client.post(url + "/documents", json=body | {"confirm": False}).status_code == 422
+        body["parcel"]["recipient"]["city"] = "Changed"
+        assert client.post(url + "/documents", json=body).status_code == 422
+        body["parcel"]["recipient"]["city"] = "Sydney"
+        dev.side_effect = koreapost.ContractError("TEST")
+        denied = client.post(url + "/documents", json=body).json()
+        assert denied["state"] == "rejected" and not denied["printable"]
+        assert dev.call_args.args[1].options() == options.model_dump()
+        dev.side_effect = koreapost.PaymentMismatch()
+        mismatch = client.post(url + "/documents", json=body).json()
+        assert mismatch["state"] == "uncertain" and not mismatch["printable"]
+        assert client.post(url + "/documents", json=body).json()["id"] == mismatch["id"]
+        assert dev.call_count == 4
         assert (
             client.get("/api/ems/documents/" + new["id"] + "/pdf?label_only=true").status_code
             == 200

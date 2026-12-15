@@ -4,7 +4,7 @@ import re
 from typing import Literal
 
 from iso3166 import countries_by_alpha2
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class Input(BaseModel):
@@ -48,8 +48,23 @@ class Declaration(Input):
     origin: str
 
 
-class Parcel(Input):
+class ShippingOptions(Input):
     service: Literal["31", "32"]
+    category: Literal["Sample", "Merchandise"] = "Sample"
+    export_required: bool = Field(default=False, strict=True)
+    export_number: str = Field(default="", pattern=r"^(?:[A-Za-z0-9]{14,15})?$")
+    export_split: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def check_export(self):
+        if (self.export_number or self.export_split) and (
+            self.service != "31" or not self.export_required
+        ):
+            raise ValueError("Номер и разбивка нужны только для экспортной декларации EMS.")
+        return self
+
+
+class Parcel(ShippingOptions):
     recipient: Address
     country: str
     tax_id: str = ""
@@ -58,6 +73,9 @@ class Parcel(Input):
     width: int = Field(default=0, strict=True, ge=0, le=9999)
     height: int = Field(default=0, strict=True, ge=0, le=9999)
     items: list[Line] = Field(max_length=100)
+
+    def options(self):
+        return self.model_dump(include=set(ShippingOptions.model_fields))
 
     @property
     def total(self):
@@ -135,6 +153,8 @@ def errors(p: Parcel, sender: Sender) -> list[str]:
         check(p.tax_id, "Мексика · RFC", 13, r"[a-zA-Z0-9]{12,13}")
     elif p.tax_id:
         check(p.tax_id, "Налоговый номер", 25)
+    if p.service == "31" and p.export_required and not p.export_number:
+        problems.append("Для передачи в EMS укажите номер экспортной декларации")
     if not all([p.length, p.width, p.height]):
         problems.append("Размеры коробки в см")
     row = p.declaration
@@ -189,7 +209,7 @@ def fields(p: Parcel, sender: Sender, order_ref: str) -> dict[str, str]:
         result["cdremark" if p.country in ("BR", "ID") else "vatdscrnno"] = p.tax_id
     row = p.declaration
     result.update(
-        EM_gubun="Merchandise",
+        EM_gubun=p.category,
         contents=row.description,
         number=str(row.qty),
         weight=str(row.grams),
@@ -197,4 +217,16 @@ def fields(p: Parcel, sender: Sender, order_ref: str) -> dict[str, str]:
         hs_code=row.hs,
         origin=row.origin,
     )
+    # R01-01, pp. 32–34, 49. Premium accepts a document flag. Standard EMS
+    # registers an existing export declaration for this single parcel.
+    if p.service == "32":
+        result["premiumexportyn"] = "Y" if p.export_required else "N"
+    else:
+        result["xprtnoyn"] = "Y" if p.export_required else "N"
+        if p.export_required:
+            result.update(
+                xprtno1=p.export_number,
+                totdivsendyn1="N" if p.export_split else "Y",
+                wrapcnt1="1",
+            )
     return {k: v for k, v in result.items() if v}

@@ -2,7 +2,11 @@ import { useState, useEffect } from "react";
 import {
   Alert,
   Button,
-  NativeSelect,
+  Checkbox,
+  Modal,
+  Radio,
+  Stack,
+  Text,
   TextInput,
   Badge,
   Group,
@@ -36,11 +40,17 @@ type Line = {
   origin: string;
   cents: number;
 };
-type Parcel = {
+type Options = {
+  service: "31" | "32";
+  category: "Sample" | "Merchandise";
+  export_required: boolean;
+  export_number: string;
+  export_split: boolean;
+};
+type Parcel = Options & {
   recipient: Address;
   country: string;
   tax_id: string;
-  service: string;
   gross: number;
   length: number;
   width: number;
@@ -76,6 +86,7 @@ type Config = {
 };
 type Doc = {
   id: string;
+  options?: Options;
   number?: string;
   created: string;
   state: string;
@@ -111,6 +122,87 @@ const states: Record<string, string> = {
   rejected: "Отклонено",
 };
 const usd = (cents: number) => (cents / 100).toFixed(2) + " USD";
+
+type Request = { mode: "dev" | "preview" } | { mode: "regenerate"; doc: Doc };
+
+function ShippingDialog({ request, invoice, close, submit }: {
+  request: Request;
+  invoice?: Invoice;
+  close: () => void;
+  submit: (values: Options) => void;
+}) {
+  const dev = request.mode === "dev";
+  const source = request.mode === "regenerate" ? request.doc.options : invoice?.parcel;
+  const number = request.mode === "regenerate" ? request.doc.number : invoice?.number;
+  const [service, setService] = useState(source?.service ?? "31");
+  const [category, setCategory] = useState(source?.category ?? "Sample");
+  const [required, setRequired] = useState(source?.export_required ?? false);
+  const [declaration, setDeclaration] = useState(source?.export_number ?? "");
+  const [split, setSplit] = useState(source?.export_split ?? false);
+  const standardExport = required && service === "31";
+  const invalid = standardExport && (dev || !!declaration) && !/^[A-Z0-9]{14,15}$/.test(declaration);
+  const demoExport = standardExport && dev && invoice?.demo;
+  return (
+    <Modal opened onClose={close} centered size="md" zIndex={1200}
+      title={<Text fw={650}>Параметры EMS · {number}</Text>}
+      closeButtonProps={{ "aria-label": "Закрыть параметры EMS" }}>
+      <Stack gap="md">
+        <Radio.Group label="Тип вложения" value={category}
+          onChange={(v) => setCategory(v === "Merchandise" ? "Merchandise" : "Sample")}>
+          <Group mt={8} gap="sm" justify="space-between">
+            <Radio value="Sample" label="Sample 상품견본" />
+            <Radio value="Merchandise" label="Merchandise 상품" />
+          </Group>
+        </Radio.Group>
+        <Radio.Group label="Сервис" value={service}
+          onChange={(v) => setService(v === "32" ? "32" : "31")}>
+          <Group mt={8} gap="xl">
+            <Radio value="31" label="EMS" />
+            <Radio value="32" label="EMS Premium" />
+          </Group>
+        </Radio.Group>
+        <Checkbox label="수출면장건 · Требуется экспортная декларация"
+          checked={required} onChange={(e) => setRequired(e.currentTarget.checked)} />
+        {standardExport && (demoExport ? (
+          <Alert color="orange">Для теста с номером декларации откройте накладную из 1С.</Alert>
+        ) : (
+          <Stack gap="xs">
+            <TextInput label="Номер экспортной декларации" required={dev}
+              description="14–15 латинских букв или цифр. Обязателен для передачи в EMS."
+              value={declaration} maxLength={15}
+              onChange={(e) => setDeclaration(e.currentTarget.value.trim().toUpperCase())}
+              error={invalid && declaration ? "Проверьте формат номера" : undefined} />
+            <Checkbox label="Декларация охватывает несколько посылок"
+              description="По этому треку отправляется одна посылка."
+              checked={split} onChange={(e) => setSplit(e.currentTarget.checked)} />
+          </Stack>
+        ))}
+        <Text size="sm" fw={500} c="teal.9">요금후납 · Постоплата по договору</Text>
+        {dev ? (
+          <Alert color="orange">
+            В тестовый API Korea Post будут переданы данные отправителя, получателя,
+            товаров и выбранные параметры. Реальная отправка не создаётся.
+          </Alert>
+        ) : (
+          <Text size="sm" c="dimmed">
+            {request.mode === "regenerate" ? "Предыдущий PDF и трек сохранятся. " : ""}
+            Предпросмотр без передачи данных в Korea Post.
+          </Text>
+        )}
+        <Group justify="flex-end" gap="xs">
+          <Button variant="default" onClick={close}>Отмена</Button>
+          <Button disabled={invalid || demoExport} onClick={() => submit({
+            service, category, export_required: required,
+            export_number: standardExport ? declaration : "",
+            export_split: standardExport && split,
+          })}>
+            {dev ? "Передать в тестовый API" : "Создать PDF"}
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}
 
 function AddressFields<T extends Address>({
   value,
@@ -149,6 +241,7 @@ async function readInvoice(id: string) {
 }
 
 export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }) {
+  const [request, setRequest] = useState<Request>();
   const [cfg, setCfg] = useState<Config>(),
     [configOpen, setConfigOpen] = useState(false),
     [secrets, setSecrets] = useState<Record<string, string>>({});
@@ -210,10 +303,11 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
       setError("");
     }
   };
-  const regenerate = async (doc: Doc) => {
+  const regenerate = async (doc: Doc, options: Options) => {
     const next = await api<Doc>(
       endpoint + "/documents/" + doc.id + "/regenerate",
       "POST",
+      options,
     );
     await recent(invoice?.id);
     setNote(
@@ -221,21 +315,16 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
         (next.issues?.join(" · ") || ""),
     );
   };
-  const issue = async (mode: "dev" | "preview") => {
+  const issue = async (mode: "dev" | "preview", options: Options) => {
     if (!invoice || !p) return;
-    if (
-      mode === "dev" &&
-      !window.confirm(
-        "Передать данные отправителя, получателя и товаров в тестовый API Korea Post? Реальная отправка не создаётся.",
-      )
-    )
-      return;
+    const parcel = { ...p, ...options };
+    update(options);
     const d = await api<Doc>(
       endpoint + "/invoices/" + invoice.id + "/documents",
       "POST",
-      { mode, parcel: p, revision: invoice.revision, confirm: mode === "dev" },
+      { mode, parcel, revision: invoice.revision, confirm: mode === "dev" },
     );
-    setInvoice({ ...invoice, issues: d.issues || [] });
+    setInvoice({ ...invoice, parcel, issues: d.issues || [] });
     setNote(
       d.printable
         ? "PDF готов. Откройте его в списке документов."
@@ -245,6 +334,16 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
   };
   return (
     <section className="ems-panel surface">
+      {request && (
+        <ShippingDialog request={request} invoice={invoice}
+          close={() => setRequest(undefined)}
+          submit={(options) => {
+            setRequest(undefined);
+            void run(() => request.mode === "regenerate"
+              ? regenerate(request.doc, options)
+              : issue(request.mode, options));
+          }} />
+      )}
       <fieldset disabled={busy}>
         <Group justify="space-between" mb="sm">
           <Group gap="xs">
@@ -455,16 +554,6 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
               </div>
               <h3>Посылка</h3>
               <div className="ems-grid">
-                <NativeSelect
-                  label="Сервис"
-                  size="xs"
-                  data={[
-                    { value: "31", label: "EMS" },
-                    { value: "32", label: "EMS Premium" },
-                  ]}
-                  value={p.service}
-                  onChange={(e) => update({ service: e.currentTarget.value })}
-                />
                 {(
                   [
                     [
@@ -583,7 +672,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
               <Group mt="md">
                 <Button
                   leftSection={<FileText size={16} />}
-                  onClick={() => void run(() => issue("preview"))}
+                  onClick={() => setRequest({ mode: "preview" })}
                 >
                   Сформировать PDF
                 </Button>
@@ -593,7 +682,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                   disabled={
                     !cfg || !!cfg.missing.length || !!invoice.blocked.length
                   }
-                  onClick={() => void run(() => issue("dev"))}
+                  onClick={() => setRequest({ mode: "dev" })}
                 >
                   Тест EMS с трек-номером
                 </Button>
@@ -644,6 +733,10 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                 <b>{d.number}</b>
                 <span>{new Date(d.created).toLocaleString("ru-RU")}</span>
                 <span>{d.mode === "dev" ? "Тест EMS" : "Предпросмотр"}</span>
+                {d.options && <span>
+                  {d.options.service === "32" ? "EMS Premium" : "EMS"} · {d.options.category}
+                  {d.options.export_required && " · 수출면장건"}
+                </span>}
                 {d.tracking && <strong>{d.tracking}</strong>}
                 <Badge color={d.state === "ready" ? "teal" : "orange"}>
                   {states[d.state] || d.state}
@@ -676,7 +769,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                       variant="subtle"
                       leftSection={<RefreshCw size={14} />}
                       title="Создать новый PDF по текущим данным накладной без отправки в Korea Post"
-                      onClick={() => void run(() => regenerate(d))}
+                      onClick={() => setRequest({ mode: "regenerate", doc: d })}
                     >
                       Перегенерировать
                     </Button>

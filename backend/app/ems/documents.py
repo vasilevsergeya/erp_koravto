@@ -27,6 +27,7 @@ def render(
     receipt: dict,
     *,
     label_only: bool = False,
+    postpaid: bool = True,
 ) -> bytes:
     data = BytesIO()
     c = Canvas(data, pagesize=A4, pageCompression=1)
@@ -158,10 +159,10 @@ def render(
         label(5, y + 13, "TOTAL   /   ALL GOODS", 8, True)
         for pos, val in [(234, item.qty), (373, usd(item.cents))]:
             label(pos, y + 13, val, 9, True, INK, 57 if pos != 234 else 31, True)
-        label(389, y + 13, "MERCHANDISE  /  USD", 8, True)
+        label(389, y + 13, p.category.upper() + "  /  USD", 8, True)
         return y + 20
 
-    draw_label(c, p, sender, reference, stamp, receipt, destination)
+    draw_label(c, p, sender, reference, stamp, receipt, destination, postpaid)
     if label_only:
         c.save()
         return data.getvalue()
@@ -182,7 +183,12 @@ def render(
         10,
         True,
     )
-    label(0, end + 47, "I certify that the information in this invoice is true and correct.", 9)
+    if postpaid:
+        label(0, end + 43, "Postage   /   Postpaid by contract", 9, True, BLUE, 210)
+    if p.export_required:
+        export = p.export_number or "Required"
+        label(540, end + 43, "Export declaration   /   " + export, 9, True, BLUE, 315, True)
+    label(0, end + 66, "I certify that the information in this invoice is true and correct.", 9)
     line(0, end + 99, 260, end + 99)
     label(0, end + 112, "Authorised signature and date", 8, True, BLUE)
     test(743)

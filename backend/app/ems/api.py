@@ -23,7 +23,7 @@ from app.core.security import decrypt, encrypt
 from app.core.settings import direct_secret, put_setting
 from app.ems import invoices, koreapost
 from app.ems.documents import render
-from app.ems.parcel import Address, Input, Line, Parcel, Sender, errors
+from app.ems.parcel import Address, Input, Line, Parcel, Sender, ShippingOptions, errors
 from app.models import AuditEvent, EmsDocument, now, uid
 from app.services.storage import s3_client
 
@@ -91,10 +91,12 @@ def recent(db: DB, user=Depends(writer), invoice_id: UUID | None = None):
     stmt = select(EmsDocument)
     if invoice_id:
         stmt = stmt.where(EmsDocument.invoice_id == str(invoice_id))
-    return [
-        dict(describe(r), number=decrypt(r.snapshot, r.id)["number"])
-        for r in db.scalars(stmt.order_by(EmsDocument.created_at.desc()).limit(20))
-    ]
+    documents = []
+    for r in db.scalars(stmt.order_by(EmsDocument.created_at.desc()).limit(20)):
+        saved = decrypt(r.snapshot, r.id)
+        options = saved_parcel(saved).options()
+        documents.append(dict(describe(r), number=saved["number"], options=options))
+    return documents
 
 
 def example():
@@ -214,6 +216,11 @@ class Issue(Input):
     confirm: bool = False
 
 
+def saved_parcel(data):
+    # Older snapshots were always Merchandise and recorded no payment method.
+    return Parcel.model_validate({"category": "Merchandise", **data["parcel"]})
+
+
 def render_record(record, *, label_only: bool = False):
     data = decrypt(record.snapshot, record.id)
     # The international label uses Latin text. Prefer the sales order when the
@@ -227,12 +234,16 @@ def render_record(record, *, label_only: bool = False):
     if created_at and created_at.tzinfo:
         stamp = created_at.astimezone(ZoneInfo("Asia/Seoul")).strftime("%Y-%m-%d %H:%M")
     return render(
-        Parcel.model_validate(data["parcel"]),
+        saved_parcel(data),
         Sender.model_validate(data["sender"]),
         order_id + "   /   " + data["reference"],
         stamp,
         record.receipt,
         label_only=label_only,
+        postpaid="category" in data["parcel"] and (
+            not record.receipt.get("tracking")
+            or record.receipt.get("prcpaymethcd") == koreapost.POSTPAID
+        ),
     )
 
 
@@ -305,8 +316,12 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     dev = body.mode == "dev"
     creds = settings(db).credentials
     if dev:
-        if not body.confirm or (ident == DEMO and body.parcel != original):
-            raise HTTPException(422, "Подтвердите тестовую передачу. Демо разрешено без правок.")
+        if not body.confirm:
+            raise HTTPException(422, "Подтвердите передачу в тестовый API Korea Post.")
+        if ident == DEMO and (
+            body.parcel != original.model_copy(update=p.options()) or p.export_number
+        ):
+            raise HTTPException(422, "В демо доступны только параметры отправки без номера декларации.")
         if problems := source["blocked"] + validation + creds.missing():
             raise HTTPException(422, "Проверьте поля. " + " · ".join(problems[:15]))
     data = dict(number=source["number"], sender=sender.model_dump(), parcel=p.model_dump())
@@ -350,16 +365,23 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     if dev:
         try:
             receipt = koreapost.apply_dev(creds, p, sender, reference)
-        except koreapost.Rejection as exc:
+        except (koreapost.Rejection, koreapost.ContractError) as exc:
             record = db.get(EmsDocument, record_id)
             record.state = "rejected"
-            record.error = "Korea Post отклонила тест. Код " + str(exc)
+            record.error = (
+                f"Заявка не отправлена. {exc}" if isinstance(exc, koreapost.ContractError)
+                else "Korea Post отклонила тест. Код " + str(exc)
+            )
             db.commit()
             return describe(record)
-        except Exception:
+        except Exception as exc:
             record = db.get(EmsDocument, record_id)
             record.state = "uncertain"
-            record.error = "Ответ EMS не подтверждён. Автоматический повтор отключён."
+            record.error = (
+                "В ответе EMS не подтверждена постоплата 요금후납. Повтор отключён."
+                if isinstance(exc, koreapost.PaymentMismatch)
+                else "Ответ EMS не подтверждён. Автоматический повтор отключён."
+            )
             db.commit()
             return describe(record)
         record = db.get(EmsDocument, record_id)
@@ -370,15 +392,17 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
 
 
 @router.post("/documents/{ident}/regenerate")
-def regenerate(ident: UUID, db: DB, user=Depends(writer)):
+def regenerate(
+    ident: UUID, db: DB, options: ShippingOptions | None = None, user=Depends(writer)
+):
     """Refresh the invoice into a new preview, without creating a postal application."""
     previous = db.get(EmsDocument, str(ident))
     if not previous or previous.state not in ("ready", "saving"):
         raise HTTPException(409, "Сформировать новую версию можно только для готового PDF.")
     invoice_id = UUID(previous.invoice_id)
-    before = Parcel.model_validate(decrypt(previous.snapshot, previous.id)["parcel"])
+    before = saved_parcel(decrypt(previous.snapshot, previous.id))
     source = order(db, invoice_id)
-    p = source["parcel"]
+    p = source["parcel"].model_copy(update=options.model_dump() if options else before.options())
     # A missing region was sometimes supplied by the manager. Keep it only
     # while the destination is unchanged. 1C wins when it supplies a region.
     dest = p.recipient

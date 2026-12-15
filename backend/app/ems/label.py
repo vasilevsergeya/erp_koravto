@@ -191,10 +191,10 @@ class Sheet:
         for y in (384, 396):
             self.line(27.5, y, 248, y)
         for x, title, selected in (
-            (30, "Sample 상품견본", False),
+            (30, "Sample 상품견본", p.category == "Sample"),
             (90, "Gift 선물", False),
-            (131, "Merchandise 상품", True),
-            (210, "수출면장건", False),
+            (131, "Merchandise 상품", p.category == "Merchandise"),
+            (210, "수출면장건", p.export_required),
         ):
             self.checkbox(x, 375, selected)
             self.text(x + 10, 380, title, 5.3, 26 if x == 210 else 47)
@@ -206,7 +206,7 @@ class Sheet:
         self.center(302.5, 387, "보험이용여부,받는사람 전화번호 기재필)", 6, 105)
         self.center(302.5, 401, sender.name, 7, 104)
 
-    def postage(self, p, gross, fee, office):
+    def postage(self, p, gross, fee, office, postpaid):
         self.rect(357, 280, 568, 408)
         self.line(459.5, 280, 459.5, 408)
         for y in (299.5, 316):
@@ -236,7 +236,7 @@ class Sheet:
         self.center(408, 346.5, "요금납부방법 및 기타", 6, 98)
         self.checkbox(371, 349, False)
         self.text(383, 355, "현금수납(     감액 시 표시 )", 6, 73)
-        self.checkbox(371, 358, False)
+        self.checkbox(371, 358, postpaid)
         self.text(383, 364, "요금후납", 6, 65)
         self.center(408, 379, "보험이용여부(음식물, 전자제품 불가)", 6, 98)
         self.center(408, 387, "(Shipping insurance)", 6, 98)
@@ -307,6 +307,7 @@ def draw_label(
     stamp: str,
     receipt: dict,
     country: str,
+    postpaid: bool,
 ):
     sheet = Sheet(canvas)
     track = receipt.get("tracking", "")
@@ -344,7 +345,7 @@ def draw_label(
     sheet.center(503, 105.5, receipt.get("office_code", ""), 8, 124)
     sheet.parties(sender, p, country)
     sheet.customs(p, sender)
-    sheet.postage(p, gross, fee, receipt.get("office", ""))
+    sheet.postage(p, gross, fee, receipt.get("office", ""), postpaid)
     canvas.saveState()
     canvas.setDash(2, 2)
     sheet.line(21, 416, 574, 416)
