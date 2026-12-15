@@ -1,0 +1,422 @@
+"""Private state of the single MOBIS process. All updates run on its event loop."""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import json
+import logging
+import re
+import sqlite3
+import time
+from pathlib import Path
+from urllib.parse import urlsplit, unquote, quote
+
+from .client import MobisClientError, ProxyPool
+from .parser import (
+    MobisSourceError,
+    MobisBlockedError,
+    MobisRateLimitedError,
+    MobisSessionExpiredError,
+    MobisMaintenanceError,
+    parse_price,
+)
+from .config import SUPPORTED_PROXY_SCHEMES
+
+RECHECK = 1800
+CAPACITY = 20
+log = logging.getLogger(__name__)
+
+
+class Conflict(Exception):
+    pass
+
+
+def address(url):
+    u = urlsplit(url)
+    host = u.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{u.scheme}://{host}:{u.port}"
+
+
+def build_url(data, old, hosts):
+    endpoint = data["endpoint"].strip()
+    if "://" not in endpoint:
+        endpoint = "http://" + endpoint
+    u = urlsplit(endpoint)
+    if (
+        u.scheme not in SUPPORTED_PROXY_SCHEMES
+        or u.path not in ("", "/")
+        or u.username is not None
+        or not u.port
+        or not u.hostname
+        or u.query
+        or u.fragment
+    ):
+        raise ValueError()
+    host = u.hostname
+    if host not in hosts and not ipaddress.ip_address(host).is_global:
+        raise ValueError()
+    if not re.fullmatch(r"[a-z0-9.:-]+", host):
+        raise ValueError()
+    password = data.get("password")
+    user = data["username"].strip()
+    if password is None:
+        if old and user and host != urlsplit(old).hostname and urlsplit(old).password:
+            raise Conflict("Для смены хоста введите пароль повторно.")
+        password = unquote(urlsplit(old).password or "") if old and user else ""
+    if not user and password:
+        raise ValueError()
+    if any(ord(c) < 32 for c in user + password):
+        raise ValueError()
+    base = address(endpoint)
+    if not user:
+        return base
+    return base.replace(
+        "://", "://" + quote(user, safe="") + ":" + quote(password, safe="") + "@", 1
+    )
+
+
+def outcome(exc):
+    if exc is None:
+        return "ok"
+    for cls, label in (
+        (asyncio.CancelledError, "interrupted"),
+        (MobisBlockedError, "blocked"),
+        (MobisRateLimitedError, "rate"),
+        (MobisSessionExpiredError, "session"),
+        (MobisMaintenanceError, "maintenance"),
+        (MobisSourceError, "response"),
+        (TimeoutError, "timeout"),
+    ):
+        if isinstance(exc, cls):
+            return label
+    return "timeout" if "Timeout" in str(exc) else "connection"
+
+
+def initial(i, url, rev=1):
+    return dict(
+        id=i + 1,
+        url=url,
+        name=f"Прокси {i + 1:02d}",
+        revision=rev,
+        reason="",
+        since=None,
+        retry_at=None,
+        failures=0,
+        times=[],
+        starts=[],
+        total=0,
+        ok=0,
+        failed=0,
+        interrupted=0,
+        last=None,
+        last_at=None,
+        health=None,
+        checked_at=None,
+        check_ms=None,
+    )
+
+
+class Registry(ProxyPool):
+    def __init__(self, client, path):
+        super().__init__(client.settings)
+        if (
+            len(self.states) != CAPACITY
+            or len(
+                {
+                    (urlsplit(s.proxy).hostname, urlsplit(s.proxy).port)
+                    for s in self.states
+                }
+            )
+            != CAPACITY
+        ):
+            raise ValueError("MOBIS requires 20 different proxies")
+        self.hosts = {urlsplit(s.proxy).hostname for s in self.states}
+        self.client = client
+        self.check_slots = asyncio.Semaphore(3)
+        self.db = sqlite3.connect(path)
+        Path(path).chmod(0o600)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+        PRAGMA journal_mode=WAL;
+        PRAGMA synchronous=NORMAL;
+        CREATE TABLE IF NOT EXISTS pool(id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS alerts(id INTEGER PRIMARY KEY, proxy INTEGER, endpoint TEXT,
+            reason TEXT, created REAL, next REAL DEFAULT 0, attempts INTEGER DEFAULT 0, sent REAL);
+        """)
+        self.rows = []
+        with self.db:
+            for s in self.states:
+                saved = self.db.execute(
+                    "SELECT data FROM pool WHERE id=?", (s.index,)
+                ).fetchone()
+                r = json.loads(saved[0]) if saved else initial(s.index, s.proxy)
+                self.rows.append(r)
+                s.proxy = r["url"]
+                s.disabled = r["reason"]
+                if r.get("revision") is None:
+                    raise ValueError("Invalid registry")
+                if not saved:
+                    self.save(s)
+        self.reindex()
+
+    def reindex(self):
+        self.client._states_by_proxy = {s.proxy: s for s in self.states if s.proxy}
+
+    def save(self, s):
+        self.db.execute(
+            "INSERT OR REPLACE INTO pool VALUES(?,?)",
+            (s.index, json.dumps(self.rows[s.index])),
+        )
+
+    def shutdown(self):
+        self.db.close()
+
+    def disable(self, s, reason):
+        r = self.rows[s.index]
+        was_active = not s.disabled
+        s.disabled = r["reason"] = reason
+        now = time.time()
+        r.update(
+            since=now,
+            revision=r["revision"] + 1,
+            retry_at=now + RECHECK if reason in ("five_failures", "slow") else None,
+        )
+        if was_active:
+            self.db.execute(
+                "INSERT INTO alerts(proxy,endpoint,reason,created) VALUES(?,?,?,?)",
+                (r["id"], address(r["url"]), reason, now),
+            )
+
+    def enable(self, s):
+        r = self.rows[s.index]
+        s.disabled = ""
+        s.failures = 0
+        r.update(
+            reason="",
+            since=None,
+            revision=r["revision"] + 1,
+            retry_at=None,
+            failures=0,
+            window=[],
+        )
+
+    def snapshot(self):
+        now = time.time()
+        result = []
+        for s, r in zip(self.states, self.rows):
+            if not s.proxy:
+                continue
+            u = urlsplit(s.proxy)
+            t = r["times"]
+            result.append(
+                {
+                    k: v
+                    for k, v in r.items()
+                    if k not in ("url", "times", "window", "starts")
+                }
+                | dict(
+                    endpoint=address(s.proxy),
+                    username=unquote(u.username or ""),
+                    has_password=bool(u.password),
+                    busy=s.busy,
+                    per_minute=sum(x > now - 60 for x in r["starts"]),
+                    average_ms=round(sum(t) / len(t)) if t else None,
+                    samples=len(t),
+                )
+            )
+        pending = self.db.execute(
+            "SELECT COUNT(*) FROM alerts WHERE sent IS NULL"
+        ).fetchone()[0]
+        return dict(proxies=result, capacity=CAPACITY, pending=pending)
+
+    def start(self, s):
+        r = self.rows[s.index]
+        now = time.time()
+        r["starts"] = [x for x in r["starts"] if x > now - 60] + [now]
+
+    async def acquire(self, attempted):
+        s = await super().acquire(attempted)
+        self.start(s)
+        return s
+
+    async def release(self, s, elapsed, error):
+        # Record before releasing the slot. There is only one operation per slot.
+        r = self.rows[s.index]
+        code = outcome(error)
+        ms = round(elapsed * 1000)
+        r.update(last=code, last_at=time.time(), total=r["total"] + 1)
+        if code == "interrupted":
+            r["interrupted"] += 1
+        else:
+            r["ok" if code == "ok" else "failed"] += 1
+            r["times"] = (r["times"] + [ms])[-20:]
+        try:
+            with self.db:
+                if not s.disabled and code != "interrupted":
+                    r["failures"] = 0 if code == "ok" else r["failures"] + 1
+                    r["window"] = (r.get("window", []) + [ms])[-5:]
+                    if r["failures"] >= 5:
+                        self.disable(s, "five_failures")
+                    elif sum(v >= 6000 for v in r["window"]) >= 3:
+                        self.disable(s, "slow")
+                self.save(s)
+        finally:
+            async with self.condition:
+                s.busy = False
+                s.available_at = max(
+                    s.available_at,
+                    time.monotonic() + (30 if code in ("blocked", "rate") else 0),
+                )
+                self.condition.notify_all()
+
+    def slot(self, i, revision):
+        if (
+            not 1 <= i <= CAPACITY
+            or not self.states[i - 1].proxy
+            or self.rows[i - 1]["revision"] != revision
+        ):
+            raise Conflict("Запись изменилась. Обновите список.")
+        return self.states[i - 1]
+
+    async def change(self, op, i, data):
+        async with self.condition:
+            if op == "add":
+                s = next((x for x in self.states if not x.proxy), None)
+                if s is None:
+                    raise Conflict(
+                        "Уже настроено 20 прокси. Измените существующую запись."
+                    )
+            else:
+                s = self.slot(i, data["revision"])
+            r = self.rows[s.index]
+            if s.busy and op != "disable":
+                raise Conflict("Прокси занят. Повторите после завершения запроса.")
+            old_client = None
+            with self.db:
+                if op == "enable":
+                    if s.disabled:
+                        self.enable(s)
+                elif op == "disable":
+                    if s.disabled != "manual":
+                        self.disable(s, "manual")
+                elif op == "delete":
+                    self.disable(s, "deleted")
+                    self.rows[s.index] = initial(s.index, None, r["revision"])
+                    self.rows[s.index]["reason"] = "deleted"
+                    old_client = s.client
+                    s.proxy = s.client = None
+                    s.warmed.clear()
+                elif op in ("add", "edit"):
+                    url = build_url(data, s.proxy, self.hosts)
+                    a = urlsplit(url)
+                    if any(
+                        x != s
+                        and x.proxy
+                        and (urlsplit(x.proxy).hostname, urlsplit(x.proxy).port)
+                        == (a.hostname, a.port)
+                        for x in self.states
+                    ):
+                        raise Conflict("Этот адрес и порт уже используются.")
+                    if s.proxy != url:
+                        old_client = s.client
+                        s.client = None
+                        s.warmed.clear()
+                        s.proxy = url
+                        was_manual = s.disabled == "manual"
+                        r = self.rows[s.index] = initial(s.index, url, r["revision"])
+                        s.disabled = r["reason"] = "manual" if was_manual else ""
+                        if was_manual:
+                            r["since"] = time.time()
+                    r.update(
+                        name=data["name"].strip() or f"Прокси {s.index + 1:02d}",
+                        revision=r["revision"] + 1,
+                    )
+                else:
+                    raise ValueError()
+                self.reindex()
+                self.save(s)
+            self.condition.notify_all()
+        if old_client:
+            await old_client.aclose()
+
+    async def check(self, i, revision):
+        async with self.check_slots:
+            async with self.condition:
+                s = self.slot(i, revision)
+                if s.busy:
+                    raise Conflict("Прокси занят.")
+                s.busy = True
+                r = self.rows[s.index]
+                self.start(s)
+            start = time.monotonic()
+            error = None
+            try:
+                # A known query validates the actual catalogue response, not just TCP.
+                async with asyncio.timeout(25):
+                    html = await self.client._get_once(
+                        "/simple_search_partLoad_v2.do",
+                        dict(
+                            pageIndex=1,
+                            hkgb="H",
+                            vtyp="",
+                            catSeq="",
+                            srchType="ptno",
+                            inText="877112K000",
+                        ),
+                        "/simple_search_part.do",
+                        s.proxy,
+                    )
+                    parse_price(html, "877112K000")
+            except asyncio.CancelledError as exc:
+                error = exc
+                raise
+            except (MobisSourceError, MobisClientError, TimeoutError) as exc:
+                error = exc
+                await self.client._discard_client(s)
+            finally:
+                elapsed = time.monotonic() - start
+                r.update(
+                    health=outcome(error),
+                    checked_at=time.time(),
+                    check_ms=round(elapsed * 1000),
+                )
+                if r["revision"] == revision and r["retry_at"]:
+                    if error is None and (s.disabled != "slow" or elapsed < 4):
+                        self.enable(s)
+                    else:
+                        r["retry_at"] = time.time() + RECHECK
+                await self.release(s, elapsed, error)
+            return r["health"]
+
+    async def recover(self):
+        while True:
+            await asyncio.sleep(15)
+            due = [
+                self.check(r["id"], r["revision"])
+                for r in self.rows
+                if r["retry_at"] and r["retry_at"] <= time.time()
+            ]
+            for result in await asyncio.gather(*due, return_exceptions=True):
+                if isinstance(result, Exception) and not isinstance(result, Conflict):
+                    log.error("Proxy recovery failed: %s", type(result).__name__)
+
+    def lease(self):
+        now = time.time()
+        with self.db:
+            row = self.db.execute(
+                "SELECT * FROM alerts WHERE sent IS NULL AND next<=? ORDER BY id LIMIT 1",
+                (now,),
+            ).fetchone()
+            if row:
+                self.db.execute(
+                    "UPDATE alerts SET next=?,attempts=attempts+1 WHERE id=?",
+                    (now + min(3600, 120 * 2 ** min(5, row["attempts"])), row["id"]),
+                )
+                return dict(row)
+
+    def acknowledge(self, i):
+        with self.db:
+            self.db.execute("UPDATE alerts SET sent=? WHERE id=?", (time.time(), i))
