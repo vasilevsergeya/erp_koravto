@@ -22,6 +22,7 @@ import {
 import { useTranslation } from "react-i18next";
 import {
   ChartColumn,
+  ClipboardList,
   CarFront,
   Database,
   ChevronDown,
@@ -48,6 +49,7 @@ import "@mantine/core/styles.css";
 import "./i18n";
 import "./style.css";
 import { CatalogModels, Nomenclature, NomenclatureCount } from "./Nomenclature";
+import { OnecOrders } from "./OnecOrders";
 import { Ems } from "./Ems";
 import { StoreAdmin } from "./StoreAdmin";
 import { ShopifyCheckouts } from "./ShopifyCheckouts";
@@ -652,6 +654,7 @@ const databasePages = [
 function workspacePage() {
   const catalogPage = databasePages.find(item => item.path === location.pathname);
   if (catalogPage) return catalogPage.id;
+  if (location.pathname === "/orders") return "onecOrders";
   if (location.pathname === "/store/ems") return "storeEms";
   if (location.pathname === "/store/orders") return "storeOrders";
   if (location.pathname === "/store/settings") return "storeSettings";
@@ -676,7 +679,9 @@ function Workspace({
 }) {
   const { t } = useTranslation();
   const [requestedPage, setPage] = useState(workspacePage);
-  const page = requestedPage === "salesSummary" && user.role !== "admin" ? "inbox" : requestedPage;
+  const canReadOrders = user.role === "admin" || user.role === "manager";
+  const page = (requestedPage === "salesSummary" && user.role !== "admin") ||
+    (requestedPage === "onecOrders" && !canReadOrders) ? "inbox" : requestedPage;
   const integration = useQuery({
     queryKey: ["integration-health"],
     queryFn: () =>
@@ -870,6 +875,7 @@ function Workspace({
     { id: "inbox", icon: MessageSquare },
     { id: "mail", icon: Mail },
     { id: "boards", icon: LayoutDashboard },
+    ...(canReadOrders ? [{ id: "onecOrders", icon: ClipboardList }] : []),
     { id: "shopifyCheckouts", icon: ShoppingCart },
     { id: "databaseMenu", icon: Database },
     { id: "customers", icon: Users },
@@ -962,7 +968,7 @@ function Workspace({
                 history.pushState(
                   {},
                   "",
-                  p.id === "assistantTraining" ? "/assistant-training" : p.id === "shopifyCheckouts" ? "/abandoned-checkouts" : p.id === "mail"
+                  p.id === "onecOrders" ? "/orders" : p.id === "assistantTraining" ? "/assistant-training" : p.id === "shopifyCheckouts" ? "/abandoned-checkouts" : p.id === "mail"
                     ? "/mail"
                     : p.id === "customers"
                       ? "/customers"
@@ -1087,6 +1093,8 @@ function Workspace({
           )}
           {page === "inbox" || page === "mail" ? (
             <Inbox key={page} user={user} mail={page === "mail"} />
+          ) : page === "onecOrders" ? (
+            <OnecOrders />
           ) : page === "storeEms" ? (
             <Ems admin={user.role==="admin"}/>
           ) : page === "storeOrders" || (page === "storeSettings" && user.role==="admin") ? (

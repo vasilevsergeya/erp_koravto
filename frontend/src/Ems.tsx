@@ -137,7 +137,18 @@ function AddressFields<T extends Address>({
   );
 }
 
-export function Ems({ admin }: { admin: boolean }) {
+const documentsPath = (id?: string) =>
+  endpoint + "/documents" + (id ? "?invoice_id=" + id : "");
+async function readInvoice(id: string) {
+  const result = await api<Invoice>(endpoint + "/invoices/" + id);
+  if (result.id !== id) throw new Error("Не совпадает идентификатор накладной.");
+  return {
+    ...result,
+    originalOrigins: result.parcel.items.map((row) => row.origin),
+  };
+}
+
+export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }) {
   const [cfg, setCfg] = useState<Config>(),
     [configOpen, setConfigOpen] = useState(false),
     [secrets, setSecrets] = useState<Record<string, string>>({});
@@ -162,38 +173,29 @@ export function Ems({ admin }: { admin: boolean }) {
     }
   };
   const recent = async (id?: string) =>
-    setDocs(
-      await api<Doc[]>(
-        endpoint + "/documents" + (id ? "?invoice_id=" + id : ""),
-      ),
-    );
+    setDocs(await api<Doc[]>(documentsPath(invoiceId ?? id)));
   useEffect(() => {
     let mounted = true;
-    Promise.all([
-      api<Config>(endpoint + "/settings"),
-      api<Doc[]>(endpoint + "/documents"),
-    ])
-      .then(([c, d]) => {
-        if (mounted) {
-          setCfg(c);
-          setDocs(d);
-        }
-      })
-      .catch((e) => {
-        if (mounted) setError(e.message);
-      });
+    setBusy(true);
+    const report = (e: Error) => {
+      if (mounted) setError(e.message);
+    };
+    void Promise.all([
+      api<Config>(endpoint + "/settings")
+        .then((c) => { if (mounted) setCfg(c); }).catch(report),
+      api<Doc[]>(documentsPath(invoiceId))
+        .then((d) => { if (mounted) setDocs(d); }).catch(report),
+      invoiceId && readInvoice(invoiceId)
+        .then((v) => { if (mounted) setInvoice(v); }).catch(report),
+    ]).finally(() => { if (mounted) setBusy(false); });
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [invoiceId]);
   const open = async (id: string) => {
     setInvoice(undefined);
     setDocs([]);
-    const result = await api<Invoice>(endpoint + "/invoices/" + id);
-    setInvoice({
-      ...result,
-      originalOrigins: result.parcel.items.map((row) => row.origin),
-    });
+    setInvoice(await readInvoice(id));
     await recent(id);
   };
   const p = invoice?.parcel;
@@ -324,7 +326,7 @@ export function Ems({ admin }: { admin: boolean }) {
             </Button>
           </form>
         )}
-        <form
+        {!invoiceId && <form
           className="ems-search"
           onSubmit={(e) => {
             e.preventDefault();
@@ -390,7 +392,7 @@ export function Ems({ admin }: { admin: boolean }) {
           >
             Все PDF
           </Button>
-        </form>
+        </form>}
         {matches?.length === 0 && (
           <p>Накладная не найдена. Проверьте полный номер с префиксом.</p>
         )}
@@ -617,7 +619,7 @@ export function Ems({ admin }: { admin: boolean }) {
         <div className="ems-section">
           <Group justify="space-between">
             <h3>
-              {invoice ? "Документы накладной" : "Последние документы EMS"}
+              {invoiceId || invoice ? "Документы накладной" : "Последние документы EMS"}
             </h3>
             <Button
               size="compact-xs"

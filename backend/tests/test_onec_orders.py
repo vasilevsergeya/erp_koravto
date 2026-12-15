@@ -1,0 +1,176 @@
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.api import onec_orders as orders
+from app.api.auth import current_user
+from app.core.db import get_db
+
+url = "/api/onec-orders"
+
+
+def row():
+    return dict(
+        id=str(uuid4()),
+        number="INV-1",
+        channel="123",
+        date="2026-02-01T10:11:12",
+        client="Example",
+        client_code="TEST",
+        project="Online",
+        amount="103.41",
+        currency="978",
+        currency_name="EUR",
+        country="DE",
+        country_name="Germany",
+        status="",
+    )
+
+
+def detail():
+    return dict(
+        **row(),
+        posted=True,
+        closed=True,
+        returns=False,
+        carrier="Post",
+        tracking="track",
+        weight_kg=None,
+        length=0,
+        width=0,
+        height=0,
+        company="",
+        payment="",
+        recipient=dict(
+            name="Example", street="", city="", region="", postal="", email="", phone=""
+        ),
+        items=[
+            dict(
+                part="A",
+                kind="",
+                kind_name="",
+                description="Filter",
+                qty="1.5",
+                price="2.00",
+                amount="3.00",
+                weight_kg=None,
+                hs="",
+                origin="KR",
+            )
+        ]
+        * 101,
+        shipping="0.41",
+        discount=0,
+        extra=0,
+        refunded=0,
+        comment="",
+        client_comment="",
+    )
+
+
+@pytest.fixture
+def client():
+    app = FastAPI()
+    app.include_router(orders.router)
+    app.dependency_overrides[get_db] = lambda: Mock()
+    app.dependency_overrides[current_user] = lambda: SimpleNamespace(role="manager")
+    with TestClient(app) as c:
+        yield c
+
+
+def test_access(client):
+    with patch.object(orders, "fetch") as fetch:
+        client.app.dependency_overrides[current_user] = lambda: SimpleNamespace(role="staff")
+        assert client.get(url).status_code == 403
+        assert client.get(f"{url}/{uuid4()}").status_code == 403
+        del client.app.dependency_overrides[current_user]
+        assert client.get(url).status_code == 401
+        fetch.assert_not_called()
+
+
+def test_paging_and_exact_amounts(client):
+    a, b = row(), row()
+    with patch.object(
+        orders,
+        "fetch",
+        return_value=dict(
+            page=2,
+            page_size=2,
+            total=4,
+            orders=[a, b],
+        ),
+    ) as fetch:
+        data = client.get(url, params={"page": 2, "page_size": 2, "q": "  123  "}).json()
+        assert fetch.call_args.args[1] == {"page": 2, "page_size": 2, "q": "123"}
+        assert data["total"] == 4 and [x["id"] for x in data["orders"]] == [a["id"], b["id"]]
+        assert data["orders"][0]["amount"] == "103.41"
+        assert client.get(url).status_code == 502
+        fetch.return_value = dict(page=1, page_size=25, total=2, orders=[a, a])
+        assert client.get(url).status_code == 502
+        fetch.return_value = dict(page=1, page_size=25, total=0, orders=[])
+        assert client.get(url).json()["total"] == 0
+
+
+@pytest.mark.parametrize("query", ["page=0", "page_size=0", "page_size=101", "q=" + "a" * 101])
+def test_bad_page(client, query):
+    with patch.object(orders, "fetch") as fetch:
+        assert client.get(url + "?" + query).status_code == 422
+        fetch.assert_not_called()
+
+
+def test_detail_independent_of_ems_restrictions(client):
+    client.app.dependency_overrides[current_user] = lambda: SimpleNamespace(role="admin")
+    record = detail()
+    with patch.object(orders, "fetch", return_value=record) as fetch:
+        data = client.get(url + "/" + record["id"]).json()
+        assert fetch.call_args.args[1] == {"id": record["id"]}
+        assert len(data["items"]) == 101 and data["items"][0]["qty"] == "1.5"
+        assert data["currency_name"] == "EUR" and data["shipping"] == "0.41"
+        assert client.get(f"{url}/{uuid4()}").status_code == 502
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "expected"),
+    [
+        (404, "invoice_not_found", 404),
+        (404, "unknown_method", 503),
+        (403, "forbidden", 403),
+        (500, "internal_error", 502),
+        (200, "bad_data", 502),
+    ],
+)
+def test_upstream_errors_are_safe(client, status, code, expected, monkeypatch):
+    def reply(request):
+        assert request.method == "GET" and request.url.path == "/base/hs/koravto/orders"
+        return httpx.Response(status, json={"error": code, "test": "private-value"})
+
+    cls = httpx.Client
+    monkeypatch.setattr(
+        orders, "connection_settings", lambda db: (("https://example.test/base", "u", "p"), None)
+    )
+    monkeypatch.setattr(
+        orders.httpx, "Client", lambda **kw: cls(transport=httpx.MockTransport(reply), **kw)
+    )
+    response = client.get(f"{url}/{uuid4()}")
+    assert response.status_code == expected
+    assert "private-value" not in response.text
+
+
+def test_literal_spaces_and_plus_in_customer_search(client, monkeypatch):
+    def reply(request):
+        assert request.url.query == b"page=1&page_size=25&q=Example%20Buyer%20%2B%20Co"
+        return httpx.Response(200, json=dict(page=1, page_size=25, total=0, orders=[]))
+
+    cls = httpx.Client
+    monkeypatch.setattr(
+        orders, "connection_settings", lambda db: (("https://example.test/base", "u", "p"), None)
+    )
+    monkeypatch.setattr(
+        orders.httpx, "Client", lambda **kw: cls(transport=httpx.MockTransport(reply), **kw)
+    )
+    assert client.get(url, params={"q": "Example Buyer + Co"}).status_code == 200
