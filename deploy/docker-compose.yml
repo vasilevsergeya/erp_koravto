@@ -43,8 +43,11 @@ services:
     image: koravto-crm-api:${CRM_RELEASE:-current}
     build: ../backend
     mem_limit: 384m
-    environment: *app-env
+    environment:
+      <<: *app-env
+      MOBIS_ALERT_TO: ${MOBIS_ALERT_TO:-}
     volumes:
+      - ../data/mobis-pool/admin:/run/mobis-admin:ro
       - ../data/files:/data/files
       - ../data/logs/app:/var/log/crm
       - ../data/bootstrap:/run/bootstrap
@@ -106,6 +109,7 @@ services:
     image: koravto-crm-mobis:${PARTS_RELEASE:-current}
     build: ../integrations/parts/mobis
     environment:
+      MOBIS_POOL_DIR: /var/lib/mobis
       ERP_MOBIS_PRICING_URL: http://api:8000/internal/parts-pricing/mobis
     mem_limit: 128m
     cpus: 0.5
@@ -114,6 +118,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     volumes:
+      - ../data/mobis-pool:/var/lib/mobis
       - ../data/secrets/parts/mobis.ini:/run/config/mobis.ini:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]

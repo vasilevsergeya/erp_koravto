@@ -68,3 +68,6 @@ i18n.addResourceBundle("en", "translation", {
   salesEmpty: "No sales for the selected period and channel.", salesTotal: "Sales for the period",
   salesDocuments: "Invoices", salesPrevious: "Previous bars", salesNext: "Next bars",
 }, true, true);
+
+i18n.addResourceBundle("ru","translation",{administration:"Администрирование",proxies:"Прокси"},true,true);
+i18n.addResourceBundle("en","translation",{administration:"Administration",proxies:"Proxies"},true,true);

@@ -28,6 +28,7 @@ from app.api import (
     onec_orders,
     notifications,
     parts_pricing,
+    proxies,
     quick_replies,
     sales_report,
     reply_templates,
@@ -53,8 +54,13 @@ log = logging.getLogger("crm")
 @asynccontextmanager
 async def lifespan(app):
     configure_logging("api")
-    yield
-    engine.dispose()
+    alerts = asyncio.create_task(proxies.alert_loop())
+    try:
+        yield
+    finally:
+        alerts.cancel()
+        await asyncio.gather(alerts, return_exceptions=True)
+        engine.dispose()
 
 
 app = FastAPI(
@@ -72,6 +78,7 @@ for router in (
     auth.router,
     settings.router,
     parts_pricing.router,
+    proxies.router,
     webhooks.router,
     inbox.router,
     korean_parts_checkouts.router,
