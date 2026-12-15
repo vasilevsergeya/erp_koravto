@@ -14,7 +14,6 @@ from langdetect.lang_detect_exception import LangDetectException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select, update
 
-from app.services.reply_templates import has_unfilled
 from app.core.db import SessionLocal
 from app.core.settings import get_setting, pricing_expression
 from app.integrations.openai import AIError, OpenAIAdapter, output_json
@@ -50,6 +49,7 @@ from app.services.dialog_languages import manager_language, neutral_greeting
 from app.services.onec_customers import customer_snapshot
 from app.services.outbox import emit
 from app.services.parts_pricing import SaleFormula
+from app.services.reply_templates import has_unfilled
 
 DetectorFactory.seed = 0
 
@@ -170,6 +170,9 @@ def enqueue_draft(db, inbound, *, manual=False):
 
 def queue_inbound(db, conversation_id):
     # A late arrival changes the block even when the most recent message stays the same.
+    if db.get(Conversation, conversation_id).chat_type == "email" and not settings(db).auto_prepare_email:
+        supersede(db, conversation_id)
+        return None
     inbound = latest_inbound(db, conversation_id)
     return enqueue_draft(db, inbound)
 
@@ -639,6 +642,10 @@ async def process_draft(ctx, draft_id):
             return
         key = get_setting(db, "openai.api_key", "")
         manual_requested = draft.policy.get("manual_requested", False)
+        if conversation.chat_type == "email" and not cfg.auto_prepare_email and not manual_requested:
+            draft.state, draft.decision = "disabled", "superseded"
+            db.commit()
+            return
         if not cfg.enabled or conversation.ai_mode == "off" or not key:
             from app.services.sales_script import general_approved
 
@@ -672,8 +679,8 @@ async def process_draft(ctx, draft_id):
         adapter = OpenAIAdapter.billed(key, draft_id=draft_id)
         result = await assemble(adapter, cfg, context, checking=checking)
         reading = context["manager_language"]
-        from app.services.translations import translate_text
         from app.services.translation_values import changed
+        from app.services.translations import translate_text
 
         original = result["text"]
         original_language = result["language"]

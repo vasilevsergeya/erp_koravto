@@ -92,6 +92,8 @@ const reasons: Record<string, string> = {
   condition_not_met: "Условия применения шаблона не выполнены",
   too_many_templates: "Подошло больше трёх шаблонов",
   translation_values: "Перевод изменил значения",
+  invoice_request: "Клиент просит счёт. Выставьте счёт и отправьте быстрый ответ T74",
+  waiting_reply: "Клиент ждёт ответа на предыдущее сообщение",
   checking_catalog: "Проверяются данные поставщиков",
   invalid_structured_output: "Модель вернула ответ в неверном формате",
   provider_unavailable: "Сервис модели недоступен",
@@ -137,7 +139,7 @@ type Draft = {
   manager_text: string | null;
   manager_language: string;
   reason: string;
-  policy: { kind?: string; passed?: boolean; reasons?: string[]; manager_note?: string; uncovered?: string;
+  policy: { kind?: string; passed?: boolean; reasons?: string[]; manager_note?: string; price_notes?: string[]; uncovered?: string;
     missing_facts?: string[]; not_found_numbers?: string[]; catalog_error_numbers?: string[];
     suggestions?: string[]; options?: {code:string;text:string}[]; translation_comparison?: {source:string;translation:string};
     basis?: {script_version:number|null;templates:Record<string,number>;rules:Record<string,number>;examples:string[];
@@ -161,7 +163,7 @@ function refresh(query: ReturnType<typeof useQueryClient>) {
 }
 
 function factLabel(kind:string) {
-  const labels:Record<string,string>={extra_markup_krw:"Учтённая доп. наценка, ₩",usd:"Цена USD",name:"Название",available:"Есть у поставщика",found:"Номер в общем каталоге",year:"Год начала выпуска",tracking:"Трек-номер",status:"Результат",price_status:"Проверка цены",stores_status:"Проверка магазинов"};
+  const labels:Record<string,string>={site_usd:"Цена сайта, USD",site_url:"Ссылка на товар",chosen_usd:"Цена ответа, USD",extra_markup_krw:"Учтённая доп. наценка, ₩",usd:"Цена USD",name:"Название",available:"Есть у поставщика",found:"Номер в общем каталоге",year:"Год начала выпуска",tracking:"Трек-номер",status:"Результат",price_status:"Проверка цены",stores_status:"Проверка магазинов"};
   return labels[kind] || kind;
 }
 
@@ -498,7 +500,8 @@ export function DraftPanel({
               </div>
             )}
           {d?.reason === "checking_catalog" && <p>Проверяется каталог поставщиков…</p>}
-          {d?.policy.manager_note && <p>{d.policy.manager_note}</p>}
+          {d?.policy.manager_note && <Alert color="blue" style={{whiteSpace:"pre-line"}}>{d.policy.manager_note}</Alert>}
+          {d?.policy.price_notes?.map(note => <Alert key={note} color="orange">{note}</Alert>)}
           {d?.policy.suggestions?.length ? <p>Подсказки: {d.policy.suggestions.map(code => [code,d.policy.basis?.template_titles?.[code]].filter(Boolean).join(" · ")).join(", ")}</p> : null}
           {d?.policy.options?.map(option => <div key={option.code}>
             <b>{[option.code,d.policy.basis?.template_titles?.[option.code]].filter(Boolean).join(" · ")}</b><p style={{whiteSpace:"pre-wrap"}}>{option.text}</p>
@@ -547,6 +550,7 @@ type Config = {
   summary_model:string;
   tracking_enabled:boolean;
   confirm_draft_value_changes:boolean;
+  auto_prepare_email:boolean;
   auto_prepare_thanks:boolean;
   catalog_year_limit:number;
   catalog_price_limit:number;
@@ -804,6 +808,8 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
       </details>
       <details>
         <summary>Факты и проверка ответа</summary>
+        <Checkbox label="Готовить черновики для писем" checked={c.auto_prepare_email}
+          onChange={(e)=>change("auto_prepare_email",e.currentTarget.checked)}/>
         <Checkbox label="Готовить ответ на благодарность сразу, без кнопки" checked={c.auto_prepare_thanks}
           onChange={(e)=>change("auto_prepare_thanks",e.currentTarget.checked)}/>
         <Checkbox label="Спрашивать, если менеджер изменил числа черновика" checked={c.confirm_draft_value_changes}

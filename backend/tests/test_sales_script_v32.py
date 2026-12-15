@@ -33,8 +33,9 @@ from app.services.sales_drafts import assemble
 from app.services.sales_script import General, Situation, activate, active, save
 from app.services.supplier_facts import CatalogKind, outcome
 from app.services.translation_values import changed
-from tests.sales_acceptance import CARDS, CASES, SCRIPT, fixture
 from tests import test_bilingual_dialogs as bilingual
+from tests.sales_acceptance import CARDS, CASES, SCRIPT, fixture
+from tests.synthetic_mail import mailbox_id
 
 
 def output(data):
@@ -202,6 +203,7 @@ def test_threshold_dotted_number_and_wrong_order():
 @pytest.mark.parametrize("year", [None, ""])
 def test_empty_local_year_keeps_membership(tmp_path, monkeypatch, year):
     import sqlite3
+
     from app.services import parts_pricing
 
     catalog = tmp_path / "catalog.sqlite"
@@ -323,7 +325,7 @@ def test_concurrent_budget_reservation_and_warning():
     with SessionLocal() as db:
         spent = Decimal(db.scalar(select(func.coalesce(func.sum(AIUsage.cost_usd), 0))))
         who = uid()
-        db.add(User(id=who, email=who + "@example.invalid", role="admin", password_hash="unused"))
+        db.add(User(id=who, email=mailbox_id(), role="admin", password_hash=uid()))
         db.commit()
     body = {"model": "synthetic", "max_output_tokens": 1000, "input": "one"}
     cfg = AIConfig(monthly_limit=float(spent + Decimal(".0015")), rates={"synthetic": [0, 1]})
@@ -364,8 +366,8 @@ def test_concurrent_budget_reservation_and_warning():
 class TestSyntheticDialog:
     @pytest.mark.parametrize("channel", ["whatsapp", "email"])
     def test_manual_card_language_and_reading_failure(self, channel):
-        from app.services import ai
         from app.models import Customer
+        from app.services import ai
 
         setup = bilingual.BilingualAcceptance("runTest")
         setup.setUp()
@@ -375,6 +377,8 @@ class TestSyntheticDialog:
                 row.state = "queued"
                 c = db.get(Conversation, setup.cid)
                 c.chat_type, c.assignee_id = channel, setup.user
+                if channel == "email":
+                    row.policy = {"manual_requested": True}
                 db.get(Customer, setup.customer).translation_client_language = "de"
                 activate(db, "general", 1, None)
 
@@ -395,7 +399,7 @@ class TestSyntheticDialog:
                 }
 
             with (
-                patch("app.services.ai.get_setting", return_value="synthetic-key"),
+                patch("app.services.ai.get_setting", return_value=uid()),
                 patch("app.services.sales_drafts.assemble", new=template),
                 patch("app.services.translations.translate_text", new=translate),
             ):
@@ -445,12 +449,12 @@ class TestSyntheticDialog:
         from email import policy
         from email.parser import BytesParser
 
-        from app.services import ai
         from app.models import Customer
+        from app.services import ai
 
         setup = bilingual.BilingualAcceptance("runTest")
         setup.setUp()
-        sender = "Zoë Kim"
+        sender = "É-" + uid()[:6]
         signoff = f"Best regards, {sender} CRDI.ONLINE\n"
         footer = "Sales team\nContact us by email." if reading == "en" else ""
         translations = {
@@ -474,11 +478,13 @@ class TestSyntheticDialog:
                 db.get(User, setup.user).manager_language = reading
                 db.get(Conversation, setup.cid).assignee_id = setup.user
                 db.get(Conversation, setup.cid).chat_type = channel
+                if channel == "email":
+                    row.policy = {"manual_requested": True}
                 actor = db.get(User, setup.other)
                 actor.display_name, actor.manager_language, actor.mail_signature = sender, reading, footer
                 card = db.scalar(select(QuickReply).where(QuickReply.template_code == "T26"))
-                canonical = card.body.replace("[AMOUNT]", "25").replace("Hello!", "Hello Synthetic!")
                 customer = db.get(Customer, setup.customer)
+                canonical = card.body.replace("[AMOUNT]", "25").replace("Hello!", f"Hello {customer.name}!")
                 customer.name_manual = True
                 customer.translation_client_language, customer.translate_outgoing = client, False
                 activate(db, "general", 1, None)
@@ -521,8 +527,8 @@ class TestSyntheticDialog:
                     msg = db.get(Message, reply.json()["id"])
                     assert msg.delivery_target_language == target and msg.author_id == setup.other
                     assert db.get(AIDraft, setup.did).body == canonical
-                from app.services.outbox import deliver_message
                 from app.integrations.mail_delivery import reply_message
+                from app.services.outbox import deliver_message
 
                 wire = []
 
@@ -532,7 +538,7 @@ class TestSyntheticDialog:
 
                 async def mail(_credential, _channel, _to, message_id, parent, text, _file):
                     letter = reply_message(
-                        "a@example.invalid", "b@example.invalid", message_id, parent, text
+                        mailbox_id(), mailbox_id(), message_id, parent, text
                     )
                     received = BytesParser(policy=policy.default).parsebytes(letter.as_bytes())
                     wire.append(received.get_content())
@@ -555,7 +561,7 @@ class TestSyntheticDialog:
                 assert delivered.count(signoff) == 1
                 if target == "en":
                     quick = setup.other_client.post("/api/reply-templates/T26/render", json={
-                        "version": 2, "conversation_id": setup.cid, "values": {"amount": "25"},
+                        "version": 3, "conversation_id": setup.cid, "values": {"amount": "25"},
                     })
                     assert quick.status_code == 200
                     assert delivered == quick.json()["text"] + mail_footer
@@ -564,7 +570,7 @@ class TestSyntheticDialog:
         finally:
             setup.tearDown()
 
-    @pytest.mark.parametrize("key", ["", "synthetic-key"], ids=["without_key", "with_key"])
+    @pytest.mark.parametrize("key", ["", uid()], ids=["without_key", "with_key"])
     def test_unapproved_script_does_not_escalate_photo(self, key):
         from app.services import ai
 
@@ -618,7 +624,7 @@ class TestSyntheticDialog:
                 return await assemble(a, c, x, lookup=lookup, checking=checking)
 
             with (
-                patch("app.services.ai.get_setting", return_value="synthetic-key"),
+                patch("app.services.ai.get_setting", return_value=uid()),
                 patch("app.services.sales_drafts.collect", return_value=ctx),
                 patch("app.integrations.openai.OpenAIAdapter.billed", return_value=model),
                 patch("app.services.sales_drafts.assemble", new=using_fixture),
@@ -661,7 +667,7 @@ class TestSyntheticDialog:
                         db.get(Conversation, fixture_case.cid).human_reason
                         == "запросить поставщиков: 97133L1100"
                     )
-                with patch("app.api.ai.get_setting", return_value="synthetic-key"):
+                with patch("app.api.ai.get_setting", return_value=uid()):
                     refreshed = fixture_case.client.post(
                         "/api/conversations/" + fixture_case.cid + "/draft/regenerate"
                     )

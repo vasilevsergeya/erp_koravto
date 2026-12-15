@@ -1,0 +1,397 @@
+[
+ {
+  "code": "T01",
+  "body": "Hello!\n\nThank you for contacting us.\n\nWe are currently processing your order #[ORDER NUMBER].\n\nMost genuine Hyundai/Kia parts are ordered directly from Hyundai Mobis Korea after the order is placed.\n\nNormally, it takes approximately 5–10 business days for the parts to arrive at our warehouse. Rare parts can take longer.\n\nThe delivery time shown at checkout starts on the day we ship, not on the day of the order.\n\nWe will ship your order as soon as all items arrive and send you the tracking number after dispatch. If any item is delayed, we will let you know.\n"
+ },
+ {
+  "code": "T02",
+  "body": "Hello!\n\nThank you for your patience.\n\nYour order #[ORDER NUMBER] is almost complete. We are currently waiting for the last item:\n[PART NUMBER]\n\nOur supplier expects to deliver it approximately [DATE / WITHIN X BUSINESS DAYS]. We plan to ship your order [today / tomorrow / on Monday], provided the part arrives as expected. We will let you know if this date changes.\n\nOnce your order is dispatched, we will send you the tracking number.\n\nIf you would prefer to receive the ready items first, please let us know and we will check the cost of a separate parcel.\n\nWe apologize for the delay and appreciate your patience and understanding.\n"
+ },
+ {
+  "code": "T03",
+  "body": "Hello!\n\nWe apologize for the delay with your order #[ORDER NUMBER].\n\nWe have not yet received [PART NUMBER] from Hyundai Mobis Korea, and the supplier has not confirmed a delivery date.\n\nWe will check with the supplier again and send you an update by [DATE], even if there is no news yet.\n\nIf Mobis cannot supply this part, we will offer to purchase it for you from a regional dealer, if one still has it in stock, or to refund this item in full.\n"
+ },
+ {
+  "code": "T04",
+  "body": "Hello!\n\nWe checked the availability of [PART NUMBER].\n\nUnfortunately, it is not available at the main Hyundai Mobis warehouse. Since this is a part for an older vehicle, availability in Korea is very limited.\n\nWe will check with our suppliers in Korea whether any stock remains.\n\nWe will write to you here with the result within 2 business days.\n"
+ },
+ {
+  "code": "T05",
+  "body": "Hello!\n\nThis part is no longer available from the main Hyundai Mobis warehouse, but we found possible stock at a regional dealer.\n\nWe can try to purchase it for you with an additional charge of USD 30 per part for regional purchasing and domestic logistics. Availability is not guaranteed until the dealer confirms it.\n\nPlease allow approximately 4–12 business days for processing.\n\nCould you please confirm whether you agree to the additional USD 30 per part? Once confirmed, we will send you a payment request and proceed.\n"
+ },
+ {
+  "code": "T06",
+  "body": "Hello!\n\nWe checked [PART NUMBER] with Hyundai Mobis Korea.\n\nUnfortunately, this part is discontinued and no longer in production.\n\nWe will check with our suppliers in Korea whether any old stock remains, but we cannot promise that we will find it.\n\nWe will write to you here with the result within 2 business days.\n"
+ },
+ {
+  "code": "T07",
+  "body": "Hello!\n\n[PART NUMBER] is not physically in our warehouse at the moment.\n\nWe normally purchase genuine Hyundai/Kia parts directly from Hyundai Mobis Korea after receiving the customer's order.\n\nIf available from Mobis, it normally takes approximately 5–10 business days to receive the part.\n\nOnce received, we will inspect, pack and ship it.\n\nIf you would like, we can check the current supply status and price before you order.\n"
+ },
+ {
+  "code": "T08",
+  "body": "Hello!\n\nThank you for checking with us before placing your order.\n\nAt the moment, [PART NUMBER] is not physically available in our warehouse.\n\nWe source genuine parts directly from Hyundai Mobis Korea, so we do not want to incorrectly confirm immediate availability before receiving the part.\n\nWe can check its current supply status and approximate preparation time.\n\nIf Mobis cannot supply the part after you order, we will refund its cost in full.\n"
+ },
+ {
+  "code": "T09",
+  "body": "Hello!\n\nSince the part is not currently at our warehouse, unfortunately we cannot provide an actual photo yet.\n\nOnce we receive it from Hyundai Mobis Korea, we can take a photo of the part and genuine Mobis label before shipment.\n\nThe genuine Hyundai/Kia Mobis parts we supply are new original OEM parts.\n"
+ },
+ {
+  "code": "T10",
+  "body": "Hello!\n\nDue to current customs requirements for shipments to the USA, we are currently unable to use our regular shipping methods.\n\nWe can ship your order via EMS Korea Post.\n\nAdditional charges:\n• 15% of the order value\n• USD 10 customs documentation fee per part number\n\nEMS delivery may also take longer.\n\nIf you agree, please confirm. Otherwise, we can cancel the order and issue a full refund.\n"
+ },
+ {
+  "code": "T11",
+  "body": "Hello!\n\nBefore shipment, we need your confirmation regarding import duties and customs charges.\n\nThe recipient may be required to pay import duties, taxes and customs clearance fees upon arrival.\n\nPlease confirm that you understand and agree to pay any applicable customs charges.\n\nOnce confirmed, we can proceed with shipment.\n"
+ },
+ {
+  "code": "T12",
+  "body": "Hello!\n\nWe can offer shipment via EMS Korea Post with prepaid customs charges.\n\nWe will calculate the applicable amount in advance and send you a separate PayPal invoice.\n\nOnce the additional invoice is paid, we will proceed with shipment.\n"
+ },
+ {
+  "code": "T13",
+  "body": "Hello!\n\nWe have received and packed your parts. Unfortunately, the volumetric weight of the parcel is significantly higher than the estimate used at checkout.\n\nPacked dimensions: [L × W × H cm]\n\nThe shipping cost shown at checkout is an estimate, and the final cost depends on the actual packed size and weight (Terms of Service, section 4). Therefore, an additional shipping payment of USD [AMOUNT] is required.\n\nWe will send you a separate PayPal invoice and ship the order once it is paid.\n\nWe packed the order as compactly as possible. If you would like, we can also check a more economical shipping method.\n\nWe apologize for the inconvenience.\n"
+ },
+ {
+  "code": "T14",
+  "body": "Hello!\n\nThe shipping cost shown at checkout is an estimate.\n\nWe will first receive all parts and pack them together as compactly as possible.\n\nOnce the complete order is packed, we will measure the final dimensions and weight and confirm the actual shipping cost. If it differs from the estimate, we will tell you before shipping.\n\nWe will do our best to keep the shipping cost as low as possible.\n"
+ },
+ {
+  "code": "T15",
+  "body": "Hello!\n\nWe have not purchased/received these parts yet, so unfortunately we cannot confirm the exact packed weight at this stage.\n\nOnce the parts arrive and are packed, we will provide the actual weight, dimensions and accurate shipping options.\n\nReceiving the parts normally takes up to 10 business days.\n"
+ },
+ {
+  "code": "T16",
+  "body": "You can proceed with payment for the parts first.\n\nWhile we are waiting for them to arrive, you can decide which shipping method you prefer.\n\nOnce all parts arrive, we will pack them, confirm the exact weight and dimensions, and provide the available shipping options.\n"
+ },
+ {
+  "code": "T17",
+  "body": "Hello!\n\nGood news — we have received [PART NUMBER] at our warehouse.\n\nYour order is now ready for packing and shipment.\n\nWe expect to dispatch it [today / tomorrow / on Monday] and will send you the tracking number once registered.\n\nThank you for your patience!\n"
+ },
+ {
+  "code": "T18",
+  "body": "Hello!\n\nUnfortunately, we still have not received the part from our regular supplier.\n\nTo avoid further delay, we have decided to purchase it directly from a regional store ourselves.\n\nWe plan to ship your order [today / tomorrow / on Monday].\n\nWe sincerely apologize for the delay and appreciate your patience.\n"
+ },
+ {
+  "code": "T19",
+  "body": "Hello!\n\nGood news! Your order #[ORDER NUMBER] has been shipped.\n\nTracking number: [TRACKING NUMBER]\n\nYou can use this number to follow the shipment status. Please note that the delivery time may vary depending on customs clearance and the local delivery service in your country.\n\nThank you for your patience and for choosing CRDI.ONLINE!\n"
+ },
+ {
+  "code": "T20",
+  "body": "Hello!\n\nWe noticed that your shipment has been returned to Korea.\n\nWe are checking with the carrier to determine the exact reason.\n\nCould you please confirm whether you received any notification, call, email or customs notice regarding the shipment?\n\nOnce we receive clarification, we will contact you with the available options.\n"
+ },
+ {
+  "code": "T21",
+  "body": "Hello!\n\nWe received your cancellation request.\n\nMost parts are ordered specially for each customer, and once our supplier has purchased or dispatched them, they cannot be returned. So before confirming the cancellation, we need to check the current status of your parts with the supplier.\n\nWe will check and reply to you within 2 business days with what can be cancelled and refunded.\n"
+ },
+ {
+  "code": "T22",
+  "body": "Hello!\n\nYour order #[ORDER NUMBER] has been cancelled as requested.\n\nWe have also processed a full refund.\n\nDepending on PayPal, your bank or payment method, it may take several business days for the funds to appear.\n\nWe apologize that we could not complete your order.\n"
+ },
+ {
+  "code": "T23",
+  "body": "Hello!\n\nRegarding order #[ORDER NUMBER], a PayPal case has been opened for this transaction.\n\nAs the payment is under dispute, we cannot continue purchasing or processing the remaining parts.\n\nTherefore, we have cancelled the order and issued a full refund.\n\nThe refund may take some time to appear depending on PayPal and your payment method.\n"
+ },
+ {
+  "code": "T24",
+  "body": "Hello!\n\nAlthough the original order has been cancelled and refunded, some parts have already arrived at our warehouse.\n\nAvailable items:\n• [PART NUMBER] — [DESCRIPTION] — [QTY] pcs\n• [PART NUMBER] — [DESCRIPTION] — [QTY] pcs\n\nIf you are still interested, we can prepare a new invoice only for the available items.\n"
+ },
+ {
+  "code": "T25",
+  "body": "Hello!\n\nWe sincerely apologize for the condition in which the part arrived.\n\nThis is a very rare and discontinued part that we located through a regional Hyundai Mobis dealer.\n\nThe part is new and genuine Hyundai Mobis, but it had been stored for a long period and developed some surface corrosion.\n\nUnfortunately, this was the last available unit we could locate in Korea, so we cannot offer another replacement.\n"
+ },
+ {
+  "code": "T26",
+  "body": "Hello!\n\nWe understand that the condition of the part will require additional work on your side.\n\nAs an apology, we would like to offer a USD [AMOUNT] partial refund/compensation.\n\nPlease send us a PayPal payment request for USD [AMOUNT], and we will process the compensation.\n\nWe sincerely apologize for the inconvenience.\n"
+ },
+ {
+  "code": "T27",
+  "body": "Hello!\n\nUnfortunately, the new genuine [PART NUMBER] is currently unavailable.\n\nHowever, we can offer a used original part for USD [PRICE], excluding shipping.\n\nUsed parts are sold in the condition shown in the photos, so we will send you actual photos before you decide.\n\nIf you are interested, please let us know and we will send the photos and calculate shipping.\n"
+ },
+ {
+  "code": "T29",
+  "body": "Hello!\n\nThank you for the photo.\n\nUnfortunately, we cannot reliably identify the exact OEM part number from the photo alone.\n\nPlease check the old part or its label for a Hyundai/Kia part number and send it to us as text.\n\nIf you cannot find the number, please send your vehicle VIN and the name of the part, and we will look it up in the catalogue.\n\nWe need the exact part number to avoid supplying the wrong item.\n"
+ },
+ {
+  "code": "T30",
+  "body": "Hello!\n\nWe can supply [ENGINE / TRANSMISSION / PART NUMBER] for USD [PRICE], excluding shipping.\n\nThis is a large and heavy item, so international shipping may be expensive.\n\nIf the price is acceptable, please send your full delivery address, city, postal code and country.\n\nWe will check available shipping options and calculate the transportation cost.\n"
+ },
+ {
+  "code": "T31",
+  "body": "Hello!\n\nThank you very much for your order.\n\nWe have received your order and are now checking the availability of the requested parts and their compatibility with your vehicle VIN.\n\nMost parts are ordered from Hyundai Mobis Korea after the order is placed. It normally takes 5–10 business days for them to arrive at our warehouse, and the delivery time shown at checkout starts on the day we ship.\n\nOnce the check is complete, we will contact you with an update on availability, compatibility and expected processing time.\n\nThank you for choosing CRDI.ONLINE.\n"
+ },
+ {
+  "code": "T32",
+  "when": "Запрос детали без VIN и без номера детали. Пустая форма с сайта: поля номера заказа и номера детали не заполнены, другого текста нет",
+  "body": "Hello!\n\nThank you for contacting us.\n\nTo check availability and price, please send us one of the following:\n• your vehicle VIN and the name of the part you need, or\n• the exact OEM part number.\n\nIf possible, please also tell us the vehicle model, year and engine type, and attach a clear photo of the old part or its label.\n\nPlease also let us know your delivery country.\n\nOnce we receive this information, we will check compatibility, availability and price.\n"
+ },
+ {
+  "code": "T33",
+  "body": "Hello!\n\nThank you for your inquiry.\n\nWe can offer this brand-new genuine part:\n[PART NUMBER] — [DESCRIPTION]\nPrice: USD [PRICE], excluding shipping and import duties.\n\nYou can order it on our website: [PRODUCT LINK]\n\nAdd the part to your cart and enter your delivery address at checkout. The website will show the shipping cost before you pay.\n\nWe order the part from our suppliers in Korea after your order, subject to final availability confirmation. It normally takes 5–10 business days to reach our warehouse, and the delivery time starts on the day we ship.\n\nIf you are not sure about the part number, please send us your VIN and we will check it before you order.\n"
+ },
+ {
+  "code": "T34",
+  "body": "Hello!\n\nThank you for your inquiry.\n\n[PART NUMBER] — [DESCRIPTION]\n\nUnfortunately, this part is currently unavailable from our suppliers in South Korea. We sincerely apologize that we cannot supply it at the moment.\n\nHere is what we can still do for you:\n• look for a used original part with the same number: https://korean.parts/p/global?q=[PART NUMBER]\n• check by your VIN whether Mobis lists a replacement part number.\n\nPlease let us know if you would like us to check.\n"
+ },
+ {
+  "code": "T35",
+  "body": "Hello!\n\nThank you for your inquiry.\n\nThe number you sent looks incomplete. A Hyundai/Kia part number usually has 10 characters, for example 28130-D3200. A 5-digit number is only the part group and is not enough to find the exact part.\n\nPlease send us the full part number from the old part or its label.\n\nIf you cannot find it, please send your vehicle VIN and the name of the part, and we will look it up in the catalogue.\n"
+ },
+ {
+  "code": "T36",
+  "body": "Hello!\n\nThank you for your question.\n\nTo check whether the part matches your vehicle, please send us:\n• your vehicle VIN (17 characters);\n• the part number or a link to the part, if you have not sent it yet;\n• if possible, a photo of the label on your old part.\n\nWe will compare the part number with the Hyundai/Kia catalogue for your VIN and reply with the result.\n\nPlease note that our catalogue does not recognize the VIN of some vehicles made for other markets. If that happens, we will tell you and ask for the part number from your old part.\n"
+ },
+ {
+  "code": "T37",
+  "body": "Hello!\n\nThank you for your inquiry.\n\nUsed original part: [DESCRIPTION]\nPrice: USD [PRICE], excluding shipping and import duties.\nListing with actual photos: [PRODUCT LINK]\n\nAdd the part to your cart and enter your delivery address — the website will show the shipping cost before payment.\n\nUsed parts are sold as is, in the condition shown in the photos, and many of them have no part number. For this reason we cannot check or confirm that the part fits your vehicle. Before ordering, please show the photos from the listing to your mechanic.\n\nUsed parts are sold without warranty or returns for functional issues: https://korean.parts/p/global/returns\n"
+ },
+ {
+  "code": "T38",
+  "body": "Hello!\n\nThank you for your inquiry.\n\nUnfortunately, the used part [PART NUMBER] is no longer available: our used parts inventory changes every day.\n\nYou can check other listings with the same number here: https://korean.parts/p/global?q=[PART NUMBER]\n\nIf nothing suitable is listed, we can check a new genuine part or ask our suppliers in Korea. Please let us know which you prefer.\n"
+ },
+ {
+  "code": "T39",
+  "body": "Hello!\n\nWe have an update on your order #[ORDER NUMBER].\n\nReady or confirmed by the supplier:\n• [PART NUMBER] — [DESCRIPTION]\n\nUnfortunately, Hyundai Mobis cannot supply:\n• [PART NUMBER] — [DESCRIPTION]\n\nPlease choose how you would like to proceed:\n1. We ship the available parts now and refund the unavailable parts in full, together with any shipping difference.\n2. We try to purchase the missing parts from a regional dealer that still has them in stock, with an additional USD 30 charge per part (approximately 4–12 business days), and ship everything together.\n\nParts that have already been supplied for your order cannot be returned to our supplier (Terms of Service, section 2), so they stay in the order.\n\nWe are sorry that we could not supply the complete order.\n"
+ },
+ {
+  "code": "T40",
+  "body": "Hello!\n\nThank you for your message. We understand your situation and are sorry for the inconvenience.\n\nWe checked your order #[ORDER NUMBER] with our supplier. The following parts were ordered specially for you and have already been supplied:\n• [PART NUMBER] — [DESCRIPTION]\n\nUnder our Terms of Service (section 2), parts that have been supplied cannot be cancelled or returned to the supplier: https://crdi.online/policies/terms-of-service\n\nWhat we can do:\n• ship the supplied parts to you;\n• refund in full any parts that have not been supplied.\n\nPlease confirm, and we will proceed.\n"
+ },
+ {
+  "code": "T41",
+  "body": "Hello!\n\nThe total time consists of two parts:\n1. Preparation. We order the part from Hyundai Mobis Korea after your order. It normally takes 5–10 business days to reach our warehouse. Rare parts can take longer, sometimes a month or more.\n2. Delivery. The delivery time shown at checkout starts on the day we ship, not on the day of the order.\n\nWe will send you the tracking number after dispatch.\n\nWe cannot promise an exact delivery date, because it depends on the supplier, the carrier and customs.\n"
+ },
+ {
+  "code": "T42",
+  "unless": "Данные уже присланы; деталь ещё не определена: сначала T32 или T35. У клиента уже есть заказ или в диалоге обсуждается доплата по заказу: передать менеджеру, счёт выставляет он",
+  "body": "Hello!\n\nTo calculate the shipping cost and prepare your invoice, please send us:\n1. Recipient's first and last name\n2. Country\n3. City\n4. Full delivery address\n5. Postal code\n6. Phone number in international format, starting with +\n7. Email address\n\nOnce we receive these details, we will calculate the shipping cost and send you the total amount.\n"
+ },
+ {
+  "code": "T43",
+  "body": "Hello!\n\nPlease note that this is a large part. International couriers charge by volumetric weight (the size of the box), so shipping may cost much more than for a small part of the same weight.\n\nThe shipping cost shown at checkout is an estimate. To avoid surprises, please send us your delivery country, city and postal code, and we will check the shipping cost for this part before you pay.\n\nIf you have a freight forwarder in South Korea, we can also deliver the order to their warehouse.\n"
+ },
+ {
+  "code": "T44",
+  "body": "Hello!\n\nThank you for your order #[ORDER NUMBER].\n\nAfter reviewing the shipping requirements for your order, we found that an additional shipping payment of USD [AMOUNT] is required: [PART NUMBER] is a bulky item, and its volumetric weight is higher than the estimate used at checkout.\n\nThe shipping cost at checkout is an estimate, and the final cost depends on the packed size and weight (Terms of Service, section 4). We sincerely apologize that this cost was not included in your original order total.\n\nCould you please confirm whether you agree to this additional payment, or would you prefer to cancel the order and receive a full refund?\n\nOnce confirmed, we will send you a payment request and proceed with processing your order.\n"
+ },
+ {
+  "code": "T45",
+  "body": "Hello!\n\nThank you for your inquiry.\n\nUnfortunately, large body parts such as bumpers, hoods, doors and fenders are too large for our standard courier services (EMS, FedEx).\n\nIf you have a freight forwarder in South Korea, we can deliver the part to their warehouse, and they will arrange transportation to your country.\n\nSmaller parts can be shipped by courier as usual. Please let us know how you would like to proceed.\n"
+ },
+ {
+  "code": "T46",
+  "body": "Hello!\n\nThank you for your inquiry.\n\nUnfortunately, we cannot ship airbags by EMS, FedEx or other standard courier services. Airbags contain pyrotechnic components and are classified as dangerous goods for transportation, whatever the destination.\n\nIf you have a freight company in South Korea that is authorised to handle dangerous goods, we can check whether we can deliver the airbags to their warehouse.\n\nOther Hyundai/Kia parts without these restrictions can be shipped as usual.\n"
+ },
+ {
+  "code": "T47",
+  "body": "Hello!\n\nThank you for your inquiry.\n\nUnfortunately, we cannot ship glass parts (windshields, door glass, sunroof glass and assemblies with glass) internationally by EMS or FedEx because of the high risk of damage during transportation.\n\nIf you have a freight forwarder in South Korea, we can check whether the part can be handed over to them.\n\nWe are sorry that we cannot offer courier delivery for this item.\n"
+ },
+ {
+  "code": "T48",
+  "body": "Hello!\n\nImport duties, taxes and customs clearance fees of the destination country are not included in our prices or shipping charges.\n\nThey are charged by the customs office or the carrier in your country and are paid by the recipient. The amount depends on local rules, so we recommend checking it with your customs office before ordering.\n\nBefore shipping, we will ask you to confirm that you agree to pay any applicable customs charges.\n"
+ },
+ {
+  "code": "T49",
+  "body": "Hello!\n\nYou can pay in one of the following ways:\n• On our website at checkout.\n• By PayPal invoice. In many countries a PayPal invoice can be paid with a credit or debit card without a PayPal account.\n• By international bank transfer (SWIFT) to our company account in South Korea, using a proforma invoice.\n\nWe do not accept Western Union or MoneyGram.\n\nPlease tell us which method you prefer. For an invoice we will need your delivery details.\n"
+ },
+ {
+  "code": "T50",
+  "body": "Hello!\n\nThank you for asking — we understand your concern about paying in advance to a company abroad.\n\nCRDI.ONLINE is operated by KORAVTO Co., Ltd., a company registered in South Korea. We ship genuine Hyundai/Kia parts worldwide and send a tracking number for every order.\n\nYou can read customer reviews here: https://www.trustpilot.com/review/crdi.online\n\nYou can pay on our website or by PayPal invoice.\n\nIf you have any questions before ordering, we will be glad to answer them.\n"
+ },
+ {
+  "code": "T51",
+  "body": "Hello!\n\nThank you for your interest in wholesale cooperation.\n\nWe supply new genuine Hyundai/Kia parts and used original parts from South Korea. We do not have a fixed wholesale price list: prices depend on the parts and quantities.\n\nTo prepare an offer, please send us:\n• the list of parts as \"part number × quantity\";\n• your delivery country;\n• whether you have a freight forwarder in South Korea.\n\nWe will check availability and prices and come back to you with an offer.\n"
+ },
+ {
+  "code": "T52",
+  "body": "Hello!\n\nWe are sorry to hear that there is a problem with your order.\n\nTo review it quickly, please send us:\n• your order number;\n• photos of the part, its label and the packaging;\n• a short description of the problem. If the part does not fit, please also send your VIN and a photo of the label on your old part.\n\nOur manager will review the details and reply to you with a solution.\n"
+ },
+ {
+  "code": "T53",
+  "body": "Hello!\n\nThank you for letting us know — we are glad that your order arrived safely.\n\nIf you do not mind, we would be very grateful for a short review:\nTrustpilot: https://www.trustpilot.com/review/crdi.online\nGoogle: https://share.google/4dL9oVvKv36M7HJXq\n\nYour feedback helps other customers feel confident when ordering from us.\n\nWe will be happy to help you with any parts you need in the future.\n"
+ },
+ {
+  "code": "T54",
+  "body": "Hello!\n\nYou can see the shipping cost before you pay: add the parts to your cart on our website https://crdi.online and enter your full delivery address at checkout. The website will show the available shipping methods and their cost. You do not need to complete the payment to see it.\n\nPlease note that this cost is an estimate. For large or heavy parts the final cost depends on the packed size and weight.\n\nIf you prefer, send us your delivery country, city and postal code, and we will check the shipping cost for you.\n"
+ },
+ {
+  "code": "T55",
+  "body": "Hello!\n\nWe have sent you the PayPal invoice for your order. Total: USD [AMOUNT].\n\nIn many countries you can pay it with a credit or debit card without a PayPal account.\n\nBefore paying, please read our Terms of Service: https://crdi.online/policies/terms-of-service\n\nBy paying the invoice you accept these terms.\n\nAfter the payment we will order the parts from Hyundai Mobis Korea. It normally takes 5–10 business days for them to arrive at our warehouse, and the delivery time starts on the day we ship.\n\nPlease let us know once the payment is made.\n"
+ },
+ {
+  "code": "T56",
+  "body": "Hello!\n\nThank you for your question.\n\nUsed parts on korean.parts are sold as is, and many of them have no part number. For this reason we cannot check or confirm that this part fits your vehicle, including by VIN.\n\nBefore ordering, please show the photos from the listing to your mechanic and ask them to confirm that the part matches your car.\n\nUsed parts are sold in the condition shown in the photos, without warranty or returns for functional issues: https://korean.parts/p/global/returns\n"
+ },
+ {
+  "code": "T57",
+  "body": "Hello!\n\nThank you for your message.\n\nUnfortunately, we cannot provide a certificate of origin. We ship retail orders, not wholesale batches, so we do not have this document and are not able to obtain it.\n\nIf you have any other questions about your order, we will be happy to help.\n"
+ },
+ {
+  "code": "T58",
+  "body": "Hello!\n\nThank you for your question.\n\nCould you please send us the link to the used part you are asking about?\n\nIf you found it on our website korean.parts, please copy the link to the listing and send it here.\n\nWe need the link to see exactly which part you mean.\n"
+ },
+ {
+  "code": "T59",
+  "body": "Hello!\n\nThank you for your inquiry.\n\n[PART NUMBER] — [DESCRIPTION]\nPrice: USD [PRICE], excluding shipping and import duties.\n\nWe need to check the availability of this part with our suppliers in Korea.\n\nWe will write to you here with the result within 2 business days.\n"
+ },
+ {
+  "code": "T60",
+  "body": "Hello!\n\nThank you for your inquiry.\n\n[PART NUMBER] — [DESCRIPTION]\nPrice: USD [PRICE], excluding shipping and import duties.\n\nThis part is most likely not available at warehouses in Korea at the moment, but we will check with our suppliers.\n\nWe will write to you here with the result within 2 business days.\n"
+ },
+ {
+  "code": "T61",
+  "body": "Hello!\nThank you for your inquiry.\n• [PART NUMBER] — [DESCRIPTION] — USD [PRICE], available from our suppliers in Korea\n• [PART NUMBER] — [DESCRIPTION] — currently unavailable from our suppliers in Korea\n• [PART NUMBER] — [DESCRIPTION] — USD [PRICE], most likely not available at warehouses in Korea at the moment, but we will check with our suppliers\n• [PART NUMBER] — [DESCRIPTION] — USD [PRICE], we need to check availability with our suppliers in Korea\n• [PART NUMBER] — not found in our catalogs, we will check with our suppliers\n• [PART NUMBER] — we will check the price and availability\nPrices exclude shipping and import duties.\nWe order available parts from our suppliers in Korea after your order. They normally take 5–10 business days to reach our warehouse, and the delivery time starts on the day we ship.\nWe will write to you here with the result of the check within 2 business days.\nFor parts that are currently not available, we can look for a used original part with the same number or check by your VIN whether Mobis lists a replacement part number.\nIf you have the VIN of the vehicle, please send it: it will help us identify the parts we could not find in our catalogs.\nYou can order the available parts on our website https://crdi.online: enter the part number in the search box and add the part to your cart. If you prefer, tell us which parts you need, and we will send you a PayPal invoice.\n"
+ },
+ {
+  "code": "T62",
+  "body": "Hello!\n\nThank you for your inquiry.\n\nWe could not find [PART NUMBER] in our catalogs. We will check it with our suppliers and write to you here with the result within 2 business days.\n\nIf you have the VIN of the vehicle, please send it: it will help us identify the part.\n"
+ },
+ {
+  "code": "T63",
+  "body": "Hello!\n\nThank you for your inquiry.\n\nWe will check the price and availability of [PART NUMBER] and write to you here within 2 business days.\n"
+ },
+ {
+  "code": "T64",
+  "unless": "В сообщении есть вопрос, просьба, номер детали, VIN или номер заказа. Клиент сообщил, что заказ получен: T53. Есть претензия или жалоба на задержку. Клиент сообщил об оплате: T70. Клиент только поздоровался: T71",
+  "body": "Thank you too!\n\nIf you have any questions or need any Korean auto parts, we will be glad to help.\n"
+ },
+ {
+  "code": "T65",
+  "body": "You are welcome, and thank you for your order!\n\nIf you have any questions about the delivery, please write to us here.\n\nWe will be glad to help you with Korean auto parts in the future.\n"
+ },
+ {
+  "code": "T66",
+  "body": "You are welcome!\n\nIf you decide to order or need a price for other Korean auto parts, please write to us here. We will be glad to help.\n"
+ },
+ {
+  "code": "T67",
+  "body": "You are welcome!\n\nWe will write to you here as soon as we have news.\n"
+ },
+ {
+  "code": "T68",
+  "body": "Thank you for letting us know. We are glad that your order arrived safely.\n\nWe will be happy to help you with any parts you need in the future.\n"
+ },
+ {
+  "code": "T69",
+  "body": "Thank you for your patience and understanding!\n\nIf you have any other questions or need Korean auto parts in the future, we will be glad to help.\n"
+ },
+ {
+  "code": "T70",
+  "title": "Payment reported by the customer",
+  "kind": "Оплата",
+  "trigger": "событие",
+  "mode": "base",
+  "when": "Клиент сообщил, что оплатил заказ или счёт, текстом или скриншотом; других вопросов и просьб нет",
+  "unless": "В сообщении есть другой вопрос или просьба: тогда T70 идёт одним из вариантов. Клиент пишет, что не может оплатить или не получил счёт: передать менеджеру",
+  "manager_note": "Проверьте поступление оплаты",
+  "fact": "",
+  "review": "",
+  "active": true,
+  "rules": [],
+  "body": "Hello!\n\nThank you for your payment confirmation!\n\nWe will verify the payment and proceed with your order.\n\nMost parts are ordered from our suppliers in Korea after the payment is received. It normally takes 5–10 business days for them to reach our warehouse.\n\nOnce your order is shipped, we will send you the tracking number.\n\nThank you for your patience and cooperation!\n"
+ },
+ {
+  "code": "T71",
+  "title": "Greeting — how can we help",
+  "kind": "Приветствие",
+  "trigger": "событие",
+  "mode": "base",
+  "when": "Клиент только поздоровался: «Hi», «Hello», «Добрый день»; вопроса, просьбы, номера детали, VIN, номера заказа и вложений нет",
+  "unless": "В этом или в предыдущих неотвеченных сообщениях клиента есть вопрос или просьба. Пустая форма с сайта: T32",
+  "manager_note": "",
+  "fact": "",
+  "review": "",
+  "active": true,
+  "rules": [],
+  "body": "Hello!\n\nThank you for contacting us. How can we help you?\n"
+ },
+ {
+  "code": "T72",
+  "title": "Used parts — how to search the catalogue",
+  "kind": "Наличие и цена",
+  "trigger": "вопрос",
+  "mode": "base",
+  "when": "Клиент просит б/у деталь или б/у детали для своей модели; ссылки на объявление korean.parts и полного номера детали нет",
+  "unless": "Есть ссылка на объявление: T56. Клиент спрашивает, подойдёт ли конкретная б/у деталь, а ссылки нет: T58. Крупная кузовная деталь: T45. Назван полный номер детали: ответ по каталогу",
+  "manager_note": "",
+  "fact": "",
+  "review": "",
+  "active": true,
+  "rules": [],
+  "body": "Hello!\n\nThank you for your inquiry.\n\nYou can browse used original parts from South Korea in our catalogue: https://korean.parts/p/global\n\nSelect the make, model and year of your vehicle, then search by part name or part number. Each listing shows photos of the actual part.\n\nIf you find a suitable part, please send us the link to the listing, and we will check the details for you.\n\nPlease note that the used parts inventory changes every day. The shipping cost is shown at checkout before you pay.\n"
+ },
+ {
+  "code": "T73",
+  "title": "Additional payment for import duties — please confirm",
+  "kind": "Оплата",
+  "trigger": "событие",
+  "mode": "manual",
+  "when": "Менеджер сообщает о доплате за пошлины и таможенные сборы по заказу и просит согласие клиента",
+  "unless": "Счёт уже выставлен: T74",
+  "manager_note": "",
+  "fact": "",
+  "review": "",
+  "active": true,
+  "rules": [],
+  "body": "Hello!\n\nThank you for your order #[ORDER NUMBER].\n\nWe would like to inform you that an additional payment of USD [AMOUNT] is required to cover import duties and customs fees for your order.\n\nWe sincerely apologize that these charges were not included in your original order total.\n\nCould you please confirm whether you agree to this additional payment?\n\nOnce confirmed, we will send you a payment request and proceed with processing your order.\n\nThank you for your understanding.\n"
+ },
+ {
+  "code": "T74",
+  "title": "Additional payment — PayPal invoice sent",
+  "kind": "Оплата",
+  "trigger": "событие",
+  "mode": "manual",
+  "when": "Менеджер выставил счёт PayPal на доплату по заказу",
+  "unless": "Счёт на сам заказ, а не на доплату: T55",
+  "manager_note": "",
+  "fact": "",
+  "review": "",
+  "active": true,
+  "rules": [],
+  "body": "Hello!\n\nThank you for your confirmation.\n\nWe have prepared a PayPal invoice for the additional USD [AMOUNT] for your order #[ORDER NUMBER].\n\nPayPal invoice ID: [INVOICE ID]\n\nPlease check your email, including your spam folder, for the payment request. You can pay it with your PayPal account or with a credit or debit card.\n\nOnce you complete the payment, please let us know so we can verify it and proceed with your order.\n"
+ },
+ {
+  "code": "T75",
+  "title": "EMS unavailable — FedEx with additional shipping cost",
+  "kind": "Доставка",
+  "trigger": "событие",
+  "mode": "manual",
+  "when": "EMS в страну клиента недоступна; заказ можно отправить FedEx с доплатой",
+  "unless": "Доплата из-за объёмного веса: T44",
+  "manager_note": "",
+  "fact": "",
+  "review": "",
+  "active": true,
+  "rules": [],
+  "body": "Hello!\n\nThank you for your order #[ORDER NUMBER].\n\nUnfortunately, EMS shipping is currently unavailable to your country. We can ship your order via FedEx instead.\n\nThe additional shipping cost for FedEx is USD [AMOUNT]. We sincerely apologize that this cost was not included in your original order total.\n\nCould you please confirm whether you agree to this additional payment?\n\nOnce confirmed, we will send you a payment request and proceed with processing your order.\n\nThank you for your understanding.\n"
+ },
+ {
+  "code": "T76",
+  "title": "Parts may be difficult to source — partial shipment or cancellation",
+  "kind": "Статус заказа",
+  "trigger": "событие",
+  "mode": "manual",
+  "when": "Новый заказ: часть деталей может не прийти, менеджер заранее спрашивает о частичной отправке",
+  "unless": "Уже известно, каких позиций не будет: T39",
+  "manager_note": "",
+  "fact": "",
+  "review": "",
+  "active": true,
+  "rules": [],
+  "body": "Hello!\n\nThank you for your order #[ORDER NUMBER].\n\nWe would like to inform you that some of the parts in your order may be difficult to source from our Korean suppliers.\n\nCould you please confirm whether you would accept a partial shipment if we are unable to obtain all the requested parts? If a partial order is not acceptable, we can arrange a cancellation and a full refund instead.\n\nWe sincerely apologize for the inconvenience. Please let us know how you would prefer to proceed before we continue processing your order.\n"
+ },
+ {
+  "code": "T77",
+  "title": "Part available — price, VIN received",
+  "kind": "Наличие и цена",
+  "trigger": "вопрос",
+  "mode": "fact",
+  "when": "Клиент назвал один полный номер новой детали и прислал VIN, в этом сообщении или раньше в диалоге; спрашивает цену, наличие или подойдёт ли деталь",
+  "unless": "VIN в диалоге нет: T33. Деталь недоступна или проверка неполная: T34, T59, T60, T62, T63 с примечанием менеджеру о VIN",
+  "manager_note": "Клиент прислал VIN: сверьте номер по каталогу и допишите результат",
+  "fact": "Как у T33; дополнительно: в диалоге есть VIN",
+  "review": "",
+  "active": true,
+  "rules": [],
+  "body": "Hello!\n\nThank you for your inquiry.\n\nWe can offer this brand-new genuine part:\n[PART NUMBER] — [DESCRIPTION]\nPrice: USD [PRICE], excluding shipping and import duties.\n\nProduct page on our website: [PRODUCT LINK]\n\nWe have received your VIN. Compatibility with your vehicle still needs to be confirmed: our manager will check the part number in the catalogue and write to you here. We recommend waiting for this confirmation before you place the order.\n\nWe order the part from our suppliers in Korea after your order, subject to final availability confirmation. It normally takes 5–10 business days to reach our warehouse, and the delivery time starts on the day we ship.\n\nYou can see the shipping cost at checkout before you pay.\n"
+ }
+]

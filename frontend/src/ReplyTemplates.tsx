@@ -63,6 +63,7 @@ const labels: Values = {
   ship_day: "День отправки",
   item: "Узел или артикул",
   product_link: "Ссылка на товар",
+  invoice_id: "Номер счёта PayPal",
 };
 const shipDays = [
   "today",
@@ -201,7 +202,7 @@ function Editor({
             onChange={(e) => change("fact", e.currentTarget.value)}
           />
         )}
-        {form.mode === "fact" && (
+        {(form.mode === "fact" || form.code === "T70") && (
           <TextInput
             label="Отметка менеджеру"
             value={form.manager_note || ""}
@@ -449,6 +450,11 @@ export function TemplateFill({
       };
     if (k === "order_no")
       return <OrderNumberInput key={k} orderNumbers={orderNumbers} value={value} onChange={(v) => set(k, v)} />;
+    if (k === "product_link" && ["T33", "T77"].includes(item.code))
+      return <small key={k}>Ссылка на товар добавится по артикулу при подготовке ответа.</small>;
+    if (k === "invoice_id")
+      return <TextInput key={k} {...props} maxLength={40} pattern="[a-zA-Z0-9-]{1,40}"
+        description="Латинские буквы, цифры и дефис" onChange={(e) => set(k, e.currentTarget.value)} />;
     if (k === "ship_day")
       return (
         <Select

@@ -40,10 +40,15 @@ from app.services.ai import (
     month_spend,
 )
 from app.services.ai_config import BASE_PROMPT, AIConfig, config_version, settings
-from app.services.dialog_languages import Language, client_language, manager_language, source_for_send
+from app.services.dialog_languages import (
+    Language,
+    client_language,
+    manager_language,
+    source_for_send,
+)
 from app.services.dialog_summary import message_batches, summarize
 from app.services.outbox import emit
-from app.services.reply_templates import has_unfilled, signed_template
+from app.services.reply_templates import already_signed, has_unfilled, signed_template
 from app.services.translation_values import EditCheck, changed, confirm_edits
 
 router = APIRouter(prefix="/api", tags=["ai"])
@@ -485,10 +490,9 @@ async def _send_draft(draft_id, body, user, db):
     if unchanged_template:
         manager_text = signed_template(manager_text, user.name)
         final = signed_template(final, user.name)
-    elif row.policy.get("basis") and manager_text.strip():
-        signature = f"Best regards, {user.name} CRDI.ONLINE"
-        manager_text=manager_text.rstrip().removesuffix(signature).rstrip()+"\n\n"+signature
-        final=final.rstrip().removesuffix(signature).rstrip()+"\n\n"+signature
+    elif row.policy.get("basis") and manager_text.strip() and not already_signed(manager_text, user.name):
+        manager_text = signed_template(manager_text.rstrip(), user.name).rstrip()
+        final = signed_template(final.rstrip(), user.name).rstrip()
     if not manager_text.strip():
         raise HTTPException(400, "Введите ответ")
     conversation = locked_conversation(db, cid)

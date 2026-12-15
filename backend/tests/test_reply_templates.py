@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 from sqlalchemy import func, select
 
 from app.core.db import SessionLocal
-from app.models import AIDraft, Customer, Message, now, QuickReply, QuickReplyRevision, uid
+from app.models import AIDraft, Customer, Message, QuickReply, QuickReplyRevision, now, uid
 from app.services.reply_templates import SEED, UNFILLED, render
 from tests import test_bilingual_dialogs as bilingual
 from tests import test_v1_completion as completion
@@ -82,22 +82,26 @@ class SendingAcceptance(unittest.TestCase):
 
     def test_three_paths_and_translation(self):
         render_path="/api/reply-templates/T02/render"
-        args={"version":2,"conversation_id":self.cid,"values":{"order_no":"1"}}
+        args={"version":3,"conversation_id":self.cid,"values":{"order_no":"1"}}
         self.assertEqual(self.client.post(render_path,json=args).status_code,422)
-        args["values"].update(part_no="ABC123",days="3")
+        args["values"].update(part_no="ABC123",days="3",ship_day="tomorrow")
         response=self.client.post(render_path,json=args)
         self.assertEqual(response.status_code,200)
         self.assertIn("within 3 business days",response.json()["text"])
         self.assertEqual(response.json()["text"].count("Best regards,"),1)
-        self.assertTrue(response.json()["text"].startswith("Hello! Thank you"))
+        self.assertTrue(response.json()["text"].startswith("Hello!\n\nThank you"))
         with SessionLocal() as db:
             customer = db.get(Customer, self.customer)
+            marker = uid()[:6]
+            customer.name = marker
             customer.name_manual = True
             db.commit()
-        self.assertTrue(self.client.post(render_path,json=args).json()["text"].startswith("Hello Synthetic! Thank you"))
+        self.assertTrue(self.client.post(render_path,json=args).json()["text"].startswith(f"Hello {marker}!\n\nThank you"))
         with SessionLocal() as db:
             draft=db.get(AIDraft,self.did)
-            draft.body="Test [PRICE]"; draft.language="en"; draft.manager_versions={}
+            draft.body="Test [PRICE]"
+            draft.language="en"
+            draft.manager_versions={}
             db.commit()
         target=f"/api/conversations/{self.cid}/messages"
         payload={"client_id":uid(),"source_language":"en","target_language":"original"}

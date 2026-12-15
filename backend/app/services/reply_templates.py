@@ -10,6 +10,7 @@ from app.models import QuickReply, QuickReplyRevision
 
 SEED = Path(__file__).resolve().parents[1] / "template_data" / "replies_v1.json"
 SLOTS = {
+    "[INVOICE ID]": "invoice_id",
     "[ORDER NUMBER]": "order_no", "[PART NUMBER]": "part_no", "[DATE]": "date",
     "[AMOUNT]": "amount", "[PRICE]": "amount", "[TRACKING NUMBER]": "tracking",
     "[L × W × H cm]": "dimensions", "[DESCRIPTION]": "description", "[QTY]": "qty",
@@ -40,6 +41,8 @@ def catalog_list_layout(body):
         raise ValueError("После списка T61 нужны шесть фраз, каждая на отдельной строке")
     for i, line in enumerate(rows):
         expected = ["[PART NUMBER]", "[DESCRIPTION]", "[PRICE]"] if i < 4 else ["[PART NUMBER]"]
+        if i == 1:
+            expected = ["[PART NUMBER]", "[DESCRIPTION]"]
         if sorted(BRACKET.findall(line)) != sorted(expected):
             raise ValueError(f"T61, строка {i + 1}: нужны метки " + ", ".join(expected))
     if any(BRACKET.search(line) for line in intro + phrases):
@@ -82,6 +85,8 @@ def value_for(key, values):
     value = field(key)
     if not value or UNFILLED.search(value) or any(c in value for c in "\n\r"):
         raise ValueError(f"Заполните поле {key}")
+    if key == "invoice_id" and not re.fullmatch(r"[a-zA-Z0-9-]{1,40}", value):
+        raise ValueError("Номер счёта — до 40 латинских букв, цифр или дефисов")
     if key == "amount" and not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
         raise ValueError("Укажите сумму в USD, дробную часть отделите точкой")
     if key == "qty" and not re.fullmatch(r"[1-9][0-9]*", value):
@@ -93,7 +98,16 @@ def value_for(key, values):
     return value
 
 
+def already_signed(body, sender_name):
+    tail = " ".join(body.rstrip().splitlines()[-3:])
+    return bool(re.search(r"\bbest\s+regards\b", tail, re.I) and (
+            (sender_name and sender_name.casefold() in tail.casefold())
+            or "crdi.online" in tail.casefold()))
+
+
 def signed_template(body, sender_name):
+    if already_signed(body, sender_name):
+        return body
     # Keep every character of the rendered or translated body, including trailing whitespace.
     separator = "" if body.endswith("\n\n") else "\n" if body.endswith("\n") else "\n\n"
     return f"{body}{separator}Best regards, {sender_name} CRDI.ONLINE\n"

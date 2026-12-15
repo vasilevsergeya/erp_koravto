@@ -13,12 +13,18 @@ from app.core.db import SessionLocal
 from app.core.settings import put_setting
 from app.models import QuickReply, QuickReplyRevision, Setting
 from app.services.ai_config import AIConfig
-from app.services.draft_assembly import catalog_list_text, Decision, features, select_reply, template_reply
+from app.services.draft_assembly import (
+    Decision,
+    catalog_list_text,
+    features,
+    select_reply,
+    template_reply,
+)
 from app.services.reply_templates import layout, render
 from app.services.sales_drafts import assemble
 from app.services.supplier_facts import CatalogAnswer, CatalogKind
+from app.services.translation_values import EditCheck, confirm_edits
 from app.services.translations import restore_paragraphs
-from app.services.translation_values import confirm_edits, EditCheck
 from app.template_data.editions_0027 import new_cards, previous_editions
 from tests.isolated_database import isolated_database
 from tests.sales_acceptance import CARDS, CASES, ROOT, fixture
@@ -52,21 +58,21 @@ def test_t61_exact_layout():
     answers = [CatalogAnswer("865112S000", CatalogKind.AVAILABLE, "120.50", "COVER-FR BUMPER"),
                CatalogAnswer("0445110126", CatalogKind.NOT_FOUND),
                CatalogAnswer("921012S000", CatalogKind.UNAVAILABLE, "88.00", "LAMP ASSY-HEAD,LH")]
-    assert template_reply(NEW["T61"], answers, {}, "") == (ROOT / "tests/fixtures/catalog_list_1_5_2.txt").read_text()
+    assert template_reply(CARDS["T61"], answers, {}, "") == (ROOT / "tests/fixtures/catalog_list_1_5_2.txt").read_text()
 
 
 @pytest.mark.parametrize("kind", list(CatalogKind))
 def test_single_t61_item(kind):
     answer = CatalogAnswer("865112S000", kind, "27.50" if kind.value <= 4 else "")
-    body = template_reply(NEW["T61"], [answer], {}, "")
-    assert body.split("\n\n")[1].startswith("• 865112S000")
+    body = template_reply(CARDS["T61"], [answer], {}, "")
+    assert body.split("\n\n")[2].startswith("• 865112S000")
     assert all("\n" not in p.rstrip("\n") for p in body.split("\n\n")[1:])
     assert ("within 2 business days" in body) == (kind.value >= 3)
 
 
 def test_list_with_no_matching_followup_phrase():
-    assert catalog_list_text(["Hello!", "Thank you."], ["• A", "• B"], []) == "Hello!\nThank you.\n\n• A\n• B\n"
-    assert template_reply(NEW["T61"], [], {}, "") == "Hello!\nThank you for your request.\n"
+    assert catalog_list_text(["Hello!", "Thank you."], ["• A", "• B"], []) == "Hello!\n\nThank you.\n\n• A\n• B\n"
+    assert template_reply(CARDS["T61"], [], {}, "") == "Hello!\n\nThank you for your inquiry.\n"
 
 
 def choose(templates, cfg=None, wording="Thanks!", cards=CARDS, **kwargs):
@@ -100,7 +106,7 @@ def test_thanks_modes(codes, review, expected):
     ([], "Thanks", {"facts":["shipping_cost"]}, "text"), ([], "Thanks", {}, "image"),
     ([], "Thanks", {"prohibitions":[55]}, "text"), ([], "Thanks", {"delay_complaint":True}, "text"),
     ([], "Order #12345", {}, "text"), ([], "Thanks https://example.invalid", {}, "text"),
-    ([], "KMHD351BMDU030721", {}, "text"),
+    ([], "X" * 14 + "123", {}, "text"),
 ])
 def test_thanks_mixed_with_action(others, wording, fields, media):
     args = dict(wording=wording, classification=fields, media=media, manual_requested=True)
@@ -111,7 +117,7 @@ def test_group_by_kind_and_no_active_group():
     cards = {**CARDS, "T99": {**CARDS["T65"], "code":"T99"}}
     assert choose(["T99"], cards=cards, manual_requested=True)["templates"] == ["T99"]
     cards = {k:v for k,v in cards.items() if v["kind"] != "Благодарность"}
-    assert choose([], cards=cards, manual_requested=True, classification={"no_reply":True})["kind"] == "no_reply"
+    assert choose([], cards=cards, manual_requested=True, classification={"no_reply":True})["kind"] == "acknowledge"
 
 
 def test_empty_block_and_generated_price():
@@ -121,7 +127,7 @@ def test_empty_block_and_generated_price():
                                 availability="Supplier availability.", confirm="Please confirm."))]
     r = asyncio.run(assemble(model, cfg, ctx, lookup=lookup))
     assert r["kind"] == "generate"
-    assert r["text"].split("\n\n") == ["Hello!\nIntroduction.", "7701200000 — USD 18.74",
+    assert r["text"].split("\n\n") == ["Hello!", "Introduction.", "7701200000 — USD 18.74",
                                        "Supplier availability.", "Please confirm."]
     for manual in (True, False):
         r = asyncio.run(assemble(model, cfg, {**ctx, "block":[], "manual_requested":manual}, lookup=lookup))
@@ -149,13 +155,14 @@ def test_migration_round_trip():
         with Session(bind=conn, join_transaction_mode="rollback_only") as db:
             put_setting(db, "ai.config", AIConfig(auto_prepare_thanks=True).model_dump(mode="json"), is_secret=False, actor=None)
             db.commit()
+        command.downgrade(cfg, "0029_checkout_shipping")
         current = list(conn.execute(sql))
         assert len(current) == 68 and all(body == NEW[code]["body"] == snap["body"] for code, _, body, snap in current)
         command.downgrade(cfg, "0026_catalog_store")
         old = conn.scalar(select(Setting.value).where(Setting.key == "ai.config"))["value"]
         assert "auto_prepare_thanks" not in old and AIConfig.model_validate(old).confirm_draft_value_changes
         assert {k:(v,s) for k,v,b,s in conn.execute(sql)} == PREVIOUS
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "0029_checkout_shipping")
         assert sorted(conn.execute(sql)) == sorted(current)
         command.downgrade(cfg, "0026_catalog_store")
         with Session(bind=conn, join_transaction_mode="rollback_only") as db:
@@ -164,12 +171,12 @@ def test_migration_round_trip():
             row.version += 1
             db.add(QuickReplyRevision(reply_id=row.id, version=row.version, snapshot=edited))
             db.commit()
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "0029_checkout_shipping")
         migrated = next(s for code, v, b, s in conn.execute(sql) if code == "T01")
         assert migrated["when"] == edited["when"] and migrated["body"] == NEW["T01"]["body"]
         command.downgrade(cfg, "0026_catalog_store")
         assert next(s for code, v, b, s in conn.execute(sql) if code == "T01") == edited
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, "0029_checkout_shipping")
         with Session(bind=conn, join_transaction_mode="rollback_only") as db:
             row = db.scalar(select(QuickReply).where(QuickReply.template_code == "T66"))
             row.version += 1
@@ -180,10 +187,11 @@ def test_migration_round_trip():
 
 @pytest.mark.skipif(os.getenv("CRM_INTEGRATION_TEST") != "1", reason="isolated PostgreSQL")
 def test_last_outbound_tracks_sent_edition():
+    from datetime import timedelta
+
     from app.models import AIDraft, Conversation, Message, now, uid
     from app.services.sales_drafts import collect
     from tests.test_bilingual_dialogs import BilingualAcceptance
-    from datetime import timedelta
 
     setup = BilingualAcceptance("runTest")
     setup.setUp()

@@ -6,19 +6,21 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import select
+
 from app.core.db import SessionLocal
 from app.models import Conversation, Message, WebhookEvent, now, uid
+from app.services.ai_config import AIConfig
 from app.services.dialog_languages import text_language
 from app.services.mail_dialogs import import_letter
 from app.services.outbox import deliver_message
 from app.services.sales_drafts import collect
-from app.services.ai_config import AIConfig
 from app.workers.worker import process_webhook
 from tests import test_bilingual_dialogs as bilingual
+from tests.synthetic_mail import mailbox_id
 
 
 @pytest.mark.parametrize(
-    "body", ["", "97133-L1100", "KMHD351BMDU030721", "https://example.invalid/p/abc", "1245678901"]
+    "body", ["", "97133-L1100", "X" * 14 + "123", "https://example.invalid/p/abc", "0" * 10]
 )
 def test_reference_does_not_determine_language(body):
     assert text_language(body) is None
@@ -38,7 +40,7 @@ def test_reference_does_not_determine_language(body):
 def test_first_live_text_and_send_override(channel, first, language, words):
     fixture = bilingual.BilingualAcceptance("runTest")
     fixture.setUp()
-    account, address = uid(), uid() + "@example.invalid"
+    account, address = uid(), mailbox_id()
     chat = address if channel == "email" else "fixture-" + uid()
 
     def incoming(body, photo=False):
@@ -53,7 +55,7 @@ def test_first_live_text_and_send_override(channel, first, language, words):
                 attachments=[{"type": "image/png"}] if photo else [],
             )
             with SessionLocal.begin() as db:
-                import_letter(db, account, "test@example.invalid", letter, True)
+                import_letter(db, account, mailbox_id(), letter, True)
         else:
             with SessionLocal.begin() as db:
                 event = WebhookEvent(
@@ -172,5 +174,9 @@ def test_first_live_text_and_send_override(channel, first, language, words):
             == 200
         )
         assert (read()["language"], read()["language_source"]) == (language, "detected")
+        incoming("Could you please let me know when the order is ready?")
+        assert read()["language"] == language
+        incoming("Please send the shipping details when they are available.")
+        assert (read()["language"], read()["language_source"]) == ("en", "detected")
     finally:
         fixture.tearDown()

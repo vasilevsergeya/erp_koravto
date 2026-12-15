@@ -32,6 +32,11 @@ def reply_message(sender, recipient, message_id, parent, body, attachment=None):
         refs = re.findall(r"<[^\s<>]+>", clean_header(parent.get("references")))
         letter["References"] = " ".join(dict.fromkeys([*refs[-15:], previous]))
     signature = parent.get("signature") or ""
+    if signature and (body.rstrip().casefold().endswith(signature.strip().casefold()) or (
+        re.search(r"\bbest\s+regards\b", " ".join(body.rstrip().splitlines()[-3:]), re.I)
+        and re.match(r"\s*best\s+regards\b", signature, re.I)
+    )):
+        signature = ""
     content = body + ("\n\n" + signature if signature else "")
     if parent.get("exact_template"):
         # Preserve the approved body's whitespace on the wire, before the signatures.

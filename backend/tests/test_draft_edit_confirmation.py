@@ -71,7 +71,11 @@ def question(dialog, reply, removed, added):
 def test_confirmation_sends_and_records_manager_edit(dialog, kind, old, new, removed, added):
     text = prepare(dialog, kind=kind).replace(old, new)
     fields = {"option_code": "T33"} if kind == "options" else {}
-    token = question(dialog, send(dialog, text, **fields), [removed], [added])
+    removed_values, added_values = [removed], [added]
+    if old == "SX10000001":
+        removed_values.append("https://crdi.online/search?q=" + old)
+        added_values.append("https://crdi.online/search?q=" + new)
+    token = question(dialog, send(dialog, text, **fields), removed_values, added_values)
     sent = send(dialog, text, value_confirmation=token, **fields)
     assert sent.status_code == 200, sent.text
     assert send(dialog, text, **fields).json()["id"] == sent.json()["id"]
@@ -173,8 +177,8 @@ def test_opened_reading_language(dialog):
 @pytest.mark.parametrize("edit", [True, False])
 def test_inserted_quick_reply_ignores_surrounding_values(dialog, edit):
     response = dialog.client.post("/api/reply-templates/T02/render", json={
-        "version": 2, "conversation_id": dialog.cid,
-        "values": {"part_no": "ABC123", "order_no": "731", "days": "3"}})
+        "version": 3, "conversation_id": dialog.cid,
+        "values": {"part_no": "ABC123", "order_no": "731", "days": "3", "ship_day":"tomorrow"}})
     assert response.status_code == 200, response.text
     rendered = response.json()
     original = rendered["text"]

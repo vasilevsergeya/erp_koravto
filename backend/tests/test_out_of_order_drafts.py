@@ -12,13 +12,14 @@ from app.services.ai import process_draft
 from app.services.ai_config import AIConfig
 from app.services.mail_dialogs import import_letter
 from app.workers.worker import process_webhook
+from tests.synthetic_mail import mailbox_id
 
 
 @pytest.mark.skipif(os.getenv("CRM_INTEGRATION_TEST") != "1", reason="requires isolated PostgreSQL")
 @pytest.mark.parametrize("channel", ["whatsapp", "email"])
 def test_late_inbound_during_generation(channel):
     channel_id = uid()
-    chat = uid() + "@example.invalid" if channel == "email" else "album-" + uid()
+    chat = mailbox_id() if channel == "email" else "album-" + uid()
     start = now().replace(microsecond=0)
     caption = "Please check part 97133L1100"
     messages = [uid() for _ in range(3)]
@@ -37,7 +38,7 @@ def test_late_inbound_during_generation(channel):
                 attachments=[],
             )
             with SessionLocal.begin() as db:
-                import_letter(db, channel_id, "test@example.invalid", letter, live=True)
+                import_letter(db, channel_id, mailbox_id(), letter, live=True)
         else:
             with SessionLocal.begin() as db:
                 event = WebhookEvent(
@@ -88,8 +89,8 @@ def test_late_inbound_during_generation(channel):
             )
 
         with (
-            patch("app.services.ai.settings", return_value=AIConfig(enabled=True)),
-            patch("app.services.ai.get_setting", return_value="synthetic-key"),
+            patch("app.services.ai.settings", return_value=AIConfig(enabled=True, auto_prepare_email=True)),
+            patch("app.services.ai.get_setting", return_value=uid()),
             patch("app.services.sales_drafts.assemble", side_effect=assemble),
         ):
             await process_draft({}, interrupted.id)
@@ -127,4 +128,5 @@ def test_late_inbound_during_generation(channel):
             stale = db.get(AIDraft, interrupted.id)
             assert (stale.decision, stale.reason, stale.body) == ("superseded", "new_message", "")
 
-    asyncio.run(run())
+    with patch("app.services.ai.settings", return_value=AIConfig(auto_prepare_email=True)):
+        asyncio.run(run())

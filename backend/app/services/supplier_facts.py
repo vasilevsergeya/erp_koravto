@@ -15,6 +15,7 @@ from app.services.catalog_quotes import (
     supplier_lookup,
 )
 from app.services.parts_pricing import amount_usd, catalog_articles
+from app.services.site_prices import search_url
 
 
 async def checked(read, number):
@@ -72,7 +73,7 @@ async def fetch_part(client, number, formula, membership=catalog_articles):
         if item["part_number"] != number:
             raise ValueError("invalid_number")
         qty = item.get("stock")
-        if qty is not None and (type(qty) != int or qty < 0):
+        if qty is not None and (type(qty) is not int or qty < 0):
             raise ValueError("invalid_stock")
         return {
             "usd": amount_usd(formula, item["price"], renault_markup),
@@ -137,9 +138,11 @@ class CatalogAnswer:
     price: str = ""
     description: str = ""
     renault: bool = False
+    site_url: str = ""
 
     def slots(self):
-        return {"part_no": self.number, "amount": self.price, "description": self.description}
+        return {"part_no": self.number, "amount": self.price, "description": self.description,
+                "product_link": self.site_url or search_url(self.number)}
 
 
 def outcome(fact, year_limit, price_limit):
@@ -172,6 +175,7 @@ def outcome(fact, year_limit, price_limit):
         if r.get("state") != "ok" or not r.get("usd"):
             return error
         price, name, available, year = r["usd"], "", r.get("available"), None
+    price = fact.get("chosen_usd") or price
     if Decimal(price) <= 0:
         return error
     if available:
@@ -182,4 +186,4 @@ def outcome(fact, year_limit, price_limit):
         kind = CatalogKind.UNAVAILABLE
     else:
         kind = CatalogKind.CHECK_STOCK
-    return CatalogAnswer(number, kind, price, name, renault)
+    return CatalogAnswer(number, kind, price, name, renault, fact.get("site_url", ""))
