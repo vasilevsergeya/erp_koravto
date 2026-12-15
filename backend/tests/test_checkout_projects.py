@@ -34,9 +34,10 @@ class ProjectTests(unittest.TestCase):
                 "email": email,
                 "phone": "",
                 "country": "",
-                "items": [],
+                "items": [{"title": "Part", "sku": "A1", "quantity": 2, "price": "40.00"}],
                 "currency": "USD",
-                "total": "90.10",
+                "total": "80.00",
+                "shipping_amount": "10.10",
             }
 
             def push(rows):
@@ -54,16 +55,22 @@ class ProjectTests(unittest.TestCase):
                         "updated_at": t.isoformat(),
                         "email": email,
                         "total_price": "120.20",
+                        "shipping_lines": [{"price": "20.20"}],
                         "currency": "USD",
-                        "line_items": [],
+                        "line_items": [{"title": "Part", "quantity": 4, "price": "25.00"}],
                     }
                 ],
             )
             try:
-                push([source, {**source, "id": 8002, "total": "100.23"}])
+                push([source, {**source, "id": 8002, "total": "100.23", "shipping_amount": None,
+                                "items": []}])
                 push([source])
                 items = listing(**{"start": date(2026, 11, 1), "end": date(2026, 11, 1)})["items"]
                 self.assertEqual([r["total"] for r in items], ["120.20", "100.23", "90.10"])
+                self.assertEqual([r["shipping_amount"] for r in items], ["20.20", None, "10.10"])
+                self.assertEqual(items[0]["items"][0]["line_total"], "100.00")
+                self.assertEqual(items[2]["items_total"], "80.00")
+                self.assertIsNone(items[2]["adjustment"])
                 self.assertEqual(len({r["customer_id"] for r in items}), 1)
                 self.assertEqual(len(listing(project="korean_parts")["items"]), 2)
                 self.assertEqual(

@@ -1,6 +1,7 @@
 """Read abandoned checkouts from the configured Fuelparts installation."""
 
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 import httpx
 
@@ -9,7 +10,7 @@ TOKEN_KEY = "shopify.fuelparts_token"
 ENDPOINT = f"https://{SHOP}/admin/api/2026-10/checkouts.json"
 FIELDS = (
     "id,name,email,phone,customer,shipping_address,billing_address,total_price,currency,"
-    "line_items,created_at,updated_at,completed_at,closed_at"
+    "line_items,shipping_lines,created_at,updated_at,completed_at,closed_at"
 )
 
 
@@ -40,6 +41,14 @@ def timestamp(raw):
     return datetime.fromisoformat(raw.replace("Z", "+00:00")) if raw else None
 
 
+def shipping_amount(row):
+    # An empty list means no quote. A line with price 0 is free delivery.
+    lines = row.get("shipping_lines") or []
+    if not lines or any(line.get("price") in (None, "") for line in lines):
+        return None
+    return sum(Decimal(str(line["price"])) for line in lines)
+
+
 def checkout_values(row):
     customer = row.get("customer") or {}
     shipping = row.get("shipping_address") or {}
@@ -60,7 +69,9 @@ def checkout_values(row):
         "email": (row.get("email") or customer.get("email") or "").strip().lower(),
         "phone": phone,
         "country": country.upper()[:2],
-        "total": str(row.get("total_price") or "0"),
+        # Shopify already includes delivery, discounts and taxes in total_price.
+        "total": None if row.get("total_price") in (None, "") else str(row["total_price"]),
+        "shipping_amount": shipping_amount(row),
         "currency": row.get("currency") or "",
         "items": [
             {

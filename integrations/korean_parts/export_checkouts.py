@@ -14,6 +14,35 @@ ENDPOINT = "/api/webhooks/korean-parts/checkouts"
 ABANDONED_SECONDS = 1800
 
 
+def quoted_shipping(db, row, items, currency):
+    shipping = json.loads(row["shipping_json"] or "null") or {}
+    amount = shipping.get("amount")
+    if amount in (None, "") or shipping.get("currency") != currency or not items:
+        return None
+    # The storefront can retain both the old quote ID and shipping_json after
+    # an edit. Verify the items at the successful quote, not just the ID.
+    event = db.execute(
+        """
+        SELECT e.items_json FROM audit_shipping_quotes q
+        JOIN audit_cart_events e ON e.cart_id=q.cart_id AND e.action='shipping_success'
+            AND e.created_at BETWEEN q.created_at AND q.created_at+1
+        WHERE q.cart_id=? AND q.quote_id=? AND q.snapshot_json=?
+        ORDER BY q.created_at DESC, e.created_at, e.id LIMIT 1
+        """,
+        (row["id"], row["quote_id"], row["shipping_json"]),
+    ).fetchone()
+
+    def signature(lines):
+        return sorted(
+            (str(i.get("product_id")), i.get("part_number") or "", int(i.get("quantity") or 1))
+            for i in lines
+        )
+
+    if not event or signature(json.loads(event[0])) != signature(items):
+        return None
+    return str(amount)
+
+
 def export_row(db, row, cutoff):
     customer = json.loads(row["customer_json"])
     raw_items = json.loads(row["items_json"])
@@ -26,11 +55,11 @@ def export_row(db, row, cutoff):
         }
         for item in raw_items
     ]
-    total = row["total"]
-    if total in (None, ""):
-        total = None
-        if items and all(i["price"] not in (None, "") for i in items):
-            total = str(sum(Decimal(str(i["price"])) * i["quantity"] for i in items))
+    currency = row["currency"] or row["store_currency"]
+    total = row["total"] or None
+    # audit_carts.total can still refer to the cart before an add/remove.
+    if items and all(i["price"] not in (None, "") for i in items):
+        total = str(sum(Decimal(str(i["price"])) * i["quantity"] for i in items))
     if row["order_id"]:
         state = "completed"
     elif not items:
@@ -72,7 +101,8 @@ def export_row(db, row, cutoff):
         or "",
         "items": items,
         "total": total,
-        "currency": row["currency"] or row["store_currency"],
+        "shipping_amount": quoted_shipping(db, row, raw_items, currency),
+        "currency": currency,
     }
 
 
@@ -118,7 +148,7 @@ def run():
         result = db.execute(
             """
             SELECT c.id,c.created_at,c.updated_at,c.customer_json,c.items_json,c.total,c.currency,
-                   c.order_id,p.currency AS store_currency
+                   c.order_id,c.quote_id,c.shipping_json,p.currency AS store_currency
             FROM audit_carts c JOIN partners p ON p.id=c.partner_id
             WHERE p.is_global=1 AND c.updated_at<=? AND (c.updated_at>=? OR c.id IN
                 (SELECT cart_id FROM audit_cart_events WHERE action='order_success'

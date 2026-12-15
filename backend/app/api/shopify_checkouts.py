@@ -1,4 +1,5 @@
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -45,6 +46,28 @@ def local_day():
     return cast(func.timezone(ZONE.key, cart.created_at), Date)
 
 
+def checkout_prices(c):
+    lines = []
+    subtotal = Decimal(0) if c.items else None
+    for item in c.items:
+        price = item.get("price")
+        amount = None if price in (None, "") else Decimal(str(price)) * item["quantity"]
+        subtotal = subtotal + amount if subtotal is not None and amount is not None else None
+        lines.append({**item, "line_total": str(amount) if amount is not None else None})
+    delivery = c.shipping_amount
+    total = c.total
+    adjustment = None
+    if subtotal is not None and delivery is not None and total is not None:
+        adjustment = total - subtotal - delivery
+    return {
+        "items": lines,
+        "items_total": str(subtotal) if subtotal is not None else None,
+        "shipping_amount": str(delivery) if delivery is not None else None,
+        "adjustment": str(adjustment) if adjustment else None,
+        "total": str(total) if total is not None else None,
+    }
+
+
 @router.get("")
 def list_checkouts(
     status: Status = "all",
@@ -89,9 +112,8 @@ def list_checkouts(
             "match": c.match_state,
             "email": c.email,
             "phone": c.phone,
-            "total": str(c.total) if c.total is not None else None,
+            **checkout_prices(c),
             "currency": c.currency,
-            "items": c.items,
             "created_at": c.created_at,
             "status": "completed" if c.completed_at else "archived" if c.closed_at else "open",
         }

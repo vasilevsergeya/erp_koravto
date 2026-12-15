@@ -6,7 +6,6 @@ import {
   Group,
   Loader,
   NativeSelect,
-  Table,
 } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
@@ -18,6 +17,7 @@ type Item = {
   sku: string;
   quantity: number;
   price: string | null;
+  line_total: string | null;
 };
 type Checkout = {
   id: string;
@@ -28,6 +28,9 @@ type Checkout = {
   match: string;
   email: string;
   phone: string;
+  items_total: string | null;
+  shipping_amount: string | null;
+  adjustment: string | null;
   total: string | null;
   project: "fuelparts" | "korean_parts";
   day: string;
@@ -66,6 +69,140 @@ const date = new Intl.DateTimeFormat("ru-RU", {
   timeStyle: "short",
   timeZone: "Asia/Seoul",
 });
+
+const moneyFormat = new Intl.NumberFormat("ru-RU", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 8,
+});
+
+function money(value: string | null, currency: string) {
+  if (value == null || value === "" || !Number.isFinite(Number(value)))
+    return "—";
+  return [moneyFormat.format(Number(value)), currency]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function CheckoutLine({ item, currency }: { item: Item; currency: string }) {
+  return (
+    <li className="checkout-line">
+      <div className="checkout-product">
+        {item.sku && <strong>{item.sku}</strong>}
+        {item.title && item.title !== item.sku && <span>{item.title}</span>}
+        {!item.sku && !item.title && "Товар"}
+      </div>
+      <div className="checkout-price">
+        <span>
+          {item.quantity} шт. × {money(item.price, currency)}
+        </span>
+        <b>{money(item.line_total, currency)}</b>
+      </div>
+    </li>
+  );
+}
+
+function CheckoutCard({ cart: c }: { cart: Checkout }) {
+  const hasShipping = c.shipping_amount != null;
+  const missingShipping =
+    c.items_total != null &&
+    c.total != null &&
+    Number(c.items_total) === Number(c.total)
+      ? "Нет расчёта"
+      : "Нет данных";
+  const lines = c.items.map((item, index) => (
+    <CheckoutLine key={index} item={item} currency={c.currency} />
+  ));
+  return (
+    <article className="checkout-card" aria-label={`Корзина ${c.name}`}>
+      <header className="checkout-header">
+        <div className="checkout-identity">
+          <strong>{c.name}</strong>
+          <time dateTime={c.created_at}>
+            {date.format(new Date(c.created_at))} KST
+          </time>
+        </div>
+        <div className="checkout-context">
+          {projects[c.project]}
+          <Badge
+            size="sm"
+            color={
+              c.status === "completed"
+                ? "teal"
+                : c.status === "archived"
+                  ? "gray"
+                  : "orange"
+            }
+          >
+            {statuses[c.status as keyof typeof statuses]}
+          </Badge>
+        </div>
+      </header>
+      <div className="checkout-body">
+        <div className="checkout-buyer">
+          {c.customer_id ? (
+            <a
+              href={`/customers/${c.customer_id}`}
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                  e.preventDefault();
+                  openCustomer(c.customer_id!);
+                }
+              }}
+            >
+              {c.customer_name || c.buyer || "Карточка клиента"}
+            </a>
+          ) : (
+            <strong>{c.buyer || "Без имени"}</strong>
+          )}
+          {c.email && <div>{c.email}</div>}
+          {c.phone && <div>{c.phone}</div>}
+          {c.match === "conflict" && (
+            <Badge color="orange">Проверить совпадение</Badge>
+          )}
+          {c.match === "no_contact" && <span>Нет контактных данных</span>}
+        </div>
+        <div className="checkout-products">
+          {lines.length ? <ul>{lines.slice(0, 3)}</ul> : "Нет данных о товарах"}
+          {lines.length > 3 && (
+            <details>
+              <summary>
+                <span>Ещё {lines.length - 3} поз.</span>
+                <span>Свернуть</span>
+              </summary>
+              <ul>{lines.slice(3)}</ul>
+            </details>
+          )}
+        </div>
+        <dl className="checkout-totals">
+          <div>
+            <dt>Товары</dt>
+            <dd>{money(c.items_total, c.currency)}</dd>
+          </div>
+          <div>
+            <dt>Доставка</dt>
+            <dd>
+              {!hasShipping
+                ? missingShipping
+                : Number(c.shipping_amount) === 0
+                  ? "Бесплатно"
+                  : money(c.shipping_amount, c.currency)}
+            </dd>
+          </div>
+          {c.adjustment != null && (
+            <div>
+              <dt>Корректировка</dt>
+              <dd>{money(c.adjustment, c.currency)}</dd>
+            </div>
+          )}
+          <div className="checkout-grand-total">
+            <dt>{hasShipping ? "С доставкой" : "Итого"}</dt>
+            <dd>{money(c.total, c.currency)}</dd>
+          </div>
+        </dl>
+      </div>
+    </article>
+  );
+}
 
 export function ShopifyCheckouts() {
   const [status, setStatus] = useState("all");
@@ -225,117 +362,17 @@ export function ShopifyCheckouts() {
       {data && (
         <>
           {data.items.length ? (
-            <Table.ScrollContainer minWidth={760}>
-              <Table verticalSpacing="sm" highlightOnHover>
-                <Table.Thead>
-                  <Table.Tr>
-                    {[
-                      "Корзина",
-                      "Проект",
-                      "Клиент",
-                      "Товары",
-                      "Сумма",
-                      "Статус",
-                    ].map((label) => (
-                      <Table.Th key={label}>{label}</Table.Th>
-                    ))}
-                  </Table.Tr>
-                </Table.Thead>
-                <Table.Tbody>
-                  {data.items.map((c, i) => (
-                    <Fragment key={c.project + ":" + c.id}>
-                      {sort === "day_amount" &&
-                        c.day !== data.items[i - 1]?.day && (
-                          <Table.Tr className="checkout-day">
-                            <Table.Td colSpan={6}>{displayDay(c.day)}</Table.Td>
-                          </Table.Tr>
-                        )}
-                      <Table.Tr>
-                        <Table.Td>
-                          <b>{c.name}</b>
-                          <div className="muted">
-                            {date.format(new Date(c.created_at))}
-                          </div>
-                        </Table.Td>
-                        <Table.Td>{projects[c.project]}</Table.Td>
-                        <Table.Td>
-                          {c.customer_id ? (
-                            <a
-                              href={`/customers/${c.customer_id}`}
-                              onClick={(e) => {
-                                if (
-                                  !e.metaKey &&
-                                  !e.ctrlKey &&
-                                  !e.shiftKey &&
-                                  !e.altKey
-                                ) {
-                                  e.preventDefault();
-                                  openCustomer(c.customer_id!);
-                                }
-                              }}
-                            >
-                              {c.customer_name || c.buyer || "Карточка клиента"}
-                            </a>
-                          ) : (
-                            c.buyer || "Без имени"
-                          )}
-                          {c.email && <div>{c.email}</div>}
-                          {c.phone && <div>{c.phone}</div>}
-                          {c.match === "conflict" && (
-                            <Badge color="orange">Проверить совпадение</Badge>
-                          )}
-                          {c.match === "no_contact" && (
-                            <small>Нет контактных данных</small>
-                          )}
-                        </Table.Td>
-                        <Table.Td>
-                          {c.items.length ? (
-                            <details>
-                              <summary style={{ cursor: "pointer" }}>
-                                {c.items[0].sku || c.items[0].title || "Товар"}
-                                {c.items.length > 1
-                                  ? ` и ещё ${c.items.length - 1}`
-                                  : ` × ${c.items[0].quantity}`}
-                              </summary>
-                              <ul>
-                                {c.items.map((item, i) => (
-                                  <li key={i}>
-                                    {[item.sku, item.title]
-                                      .filter(Boolean)
-                                      .join(" · ")}{" "}
-                                    × {item.quantity}
-                                    {item.price != null &&
-                                      ` · ${item.price} ${c.currency}/шт.`}
-                                  </li>
-                                ))}
-                              </ul>
-                            </details>
-                          ) : (
-                            "—"
-                          )}
-                        </Table.Td>
-                        <Table.Td style={{ whiteSpace: "nowrap" }}>
-                          {c.total == null ? "—" : c.total + " " + c.currency}
-                        </Table.Td>
-                        <Table.Td>
-                          <Badge
-                            color={
-                              c.status === "completed"
-                                ? "teal"
-                                : c.status === "archived"
-                                  ? "gray"
-                                  : "orange"
-                            }
-                          >
-                            {statuses[c.status as keyof typeof statuses]}
-                          </Badge>
-                        </Table.Td>
-                      </Table.Tr>
-                    </Fragment>
-                  ))}
-                </Table.Tbody>
-              </Table>
-            </Table.ScrollContainer>
+            <div className="checkout-list">
+              {data.items.map((c, i) => (
+                <Fragment key={c.project + ":" + c.id}>
+                  {sort === "day_amount" &&
+                    c.day !== data.items[i - 1]?.day && (
+                      <h3 className="checkout-day">{displayDay(c.day)}</h3>
+                    )}
+                  <CheckoutCard cart={c} />
+                </Fragment>
+              ))}
+            </div>
           ) : (
             <p>
               {!data.synced_through && !data.error

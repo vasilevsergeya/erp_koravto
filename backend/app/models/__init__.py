@@ -576,6 +576,7 @@ class ShopifyCheckout(Base):
     country: Mapped[str] = mapped_column(String(2))
     match_state: Mapped[str] = mapped_column(String(20))
     total: Mapped[Decimal | None] = mapped_column(Numeric)
+    shipping_amount: Mapped[Decimal | None] = mapped_column(Numeric)
     currency: Mapped[str] = mapped_column(Text)
     items: Mapped[list] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

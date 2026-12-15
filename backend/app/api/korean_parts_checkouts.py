@@ -38,6 +38,7 @@ class SourceCart(BaseModel):
     country: str = Field(max_length=2)
     items: list[Line] = Field(max_length=250)
     total: Amount | None
+    shipping_amount: Amount | None = None
     currency: str = Field(pattern="^[A-Z]{3}$")
 
 
@@ -96,7 +97,12 @@ def receive(batch: Batch, db: Session = Depends(get_db)):
                 row.email.strip().lower(),
                 row.phone.strip(),
             )
-            cart.country, cart.currency, cart.total = row.country.upper(), row.currency, row.total
+            cart.country, cart.currency = row.country.upper(), row.currency
+            # Korean Parts sends the merchandise subtotal, unlike Shopify.
+            cart.shipping_amount = row.shipping_amount
+            cart.total = row.total
+            if cart.total is not None and row.shipping_amount is not None:
+                cart.total += row.shipping_amount
             cart.items = [item.model_dump(mode="json") for item in row.items]
             cart.completed_at = row.updated_at if row.state == "completed" else None
             link_buyer(db, cart, snapshot)
