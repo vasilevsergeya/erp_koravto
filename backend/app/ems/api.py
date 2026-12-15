@@ -1,4 +1,4 @@
-"""Staff-only EMS registration, immutable receipts and marked previews."""
+"""Staff-only EMS registration and immutable receipts."""
 
 import base64
 import hashlib
@@ -24,6 +24,7 @@ from app.core.settings import direct_secret, put_setting
 from app.ems import invoices, koreapost, registration_mode
 from app.ems.documents import render
 from app.ems.parcel import Address, Input, Line, Parcel, Sender, ShippingOptions, errors
+from app.ems.tracking import confirmed_track, sync_tracking
 from app.models import AuditEvent, EmsDocument, now, uid
 from app.services.storage import s3_client
 
@@ -82,6 +83,7 @@ def describe(record):
         "state": record.state,
         "created": record.created_at,
         "tracking": record.receipt.get("tracking", ""),
+        "onec_sync": record.receipt.get("onec_sync", ""),
         "reference": order_reference(record.id) if record.mode == "production" else "",
         "error": record.error,
         "printable": record.state in ("saving", "ready"),
@@ -91,8 +93,10 @@ def describe(record):
 @router.get("/documents")
 def recent(db: DB, user=Depends(writer), invoice_id: UUID | None = None):
     stmt = select(EmsDocument)
+    if registration_mode() == "production":
+        stmt = stmt.where(EmsDocument.mode == "production")
     if invoice_id:
-        # A registered shipment must stay accessible even after 20 new previews.
+        # Keep the active registration at the top of the invoice history.
         active = (EmsDocument.mode == "production") & (EmsDocument.state != "rejected")
         stmt = stmt.where(EmsDocument.invoice_id == str(invoice_id)).order_by(active.desc())
     documents = []
@@ -296,7 +300,9 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     register = body.mode != "preview"
     production = body.mode == "production"
     if production and ident == DEMO:
-        raise HTTPException(422, "Для учебной накладной доступен только предпросмотр.")
+        raise HTTPException(422, "Учебную накладную нельзя зарегистрировать в Korea Post.")
+    if not register and registration_mode() == "production":
+        raise HTTPException(409, "Предпросмотр отключён. Обновите страницу.")
     if register and body.mode != registration_mode():
         raise HTTPException(409, "Режим EMS изменился. Обновите страницу.")
     if register and not body.confirm:
@@ -409,10 +415,24 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             db.commit()
             return describe(record)
         record = db.get(EmsDocument, record_id)
-        record.receipt = receipt
+        record.receipt = {**receipt, "onec_sync": "pending"} if production else receipt
         record.state = "saving"
         db.commit()
+        if production:
+            sync_tracking(db, record, user.id)
     return dict(save(db, db.get(EmsDocument, record_id)), issues=validation)
+
+
+@router.post("/documents/{ident}/sync-tracking")
+def retry_tracking(ident: UUID, db: DB, user=Depends(writer)):
+    record = db.get(EmsDocument, str(ident))
+    if (
+        registration_mode() != "production" or not record or record.mode != "production"
+        or record.state not in ("ready", "saving") or not confirmed_track(record.receipt)
+        or record.receipt.get("onec_sync") not in ("pending", "synced")
+    ):
+        raise HTTPException(409, "Запись трека недоступна. Сверьте накладную в 1С.")
+    return describe(sync_tracking(db, record, user.id))
 
 
 @router.post("/documents/{ident}/regenerate")
@@ -420,6 +440,8 @@ def regenerate(
     ident: UUID, db: DB, options: ShippingOptions | None = None, user=Depends(writer)
 ):
     """Refresh the invoice into a new preview, without creating a postal application."""
+    if registration_mode() == "production":
+        raise HTTPException(409, "Для повторной печати откройте готовую квитанцию.")
     previous = db.get(EmsDocument, str(ident))
     if not previous or previous.state not in ("ready", "saving"):
         raise HTTPException(409, "Сформировать новую версию можно только для готового PDF.")

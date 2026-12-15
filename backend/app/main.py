@@ -25,13 +25,13 @@ from app.api import (
     mail,
     message_actions,
     nomenclature,
-    onec_orders,
     notifications,
+    onec_orders,
     parts_pricing,
     proxies,
     quick_replies,
-    sales_report,
     reply_templates,
+    sales_report,
     sales_script,
     settings,
     shopify_checkouts,
@@ -39,14 +39,15 @@ from app.api import (
     team_admin,
     webhooks,
 )
-from app.ems import api as ems
-from app.shop import api as shop
 from app.core.config import config
 from app.core.db import SessionLocal, engine
 from app.core.logging import configure_logging
 from app.core.security import token_hash
 from app.core.settings import redis_client
+from app.ems import api as ems
+from app.ems.tracking import retry_loop
 from app.models import LoginSession, User, now
+from app.shop import api as shop
 
 log = logging.getLogger("crm")
 
@@ -55,11 +56,13 @@ log = logging.getLogger("crm")
 async def lifespan(app):
     configure_logging("api")
     alerts = asyncio.create_task(proxies.alert_loop())
+    tracking = asyncio.create_task(retry_loop())
     try:
         yield
     finally:
         alerts.cancel()
-        await asyncio.gather(alerts, return_exceptions=True)
+        tracking.cancel()
+        await asyncio.gather(alerts, tracking, return_exceptions=True)
         engine.dispose()
 
 

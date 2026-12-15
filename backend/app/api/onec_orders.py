@@ -1,4 +1,4 @@
-"""Read-only expense invoices. Shipping eligibility is checked separately by EMS."""
+"""Expense invoices with confirmed EMS tracking linked by the 1C invoice UUID."""
 
 from datetime import date, datetime
 from decimal import Decimal
@@ -9,11 +9,14 @@ from uuid import UUID
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.auth import current_user
 from app.core.db import get_db
+from app.ems.tracking import confirmed_track
 from app.integrations.onec import OneCError, customer_endpoint
+from app.models import EmsDocument
 from app.services.onec_customers import connection_settings
 
 
@@ -40,6 +43,9 @@ class Summary(BaseModel):
     country: str
     country_name: str
     status: str
+    tracking: str = ""
+    ems_tracking: str = ""
+    ems_sync: str = ""
 
 
 class Choices(BaseModel):
@@ -90,7 +96,7 @@ class Detail(Summary):
     closed: bool
     returns: bool
     carrier: str
-    tracking: str
+    tracking: str = Field(...)
     weight_kg: Decimal | None
     length: Decimal
     width: Decimal
@@ -105,6 +111,33 @@ class Detail(Summary):
     refunded: Decimal
     comment: str
     client_comment: str
+
+
+def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
+    # The receipt is saved against the exact invoice before PDF storage. Keep
+    # that link authoritative even if the storage service is unavailable.
+    by_id = {str(row.id): row for row in rows}
+    if not by_id:
+        return
+    for row in rows:
+        row.ems_tracking = ""
+        row.ems_sync = ""
+    stmt = select(EmsDocument.invoice_id, EmsDocument.receipt).where(
+        EmsDocument.invoice_id.in_(by_id.keys()),
+        EmsDocument.mode == "production",
+        EmsDocument.state.in_(("saving", "ready")),
+    )
+    for invoice_id, receipt in db.execute(stmt):
+        track = confirmed_track(receipt)
+        if not track:
+            continue
+        order = by_id[invoice_id]
+        order.ems_tracking = track
+        order.ems_sync = receipt.get("onec_sync", "")
+        if not order.tracking.strip():
+            order.tracking = track
+        elif order.tracking.strip() != track:
+            order.ems_sync = "conflict"
 
 
 def fetch(db, params):
@@ -190,6 +223,7 @@ def orders(
         or len({row.id for row in result.orders}) != len(result.orders)
     ):
         raise HTTPException(502, "Получена некорректная страница заказов из 1С.")
+    attach_ems_tracking(db, result.orders)
     return result
 
 
@@ -201,4 +235,5 @@ def detail(order_id: UUID, db: DB) -> Detail:
         raise HTTPException(502, "Проверьте формат карточки заказа в расширении 1С.") from None
     if order.id != order_id:
         raise HTTPException(502, "1С вернула другую накладную. Обновите список заказов.")
+    attach_ems_tracking(db, [order])
     return order

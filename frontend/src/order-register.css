@@ -53,6 +53,8 @@
 .oc-open { display: inline-block; color: #077967; font-weight: 650; text-align: left; border: 0; padding: 0; background: none; overflow-wrap: anywhere; }
 .oc-open:hover { text-decoration: underline; }
 .oc-status { display: inline-block; background: #eef3f8; color: #425d74; font-size: 11px; padding: 4px 8px; border-radius: 6px; }
+.oc-register .oc-track { color: #087862; font-weight: 600; font-variant-numeric: tabular-nums; user-select: all; }
+.oc-register .oc-conflict { color: #a24910; }
 .oc-pager { padding: 10px 16px; }
 .oc-pager label, .oc-empty { display: flex; align-items: center; gap: 8px; }
 .oc-empty { justify-content: center; flex-wrap: wrap; padding: 48px 16px; color: #586e83; }

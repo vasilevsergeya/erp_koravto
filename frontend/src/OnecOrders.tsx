@@ -22,6 +22,9 @@ type Order = {
   country: string;
   country_name: string;
   status: string;
+  tracking: string;
+  ems_tracking: string;
+  ems_sync: string;
 };
 type Choices = { projects: string[]; countries: string[]; statuses: string[] };
 type OrderPage = { total: number; orders: Order[]; filters?: Choices | null };
@@ -91,7 +94,6 @@ type Detail = Order & {
   closed: boolean;
   returns: boolean;
   carrier: string;
-  tracking: string;
   weight_kg: string | null;
   length: string;
   width: string;
@@ -141,7 +143,7 @@ function OrderDetails({ order: o, onEms }: { order: Detail; onEms: () => void })
         </div>
         <div className="oc-grand"><span>Итого</span><strong>{total(o)}</strong></div>
         <Button size="sm" color="teal" leftSection={<PackageCheck size={17} />} onClick={onEms}>
-          Сформировать EMS
+          {o.ems_tracking ? "Квитанция EMS" : "Сформировать EMS"}
         </Button>
       </div>
       <div className="oc-sections">
@@ -172,6 +174,11 @@ function OrderDetails({ order: o, onEms }: { order: Detail; onEms: () => void })
           <dl>
             <dt>Перевозчик</dt><dd>{display(o.carrier)}</dd>
             <dt>Трек-номер</dt><dd>{display(o.tracking)}</dd>
+            {o.ems_tracking && o.tracking !== o.ems_tracking &&
+              <><dt>Трек EMS</dt><dd>{o.ems_tracking}</dd></>}
+            {o.ems_tracking && o.ems_sync && <><dt>Запись в 1С</dt>
+              <dd>{o.ems_sync === "synced" ? "Подтверждена" : o.ems_sync === "conflict"
+                ? "Требуется сверка" : "Ожидает подтверждения"}</dd></>}
             <dt>Страна</dt><dd>{country(o)}</dd>
             <dt>Вес, кг</dt><dd>{measure(o.weight_kg)}</dd>
             <dt>Д × Ш × В, см</dt><dd>{[o.length, o.width, o.height].map(measure).join(" × ")}</dd>
@@ -382,7 +389,16 @@ export function OnecOrders() {
                 <td className="oc-num"><b>{total(o)}</b></td>
                 <td>{display(o.project)}</td>
                 <td>{country(o)}</td>
-                <td>{o.status ? <span className="oc-status">{o.status}</span> : "—"}</td>
+                <td>
+                  {o.status ? <span className="oc-status">{o.status}</span> : "—"}
+                  {(o.ems_tracking || o.tracking) && (
+                    <small className="oc-track">
+                      {o.ems_tracking ? "EMS" : "Трек"} · {o.ems_tracking || o.tracking}
+                    </small>
+                  )}
+                  {o.ems_sync === "pending" && <small>Ожидает записи в 1С</small>}
+                  {o.ems_sync === "conflict" && <small className="oc-conflict">Сверить с 1С</small>}
+                </td>
                 <td><ChevronRight size={15} aria-hidden /></td>
               </tr>
             ))}</tbody>

@@ -57,11 +57,17 @@ async function run() {
         if (p.endsWith("/settings")) return send({ missing: [], mode: "production" });
         if (p === "/api/ems/documents") return send(documents);
         if (route.request().method() === "POST") {
-          const body = route.request().postDataJSON();
+          const body = route.request().postData() ? route.request().postDataJSON() : {};
           submissions.push(body);
-          if (p.endsWith("/regenerate")) return send(documents[0]);
-          if (body.confirm !== (body.mode === "production") || !p.includes(rows[25].id)) errors.push("wrong preview");
+          if (p.endsWith("/sync-tracking")) {
+            documents[0].onec_sync = "synced";
+            rows[25].ems_sync = "synced";
+            return send(documents[0]);
+          }
+          if (body.mode !== "production" || !body.confirm || !p.includes(rows[25].id)) errors.push("wrong registration");
+          Object.assign(rows[25], { tracking: "EG000000001KR", ems_tracking: "EG000000001KR", ems_sync: "pending" });
           documents.unshift({ id: body.mode, mode: body.mode, options: body.parcel, state: "ready",
+            tracking: rows[25].tracking, onec_sync: "pending",
             number: rows[25].number, printable: true, created: new Date().toISOString() });
           return send(documents[0]);
         }
@@ -89,57 +95,51 @@ async function run() {
     assert.ok(emsCalls.includes("/api/ems/invoices/" + rows[25].id));
     assert.ok(emsCalls.filter(x => x.includes("/documents")).every(x => x.endsWith("?invoice_id=" + rows[25].id)));
     await text("Рабочий режим").waitFor();
-    await button("Предпросмотр PDF").click();
+    assert.equal(await button("Предпросмотр PDF").count(), 0);
+    const register = button("Оформить EMS с трек-номером");
+    await register.click();
     const dialog = page.getByRole("dialog").filter({ hasText: "Параметры EMS" });
     const radio = name => dialog.getByRole("radio", {name, exact:true});
     const exportFlag = dialog.getByRole("checkbox", { name: /수출면장건/ });
     await dialog.getByText(/요금후납/).waitFor();
+    await dialog.getByText("Реальная заявка на забор посылки").waitFor();
     assert.ok(await radio("Sample 상품견본").isChecked());
     assert.ok(await radio("EMS").isChecked());
     assert.equal(await exportFlag.isChecked(), false);
     await radio("EMS Premium").check();
     await dialog.getByText("Отмена").click();
     assert.equal(submissions.length, 0);
-    await button("Предпросмотр PDF").click();
-    assert.ok(await radio("EMS").isChecked());
+    await register.click();
     await radio("Merchandise 상품").check();
     await exportFlag.check();
     await radio("EMS Premium").check();
-    await dialog.getByText("Создать PDF").click();
-    await text("Бланк EMS · A4").waitFor();
-    assert.equal(submissions[0].mode, "preview");
-    assert.equal(submissions[0].parcel.category, "Merchandise");
-    assert.equal(submissions[0].parcel.service, "32");
-    assert.ok(submissions[0].parcel.export_required);
-    await button("Перегенерировать").click();
-    assert.ok(await radio("EMS Premium").isChecked());
-    await radio("Sample 상품견본").check();
-    await exportFlag.uncheck();
-    await dialog.getByText("Создать PDF").click();
-    await text(/Предпросмотр добавлен/).waitFor();
-    assert.deepEqual(submissions[1], { service: "32", category: "Sample", export_required: false,
-      export_number: "", export_split: false });
-    const register = button("Оформить EMS с трек-номером");
-    await register.click();
-    await dialog.getByText("Реальная заявка на забор посылки").waitFor();
-    await dialog.getByText("Отмена").click();
-    assert.equal(submissions.length, 2);
-    await register.click();
-    await radio("EMS").check();
     const submit = dialog.getByText("Зарегистрировать в Korea Post", { exact: true });
+    assert.ok(await submit.isEnabled());
+    await radio("EMS").check();
     assert.ok(await submit.isDisabled());
     await dialog.getByRole("textbox").fill("AAA00000000001");
-    assert.equal(submissions.length, 2);
+    assert.equal(submissions.length, 0);
     await submit.click();
     await text("Заявка Korea Post").waitFor();
-    assert.equal(submissions[2].mode, "production");
+    await text("Бланк EMS · A4").waitFor();
+    assert.equal(await button("Перегенерировать").count(), 0);
+    assert.equal(submissions[0].mode, "production");
     assert.ok(await register.isDisabled());
-    assert.ok(submissions[2].confirm);
-    assert.equal(submissions[2].parcel.export_number, "AAA00000000001");
-    assert.equal(submissions[2].parcel.service, "31");
+    assert.ok(submissions[0].confirm);
+    assert.equal(submissions[0].parcel.category, "Merchandise");
+    assert.equal(submissions[0].parcel.export_number, "AAA00000000001");
+    assert.equal(submissions[0].parcel.service, "31");
+    await page.locator(".oc-register .oc-track").filter({hasText:"EG000000001KR"}).waitFor();
+    await button("Повторить запись трека в 1С").click();
+    await text("Трек в 1С").waitFor();
+    assert.equal(emsCalls.filter(p=>p.endsWith("/documents")).length, 1);
     await button("К заказу").click();
+    await page.locator(".oc-detail dd").filter({hasText:"EG000000001KR"}).waitFor();
+    await text("Подтверждена").waitFor();
+    await button("Квитанция EMS").waitFor();
     await button("Закрыть заказ").click();
     await text("26–50 из 60").waitFor();
+    await page.locator(".oc-register .oc-track").filter({hasText:"EG000000001KR"}).waitFor();
     const sortButton = label => button("Сортировать по полю «" + label + "»");
     const choose = async (label, option) => {
       await page.getByRole("textbox", { name: label, exact: true }).click();
@@ -217,7 +217,7 @@ async function run() {
     await text("TEST-PART").waitFor();
     assert.equal(await page.locator(".oc-detail").evaluate(el => el.scrollWidth - el.clientWidth), 0);
     assert.deepEqual(errors, []);
-    console.log("OK: navigation, pages, search, details, scoped EMS preview, retry, desktop and mobile");
+    console.log("OK: navigation, pages, search, details, EMS registration, tracking and 1C retry, retry, desktop and mobile");
   } catch (e) {
     console.error(errors, (await page.locator("body").innerText()).slice(0, 400));
     throw e;

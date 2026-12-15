@@ -12,12 +12,12 @@ import {
   Group,
 } from "@mantine/core";
 import {
-  FileText,
   Search,
   Settings,
   PackageCheck,
   RefreshCw,
 } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import "./ems.css";
 
@@ -89,6 +89,7 @@ type Doc = {
   id: string;
   reference?: string;
   existing?: boolean;
+  onec_sync?: string;
   options?: Options;
   number?: string;
   created: string;
@@ -126,26 +127,26 @@ const states: Record<string, string> = {
 };
 const usd = (cents: number) => (cents / 100).toFixed(2) + " USD";
 
-type IssueMode = "dev" | "production" | "preview";
-type Request = { mode: IssueMode } | { mode: "regenerate"; doc: Doc };
+type IssueMode = Config["mode"];
+type Request = { mode: IssueMode };
 
 function ShippingDialog({ request, invoice, close, submit }: {
   request: Request;
-  invoice?: Invoice;
+  invoice: Invoice;
   close: () => void;
   submit: (values: Options) => void;
 }) {
   const dev = request.mode === "dev";
   const live = request.mode === "production";
-  const source = request.mode === "regenerate" ? request.doc.options : invoice?.parcel;
-  const number = request.mode === "regenerate" ? request.doc.number : invoice?.number;
+  const source = invoice.parcel;
+  const number = invoice.number;
   const [service, setService] = useState(source?.service ?? "31");
   const [category, setCategory] = useState(source?.category ?? "Sample");
   const [required, setRequired] = useState(source?.export_required ?? false);
   const [declaration, setDeclaration] = useState(source?.export_number ?? "");
   const [split, setSplit] = useState(source?.export_split ?? false);
   const standardExport = required && service === "31";
-  const invalid = standardExport && (live || dev || !!declaration) && !/^[A-Z0-9]{14,15}$/.test(declaration);
+  const invalid = standardExport && !/^[A-Z0-9]{14,15}$/.test(declaration);
   const demoExport = standardExport && dev && invoice?.demo;
   return (
     <Modal opened onClose={close} centered size="md" zIndex={1200}
@@ -172,7 +173,7 @@ function ShippingDialog({ request, invoice, close, submit }: {
           <Alert color="orange">Для теста с номером декларации откройте накладную из 1С.</Alert>
         ) : (
           <Stack gap="xs">
-            <TextInput label="Номер экспортной декларации" required={live || dev}
+            <TextInput label="Номер экспортной декларации" required
               description="14–15 латинских букв или цифр. Обязателен для передачи в EMS."
               value={declaration} maxLength={15}
               onChange={(e) => setDeclaration(e.currentTarget.value.trim().toUpperCase())}
@@ -183,7 +184,7 @@ function ShippingDialog({ request, invoice, close, submit }: {
           </Stack>
         ))}
         <Text size="sm" fw={500} c="teal.9">요금후납 · Постоплата по договору</Text>
-        {live && invoice ? (
+        {live ? (
           <Alert color="orange" title="Реальная заявка на забор посылки">
             <Text size="sm" fw={600}>
               {service === "32" ? "EMS Premium" : "EMS"} · {category} · {invoice.parcel.gross} г
@@ -196,16 +197,11 @@ function ShippingDialog({ request, invoice, close, submit }: {
               Korea Post получит данные отправителя, получателя и товаров.
             </Text>
           </Alert>
-        ) : dev ? (
+        ) : (
           <Alert color="orange">
             В тестовый API Korea Post будут переданы данные отправителя, получателя,
             товаров и выбранные параметры. Реальная отправка не создаётся.
           </Alert>
-        ) : (
-          <Text size="sm" c="dimmed">
-            {request.mode === "regenerate" ? "Предыдущий PDF и трек сохранятся. " : ""}
-            Предпросмотр без передачи данных в Korea Post.
-          </Text>
         )}
         <Group justify="flex-end" gap="xs">
           <Button variant="default" onClick={close}>Отмена</Button>
@@ -214,7 +210,7 @@ function ShippingDialog({ request, invoice, close, submit }: {
             export_number: standardExport ? declaration : "",
             export_split: standardExport && split,
           })}>
-            {live ? "Зарегистрировать в Korea Post" : dev ? "Передать в тестовый API" : "Создать PDF"}
+            {live ? "Зарегистрировать в Korea Post" : "Передать в тестовый API"}
           </Button>
         </Group>
       </Stack>
@@ -259,6 +255,11 @@ async function readInvoice(id: string) {
 }
 
 export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }) {
+  const queries = useQueryClient();
+  const refreshOrders = (id: string) => {
+    void queries.invalidateQueries({ queryKey: ["onec-order", id] });
+    void queries.invalidateQueries({ queryKey: ["onec-orders"] });
+  };
   const [request, setRequest] = useState<Request>();
   const [cfg, setCfg] = useState<Config>(),
     [configOpen, setConfigOpen] = useState(false),
@@ -283,8 +284,10 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
       setBusy(false);
     }
   };
-  const recent = async (id?: string) =>
-    setDocs(await api<Doc[]>(documentsPath(invoiceId ?? id)));
+  const recent = async (id?: string) => {
+    const list = await api<Doc[]>(documentsPath(invoiceId ?? id));
+    setDocs(list.filter((d) => d.mode !== "preview"));
+  };
   useEffect(() => {
     let mounted = true;
     setBusy(true);
@@ -295,7 +298,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
       api<Config>(endpoint + "/settings")
         .then((c) => { if (mounted) setCfg(c); }).catch(report),
       api<Doc[]>(documentsPath(invoiceId))
-        .then((d) => { if (mounted) setDocs(d); }).catch(report),
+        .then((d) => { if (mounted) setDocs(d.filter((item) => item.mode !== "preview")); }).catch(report),
       invoiceId && readInvoice(invoiceId)
         .then((v) => { if (mounted) setInvoice(v); }).catch(report),
     ]).finally(() => { if (mounted) setBusy(false); });
@@ -323,17 +326,14 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
       setError("");
     }
   };
-  const regenerate = async (doc: Doc, options: Options) => {
-    const next = await api<Doc>(
-      endpoint + "/documents/" + doc.id + "/regenerate",
-      "POST",
-      options,
-    );
+  const syncTrack = async (doc: Doc) => {
+    const result = await api<Doc>(endpoint + "/documents/" + doc.id + "/sync-tracking", "POST");
+    if (invoice) refreshOrders(invoice.id);
+    else void queries.invalidateQueries({ queryKey: ["onec-orders"] });
     await recent(invoice?.id);
-    setNote(
-      "Предпросмотр добавлен в список. Предыдущий PDF сохранён. " +
-        (next.issues?.join(" · ") || ""),
-    );
+    setNote(result.onec_sync === "synced" ? "Трек записан в 1С." :
+      result.onec_sync === "conflict" ? "Сверьте накладную в 1С." :
+      "1С пока не подтвердила запись. ERP повторит попытку автоматически.");
   };
   const issue = async (mode: IssueMode, options: Options) => {
     if (!invoice || !p) return;
@@ -342,8 +342,9 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
     const d = await api<Doc>(
       endpoint + "/invoices/" + invoice.id + "/documents",
       "POST",
-      { mode, parcel, revision: invoice.revision, confirm: mode !== "preview" },
+      { mode, parcel, revision: invoice.revision, confirm: true },
     );
+    if (d.mode === "production" && d.tracking) refreshOrders(invoice.id);
     setInvoice({ ...invoice, parcel, issues: d.issues || [] });
     setNote(
       d.existing
@@ -356,14 +357,12 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
   };
   return (
     <section className="ems-panel surface">
-      {request && (
+      {request && invoice && (
         <ShippingDialog request={request} invoice={invoice}
           close={() => setRequest(undefined)}
           submit={(options) => {
             setRequest(undefined);
-            void run(() => request.mode === "regenerate"
-              ? regenerate(request.doc, options)
-              : issue(request.mode, options));
+            void run(() => issue(request.mode, options));
           }} />
       )}
       <fieldset disabled={busy}>
@@ -489,7 +488,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
           >
             Найти
           </Button>
-          <Button
+          {cfg?.mode === "dev" && <Button
             variant="light"
             type="button"
             onClick={() =>
@@ -501,7 +500,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
             }
           >
             Демо без 1С
-          </Button>
+          </Button>}
           <Button
             variant="subtle"
             type="button"
@@ -550,11 +549,6 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                 </h3>
                 <span>Перевозчик в 1С · {invoice.carrier || "не указан"}</span>
               </Group>
-              {invoice.blocked.length > 0 && (
-                <Alert color="orange">
-                  {invoice.blocked.join(" ")} Доступен просмотр.
-                </Alert>
-              )}
               <h3>Получатель</h3>
               <div className="ems-grid">
                 <AddressFields
@@ -688,11 +682,11 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                   {cfg.missing.join(", ")}.
                 </p>
               )}
-              {invoice.demo && (
-                <p>
-                  {live ? "Для учебной накладной доступен только предпросмотр."
-                    : "В демо используются вымышленные данные. Для теста API оставьте их без правок."}
-                </p>
+              {invoice.demo && !live && <p>Для теста API оставьте вымышленные данные без правок.</p>}
+              {invoice.blocked.length > 0 && !registered && (
+                <Alert color="orange" title="Оформление недоступно">
+                  {invoice.blocked.join(" ")}
+                </Alert>
               )}
               {registered && (
                 <Alert color={registered.printable ? "teal" : "orange"}>
@@ -702,12 +696,6 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                 </Alert>
               )}
               <Group mt="md">
-                <Button
-                  leftSection={<FileText size={16} />}
-                  onClick={() => setRequest({ mode: "preview" })}
-                >
-                  Предпросмотр PDF
-                </Button>
                 {!(live && invoice.demo) && <Button
                   variant={live ? "filled" : "light"}
                   color={live ? "teal" : undefined}
@@ -721,10 +709,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                   {live ? "Оформить EMS с трек-номером" : "Тест EMS с трек-номером"}
                 </Button>}
               </Group>
-              <small>
-                Предпросмотр не передаёт данные в Korea Post. Правки действуют
-                только для документа EMS.
-              </small>
+              <small>Правки адреса и посылки действуют только для квитанции EMS.</small>
             </div>
           </>
         )}
@@ -754,19 +739,12 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
             </Button>
           </Group>
           {!docs.length && <p>Документов пока нет.</p>}
-          {docs.some((d) => d.printable) && (
-            <small>
-              «Перегенерировать» создаёт новый предпросмотр по актуальной
-              накладной из 1С. Старый PDF и трек сохраняются. Новая заявка в EMS
-              не подаётся.
-            </small>
-          )}
           {docs.map((d) => (
             <div key={d.id} className="ems-doc">
               <Group gap="sm">
                 <b>{d.number}</b>
                 <span>{new Date(d.created).toLocaleString("ru-RU")}</span>
-                <span>{d.mode === "production" ? "Заявка Korea Post" : d.mode === "dev" ? "Тест EMS" : "Предпросмотр"}</span>
+                <span>{d.mode === "production" ? "Заявка Korea Post" : "Тест EMS"}</span>
                 {d.options && <span>
                   {d.options.service === "32" ? "EMS Premium" : "EMS"} · {d.options.category}
                   {d.options.export_required && " · 수출면장건"}
@@ -798,16 +776,13 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                     >
                       PDF с инвойсом
                     </Button>
-                    <Button
-                      size="xs"
-                      variant="subtle"
-                      leftSection={<RefreshCw size={14} />}
-                      title="Создать новый PDF по текущим данным накладной без отправки в Korea Post"
-                      onClick={() => setRequest({ mode: "regenerate", doc: d })}
-                    >
-                      Перегенерировать
-                    </Button>
                   </>
+                )}
+                {d.onec_sync === "synced" && <Badge color="teal">Трек в 1С</Badge>}
+                {d.onec_sync === "pending" && (
+                  <Button size="xs" variant="light" onClick={() => void run(() => syncTrack(d))}>
+                    Повторить запись трека в 1С
+                  </Button>
                 )}
                 {d.state === "saving" && (
                   <Button
@@ -827,6 +802,12 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                   </Button>
                 )}
               </Group>
+              {d.onec_sync === "pending" && (
+                <p role="status">Трек в ERP. Запись в 1С ожидает подтверждения и повторится автоматически.</p>
+              )}
+              {d.onec_sync === "conflict" && (
+                <p role="alert">1С отклонила запись трека. Сверьте номер накладной, статус и трек в 1С.</p>
+              )}
               {d.error && <p role="alert">{d.error}</p>}
               {d.reference && !d.printable && <p>Номер для сверки с Korea Post · {d.reference}</p>}
             </div>

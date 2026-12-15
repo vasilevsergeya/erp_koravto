@@ -19,7 +19,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.api.auth import current_user
 from app.core.db import get_db
-from app.ems import api, invoices, koreapost
+from app.ems import api, invoices, koreapost, tracking
 from app.ems.documents import render
 from app.ems.parcel import ShippingOptions, errors, fields
 from app.models import AuditEvent, EmsDocument, Setting, User
@@ -583,6 +583,7 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         key="test", customer="0011223344", security="0123456789ABCDEF", approval="TEST"
     ))
     monkeypatch.setattr(api, "settings", lambda db: settings)
+    monkeypatch.setattr(tracking, "connection_settings", lambda db: (("https://example.test", "u", "p"), None))
     url = "/api/ems/invoices/" + str(uuid4())
     demo_url = "/api/ems/invoices/" + str(api.DEMO)
     body = dict(mode="production", revision=api.signature(source),
@@ -594,6 +595,7 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         patch.object(api, "s3_client", return_value=s3),
         patch.object(api, "bucket", return_value="test"),
         patch.object(koreapost, "apply_production", return_value=receipt) as send,
+        patch.object(tracking, "write_tracking", return_value="pending") as sync,
         patch.object(koreapost, "apply_dev") as dev,
     ):
         def submit(data, path=url):
@@ -608,7 +610,7 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         for confirm in (False, 1, "true"):
             assert submit(body | {"confirm": confirm}).status_code == 422
         assert submit(body | {"revision": "a" * 64}).status_code == 409
-        assert submit(body | {"mode": "preview", "confirm": False}).json()["mode"] == "preview"
+        assert submit(body | {"mode": "preview", "confirm": False}).status_code == 409
         source["blocked"] = ["closed"]
         assert submit(body | {"revision": api.signature(source)}).status_code == 422
         source["blocked"] = []
@@ -620,6 +622,8 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         issued = submit(body).json()
         assert issued["state"] == "saving" and issued["tracking"] == receipt["tracking"]
         assert issued["reference"] != rejected["reference"]
+        assert issued["onec_sync"] == "pending" and sync.call_count == 1
+        assert sync.call_args.args[1:] == (url.split("/")[-1], "INV", receipt["tracking"])
         changed = body | {"parcel": body["parcel"] | {"service": "32", "width": 12}}
         assert submit(changed).json()["existing"]
         s3.blocked = False
@@ -629,8 +633,15 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         for query in ("", "?label_only=true"):
             pdf = client.get(base + "/pdf" + query)
             assert pdf.content.startswith(b"%PDF-") and "TEST" not in pdf.headers["Content-Disposition"]
-        new = client.post(base + "/regenerate").json()
-        assert new["mode"] == "preview" and not new["tracking"]
+        assert client.post(base + "/regenerate").status_code == 409
+        assert sync.call_count == 1
+        sync.return_value = "synced"
+        for _ in range(2):
+            assert client.post(base + "/sync-tracking").json()["onec_sync"] == "synced"
+        assert sync.call_count == 2
+        docs = client.get("/api/ems/documents").json()
+        assert all(d["mode"] == "production" for d in docs)
+        assert any(d["id"] == issued["id"] and d["onec_sync"] == "synced" for d in docs)
         assert submit(body).json()["id"] == issued["id"]
         assert send.call_count == 2
         other_url = "/api/ems/invoices/" + str(uuid4())
@@ -638,5 +649,37 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         unknown = submit(body, other_url).json()
         assert unknown["state"] == "uncertain" and not unknown["printable"]
         assert submit(changed, other_url).json()["id"] == unknown["id"]
-        assert send.call_count == 3
+        assert send.call_count == 3 and sync.call_count == 2
+        for d in (unknown, rejected):
+            assert client.post("/api/ems/documents/" + d["id"] + "/sync-tracking").status_code == 409
+        assert sync.call_count == 2
         dev.assert_not_called()
+
+
+@pytest.mark.parametrize("status,expected", [
+    (200, "synced"), (409, "conflict"), (403, "pending"), (404, "pending"), (500, "pending")
+])
+def test_onec_sync_endpoint(monkeypatch, status, expected):
+    invoice_id, track = str(uuid4()), "UP000000001KR"
+    conn = ("https://example.test/base", "u", "p")
+    response = {"id": invoice_id, "tracking": track}
+    cls = httpx.Client
+
+    def reply(request):
+        import json
+
+        assert request.method == "POST"
+        assert request.url.path == "/base/hs/koravto/ems-tracking"
+        assert json.loads(request.content) == {"id": invoice_id, "number": "INV", "tracking": track}
+        return httpx.Response(status, json=response)
+
+    monkeypatch.setattr(tracking.httpx, "Client", lambda **kw: cls(transport=httpx.MockTransport(reply), **kw))
+    assert tracking.write_tracking(conn, invoice_id, "INV", track) == expected
+    if status == 200:
+        response["id"] = str(uuid4())
+        assert tracking.write_tracking(conn, invoice_id, "INV", track) == "pending"
+        response.update(id=invoice_id, tracking="other")
+        assert tracking.write_tracking(conn, invoice_id, "INV", track) == "pending"
+    if status == 404:
+        response.update(error="invoice_not_found")
+        assert tracking.write_tracking(conn, invoice_id, "INV", track) == "conflict"

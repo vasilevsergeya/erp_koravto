@@ -77,7 +77,9 @@ def detail():
 def client():
     app = FastAPI()
     app.include_router(orders.router)
-    app.dependency_overrides[get_db] = lambda: Mock()
+    db = Mock()
+    db.execute.return_value = []
+    app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[current_user] = lambda: SimpleNamespace(role="manager")
     with TestClient(app) as c:
         yield c
@@ -252,3 +254,57 @@ def test_old_extension_does_not_display_unfiltered_results(client):
         assert client.get(url).status_code == 200
         assert client.get(url, params={"project": "Online"}).status_code == 503
         assert client.get(url, params={"sort": "amount"}).status_code == 503
+
+
+def test_order_tracking_by_uuid_and_storage_failure(client):
+    from sqlalchemy import create_engine
+    from sqlalchemy.dialects.postgresql import JSONB
+    from sqlalchemy.ext.compiler import compiles
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.models import EmsDocument
+
+    @compiles(JSONB, "sqlite")
+    def json_as_text(type_, compiler, **kw):
+        return "JSON"
+
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    EmsDocument.__table__.create(engine)
+    session = sessionmaker(bind=engine, expire_on_commit=False)
+
+    def get_session():
+        with session() as db:
+            yield db
+
+    client.app.dependency_overrides[get_db] = get_session
+    a, b, c = row(), row(), row()
+    with session() as db:
+        for i, (order, mode, state, track, pay) in enumerate([
+            (a, "production", "saving", "EG000000001KR", "12"),
+            (b, "production", "ready", "UP000000001KR", "12"),
+            (c, "dev", "ready", "MG000000001KR", "12"),
+            (c, "preview", "ready", "EG000000002KR", "12"),
+            (c, "production", "uncertain", "EG000000003KR", "12"),
+            (c, "production", "rejected", "UP000000004KR", "12"),
+            (c, "production", "ready", "PW000000001KR", "12"),
+            (c, "production", "ready", "EG000000004KR", "10"),
+        ]):
+            db.add(EmsDocument(invoice_id=order["id"], mode=mode, state=state,
+                fingerprint=str(i), snapshot="unused",
+                receipt={"tracking": track, "prcpaymethcd": pay, "onec_sync": "pending"}))
+        db.commit()
+
+    page = dict(page=1, page_size=25, total=3, orders=[a, b, c])
+    with patch.object(orders, "fetch", return_value=page) as fetch:
+        data = client.get(url).json()["orders"]
+        assert [o["tracking"] for o in data] == ["EG000000001KR", "UP000000001KR", ""]
+        assert data[0]["ems_sync"] == "pending" and data[2]["ems_sync"] == ""
+        assert fetch.call_count == 1
+        fetch.return_value = detail() | a | {"tracking": ""}
+        d = client.get(url + "/" + a["id"]).json()
+        assert d["tracking"] == d["ems_tracking"] == "EG000000001KR"
+        fetch.return_value["tracking"] = "previous"
+        d = client.get(url + "/" + a["id"]).json()
+        assert d["tracking"] == "previous" and d["ems_sync"] == "conflict"
+        assert d["ems_tracking"] == "EG000000001KR"
