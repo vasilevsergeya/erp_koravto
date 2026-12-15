@@ -11,6 +11,7 @@ from enum import IntEnum
 from app.integrations.parts import normalize_part_number
 from app.services.catalog_quotes import (
     LOOKUP_SECONDS,
+    MOBIS_TERMINAL_ERRORS,
     assistant_parts_client,
     supplier_lookup,
 )
@@ -24,7 +25,7 @@ async def checked(read, number):
         if details.get("status") == "not_found":
             return {"state": "not_found"}
         code = details.get("error_code", "")
-        if code not in {"mobis_blocked", "transport_error", "invalid_response"} and not (
+        if code not in {*MOBIS_TERMINAL_ERRORS.values(), "transport_error", "invalid_response"} and not (
             code.startswith("http_") and len(code) == 8 and code[5:].isascii() and code[5:].isdigit()
         ):
             code = "supplier_error"
@@ -114,7 +115,7 @@ async def fetch_parts(numbers, formula):
     from app.services.catalog_health import failure, report
 
     limit = asyncio.Semaphore(3)
-    results = [None] * len(numbers)
+    results: list[dict | None] = [None] * len(numbers)
 
     async def one(client, i, n):
         async with limit:

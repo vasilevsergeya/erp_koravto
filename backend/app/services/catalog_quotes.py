@@ -41,6 +41,12 @@ def requested_numbers(parts: list[str], messages: list[dict]) -> list[str]:
     return result
 
 
+# Keep in sync with MobisUnavailableError in the separately packaged Mobis service.
+MOBIS_TERMINAL_ERRORS = {
+    "Mobis access restricted": "mobis_blocked",
+    "No available proxies": "mobis_no_proxies",
+    "Five failed attempts for this lookup": "mobis_attempts_exhausted",
+}
 SUPPLIER_ATTEMPTS = 6
 REQUEST_SECONDS = 50
 # Mobis and Renault can run consecutively for one part. Leave room for retries
@@ -61,12 +67,14 @@ async def supplier_lookup(read, part, diagnostics):
                 body = response.json()
             except ValueError:
                 body = None
-            # The internal Mobis service already exhausted its bounded retry budget.
-            # Do not amplify an explicit source refusal with six more calls.
-            if (response.status_code == 503 and isinstance(body, dict)
-                    and "(MobisBlockedError)" in str(body.get("detail", ""))):
-                diagnostics["error_code"] = "mobis_blocked"
-                return None
+            if response.status_code == 503 and isinstance(body, dict):
+                detail = str(body.get("detail", "")).strip()
+                terminal = MOBIS_TERMINAL_ERRORS.get(detail)
+                if "(MobisBlockedError)" in detail:  # Older service versions.
+                    terminal = "mobis_blocked"
+                if terminal:
+                    diagnostics["error_code"] = terminal
+                    return None
             error = body.get("error") if isinstance(body, dict) else None
             code = error.get("code") if isinstance(error, dict) else None
             diagnostics["error_code"] = (

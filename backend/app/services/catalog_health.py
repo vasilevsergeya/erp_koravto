@@ -53,6 +53,7 @@ def record(codes, *, probe=False):
     with SessionLocal.begin() as db:
         db.execute(insert(IntegrationHealth).values(name="catalog").on_conflict_do_nothing())
         row = db.get(IntegrationHealth, "catalog", with_for_update=True)
+        assert row is not None  # The upsert above holds the catalog row in this transaction.
         for code in codes:
             row.checked_at = now()
             state = update(row.details, code, row.checked_at.isoformat(), probe=probe)

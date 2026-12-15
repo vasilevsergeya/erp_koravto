@@ -72,3 +72,48 @@ def test_156_one_alert_per_incident(monkeypatch):
         monitor.record([None] + ["price_mobis_blocked"] * 7)
         with SessionLocal() as db:
             assert list(db.scalars(select(Notification.user_id))) == ["duty", "duty"]
+
+
+def test_172_terminal_details_match_mobis_service():
+    import ast
+    from pathlib import Path
+
+    from app.services.catalog_quotes import MOBIS_TERMINAL_ERRORS
+
+    source = Path(__file__).resolve().parents[2] / "integrations/parts/mobis/mobis_api/client.py"
+    if not source.exists():
+        pytest.skip("Contract check requires the full repository")
+    # The deadline is transient, as are the formatted collection failures.
+    refusals = {
+        node.exc.args[0].value
+        for node in ast.walk(ast.parse(source.read_text()))
+        if isinstance(node, ast.Raise)
+        and isinstance(node.exc, ast.Call)
+        and getattr(node.exc.func, "id", None) == "MobisUnavailableError"
+        and isinstance(node.exc.args[0], ast.Constant)
+    }
+    assert refusals == MOBIS_TERMINAL_ERRORS.keys() | {
+        "Mobis request deadline exceeded; availability is unknown"
+    }
+
+
+@pytest.mark.parametrize("source", ["price", "stores"])
+@pytest.mark.parametrize("detail,code", [
+    ("Mobis access restricted", "mobis_blocked"),
+    ("No available proxies", "mobis_no_proxies"),
+    ("Five failed attempts for this lookup", "mobis_attempts_exhausted"),
+    ("Mobis request deadline exceeded; availability is unknown", "http_503"),
+    ("Mobis collection failed after 5 attempt(s) (TimeoutError); availability is unknown", "http_503"),
+])
+def test_172_mobis_503_retries_and_health(monkeypatch, source, detail, code):
+    from app.services.catalog_quotes import SUPPLIER_ATTEMPTS
+
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    request = httpx.Request("GET", "https://example.invalid/")
+    response = httpx.Response(503, request=request, json={"detail": detail})
+    read = AsyncMock(side_effect=httpx.HTTPStatusError("", request=request, response=response))
+    result = asyncio.run(facts.checked(read, "X1"))
+    assert read.await_count == (SUPPLIER_ATTEMPTS if code == "http_503" else 1)
+    assert result == {"state": "error", "error_code": code}
+    failure = monitor.failure({"mobis": {source: result}})
+    assert monitor.update({}, failure, "t0")["last_error_code"] == source + "_" + code
