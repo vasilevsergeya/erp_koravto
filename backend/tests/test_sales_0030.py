@@ -484,3 +484,37 @@ def test_receipt_is_not_a_tracking_request():
     )
     assert codes(r) == ["T68"]
     assert codes(draft("Used parts catalogue", choices=["T72"])) == ["T72"]
+
+
+@pytest.mark.parametrize("target", ["ru", "es", "ar"])
+def test_116_protected_amounts_and_durations(target):
+    import re
+
+    from app.integrations.openai import AIError
+    from app.services.translations import translate_wire
+    from tests.paragraph_acceptance import breaks, examples
+
+    source = examples()["T61"]
+    adapter = AsyncMock()
+
+    async def translation(_, body, purpose):
+        value = body["input"][0]["content"]
+        assert "120.50" not in value and "business days" not in value
+        return dict(status="completed", output=output({"text": value.replace("\n\n", "\n")}))
+
+    adapter.request.side_effect = translation
+    result = asyncio.run(translate_wire(adapter, "test", source, "en", target))
+    assert not changed(source, result) and breaks(result) == breaks(source)
+    assert changed(source, result.replace("120.50", "120.51"))
+    assert changed(source, result.replace("5–10", "5–11"))
+    assert changed(source, result.replace("2 ", "3 "))
+    assert changed(source, result.replace("USD", "EUR"))
+
+    async def duplicate(_, body, purpose):
+        value = body["input"][0]["content"]
+        marker = re.search(r"\[\[.*?\]\]", value)[0]
+        return dict(status="completed", output=output({"text": value + marker}))
+
+    adapter.request.side_effect = duplicate
+    with pytest.raises(AIError):
+        asyncio.run(translate_wire(adapter, "test", source, "en", target))
