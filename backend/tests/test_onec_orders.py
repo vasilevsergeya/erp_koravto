@@ -174,3 +174,81 @@ def test_literal_spaces_and_plus_in_customer_search(client, monkeypatch):
         orders.httpx, "Client", lambda **kw: cls(transport=httpx.MockTransport(reply), **kw)
     )
     assert client.get(url, params={"q": "Example Buyer + Co"}).status_code == 200
+
+
+def test_combined_filters_preserve_unassigned_status_and_inclusive_dates(client):
+    record = dict(row(), date="2026-02-01T23:59:59")
+    filters = dict(projects=["Online", ""], countries=["Germany"], statuses=["", "Готов"])
+    page = dict(page=2, page_size=1, total=2, orders=[record], filters=filters)
+    params = dict(
+        page=2,
+        page_size=1,
+        q="Example",
+        project="Online",
+        country="Germany",
+        status="",
+        date_from="2026-02-01",
+        date_to="2026-02-01",
+        sort="amount",
+        direction="asc",
+    )
+    with patch.object(orders, "fetch", return_value=page) as fetch:
+        response = client.get(url, params=params)
+        assert response.status_code == 200 and fetch.call_args.args[1] == params
+        assert response.json()["filters"] == filters
+        assert response.json()["total"] == 2
+        for wrong in [
+            dict(status="Готов"),
+            dict(project="Other"),
+            dict(country="France"),
+            dict(date_from="2026-02-02", date_to=None),
+            dict(date_to="2026-01-31", date_from=None),
+        ]:
+            query = {k: v for k, v in (params | wrong).items() if v is not None}
+            assert client.get(url, params=query).status_code == 502
+
+
+@pytest.mark.parametrize(
+    "sort",
+    ["order", "number", "date", "client", "client_code", "amount", "project", "country", "status"],
+)
+@pytest.mark.parametrize("direction", ["asc", "desc"])
+def test_sort_keys(client, sort, direction):
+    data = dict(
+        page=1,
+        page_size=25,
+        total=0,
+        orders=[],
+        filters=dict(projects=[], countries=[], statuses=[]),
+    )
+    with patch.object(orders, "fetch", return_value=data) as fetch:
+        assert client.get(url, params=dict(sort=sort, direction=direction)).status_code == 200
+        args = fetch.call_args.args[1]
+        assert (args.get("sort", "date"), args.get("direction", "desc")) == (sort, direction)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"date_from": "2026-02-03", "date_to": "2026-02-02"},
+        {"date_to": "2026-02-30"},
+        {"sort": "id"},
+        {"direction": "up"},
+        {"project": "a" * 251},
+        {"country": "x" * 251},
+        {"status": "x" * 251},
+    ],
+)
+def test_invalid_filters(client, params):
+    with patch.object(orders, "fetch") as fetch:
+        assert client.get(url, params=params).status_code == 422
+        fetch.assert_not_called()
+
+
+def test_old_extension_does_not_display_unfiltered_results(client):
+    with patch.object(
+        orders, "fetch", return_value=dict(page=1, page_size=25, total=1, orders=[row()])
+    ):
+        assert client.get(url).status_code == 200
+        assert client.get(url, params={"project": "Online"}).status_code == 503
+        assert client.get(url, params={"sort": "amount"}).status_code == 503

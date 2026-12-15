@@ -2,12 +2,12 @@
 .oc-toolbar, .oc-pager, .oc-summary, .oc-bottom {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
 }
-.oc-toolbar { padding: 14px 16px; }
+.oc-toolbar { padding: 12px 16px 0; }
 .oc-toolbar form { display: flex; align-items: center; flex: 1 1 405px; min-width: 0; max-width: 500px; gap: 8px; }
 .oc-toolbar .mantine-TextInput-root { flex: 1; min-width: 0; }
-.oc-source, .oc-pager, .oc-table small, .oc-detail dt, .oc-summary span { color: #617386; font-size: 12px; }
+.oc-pager, .oc-table small, .oc-detail dt, .oc-summary span { color: #617386; font-size: 12px; }
 .oc-scroll, .oc-items { overflow: auto; border-block: 1px solid #e3e9ee; }
-.oc-scroll { max-height: max(280px, calc(100dvh - 270px)); }
+.oc-scroll { max-height: max(280px, calc(100dvh - 330px)); }
 .oc-table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: left; font-size: 13px; line-height: 1.35; }
 .oc-table th { position: sticky; top: 0; background: #f3f6f9; color: #52657a; font-size: 12px; font-weight: 600; z-index: 1; white-space: nowrap; }
 .oc-table th, .oc-table td { padding: 9px 12px; border-bottom: 1px solid #e8edf1; }
@@ -17,7 +17,31 @@
 .oc-table b { font-weight: 600; }
 .oc-table small { display: block; font-size: 11px; margin-top: 2px; }
 .oc-table .oc-num { text-align: right; white-space: nowrap; }
-.oc-register { min-width: 830px; }
+.oc-register { min-width: 850px; }
+.oc-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(133px, .83fr)) 1fr 1.15fr 1.22fr;
+  align-items: end;
+  gap: 10px;
+  padding: 8px 16px 14px;
+}
+.oc-filters > *, .oc-mobile-sort > * { min-width: 0; }
+.oc-filters label { color: #53667b; font-size: 12px; font-weight: 500; margin-bottom: 3px; }
+.oc-filters input { font-size: 13px; }
+.oc-filters input[type=date] { padding-inline: 8px; }
+.oc-toolbar .oc-toggle, .oc-mobile-sort { display: none; }
+.oc-register th { padding: 0 9px; }
+.oc-register th:first-child { padding-left: 13px; }
+.oc-sort-group, .oc-sort { display: inline-flex; gap: 3px; align-items: center; }
+.oc-sort {
+  background: transparent; padding: 10px 3px; color: inherit; border: 0;
+  cursor: pointer; font: inherit; white-space: nowrap;
+}
+.oc-sort svg { color: #92a2b3; }
+.oc-sort:hover, .oc-sort:hover svg, .oc-sorted, .oc-sorted svg { color: #087862; }
+.oc-sort:focus-visible { outline-offset: -2px; border-radius: 4px; }
+.oc-sort + .oc-sort { position: relative; margin-left: 5px; }
+.oc-sort + .oc-sort::before { content: ""; height: 12px; border-left: 1px solid #cbd6df; position: absolute; left: -4px; }
 .oc-register tbody tr, .oc-open { cursor: pointer; }
 .oc-register tbody tr:hover, .oc-register tbody tr:focus-within { background: #eff8f6; }
 .oc-register td:first-child { min-width: 117px; }
@@ -48,11 +72,28 @@
 .oc-totals { width: min(100%, 300px); margin-left: auto !important; }
 .oc-totals dd { text-align: right; }
 .oc-totals :is(dt,dd):last-of-type { font-size: 15px; font-weight: 650; color: #15574e; }
+@media (min-width: 761px) and (max-width: 1060px) {
+  .oc-filters { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px 10px; }
+  .oc-filters > * { grid-column: span 2; }
+  .oc-filters > :nth-child(-n+2) { grid-column: span 3; }
+  .oc-scroll { max-height: max(260px, calc(100dvh - 420px)); }
+}
 @media (max-width: 760px) {
-  .oc-scroll { max-height: max(230px, calc(100dvh - 365px)); }
+  .oc-toolbar .oc-toggle { display: inline-block; }
+  .oc-toolbar .mantine-Group-root { gap: 4px; }
+  .oc-toolbar .mantine-Button-root { padding-inline: 7px; }
+  .oc-toolbar .mantine-Button-section { margin-right: 4px; }
+  .oc-toolbar { flex-direction: column; align-items: stretch; }
+  .oc-toolbar form { width: 100%; max-width: none; flex: none; }
+  .oc-filters { display: none; padding: 0 10px 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  .oc-filters.oc-expanded { display: grid; }
+  .oc-filters > :last-child { grid-column: span 2; }
+  .oc-mobile-sort { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; padding: 0 10px 10px; }
+  .oc-mobile-sort button { padding-inline: 8px; }
+  .oc-scroll { max-height: max(230px, calc(100dvh - 405px)); }
   .oc-toolbar, .oc-pager { padding: 10px; gap: 8px; }
   .oc-toolbar .mantine-Group-root { width: 100%; justify-content: space-between; }
-  .oc-source { font-size: 11px; }
+
   .oc-toolbar input { font-size: 12px; }
   .oc-pager .mantine-Pagination-root { order: 3; width: 100%; display: flex; justify-content: center; }
   .oc-register { min-width: 0; display: block; }

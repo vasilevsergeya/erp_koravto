@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import {
-  ActionIcon, Alert, Button, Drawer, Group, Loader, NativeSelect, Pagination, TextInput,
+  ActionIcon, Alert, Button, Drawer, Group, Loader, NativeSelect, Pagination, Select, TextInput,
 } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, ChevronRight, PackageCheck, RefreshCw, Search, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, ChevronRight, ListFilter, PackageCheck, RefreshCw, RotateCcw, Search, X } from "lucide-react";
 import { api } from "./api";
 import { Ems } from "./Ems";
 import "./order-register.css";
@@ -23,7 +23,57 @@ type Order = {
   country_name: string;
   status: string;
 };
-type OrderPage = { total: number; orders: Order[] };
+type Choices = { projects: string[]; countries: string[]; statuses: string[] };
+type OrderPage = { total: number; orders: Order[]; filters?: Choices | null };
+type Filters = {
+  date_from: string;
+  date_to: string;
+  project: string | null;
+  country: string | null;
+  status: string | null;
+};
+const clearFilters: Filters = { date_from: "", date_to: "", project: null, country: null, status: null };
+const sortLabels = {
+  order: "Номер заказа",
+  number: "Номер 1С",
+  date: "Дата",
+  client: "Клиент",
+  client_code: "Код клиента",
+  amount: "Итого",
+  project: "Канал продаж",
+  country: "Страна",
+  status: "Статус",
+};
+type SortKey = keyof typeof sortLabels;
+type Sorting = { key: SortKey; direction: "asc" | "desc" };
+const newest: Sorting = { key: "date", direction: "desc" };
+const columns: SortKey[][] = [
+  ["order", "number"], ["date"], ["client", "client_code"], ["amount"],
+  ["project"], ["country"], ["status"],
+];
+const shortLabels: Partial<Record<SortKey, string>> = { order: "Заказ", number: "№ 1С", client_code: "Код" };
+const sortOptions = Object.entries(sortLabels).map(([value, label]) => ({ value, label }));
+
+function OrderChoice({ label, options, value, onChange }: {
+  label: string;
+  options: string[];
+  value: string | null;
+  onChange: (value: string | null) => void;
+}) {
+  const values = new Set(options);
+  if (value !== null) values.add(value);
+  // A distinct value for an unset 1C field keeps clearing the control equivalent to "Все".
+  const choices = Array.from(values).sort((a, b) => a.localeCompare(b, "ru", { numeric: true }))
+    .map(v => ({ value: "v:" + v, label: v || "Не указано" }));
+  return (
+    <Select label={label} size="xs" placeholder="Все" searchable clearable
+      clearButtonProps={{ "aria-label": "Очистить фильтр «" + label + "»" }}
+      data={choices} nothingFoundMessage="Нет совпадений" maxDropdownHeight={280}
+      value={value === null ? null : "v:" + value}
+      onChange={v => onChange(v === null ? null : v.slice(2))} />
+  );
+}
+
 type Item = {
   part: string;
   kind: string;
@@ -200,51 +250,125 @@ export function OnecOrders() {
   const [input, setInput] = useState("");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Order>();
+  const [filters, setFilters] = useState<Filters>(clearFilters);
+  const [sorting, setSorting] = useState<Sorting>(newest);
+  const [choices, setChoices] = useState<Choices>({ projects: [], countries: [], statuses: [] });
+  const [expanded, setExpanded] = useState(false);
+  const invalidRange = !!(filters.date_from && filters.date_to && filters.date_from > filters.date_to);
+  const activeCount = Number(!!(filters.date_from || filters.date_to)) +
+    [filters.project, filters.country, filters.status].filter(v => v !== null).length;
+  const filtered = !!search || activeCount > 0;
+  const defaultSort = sorting.key === newest.key && sorting.direction === newest.direction;
+  const changeFilters = (patch: Partial<Filters>) => {
+    setFilters(current => ({ ...current, ...patch }));
+    setPage(1);
+  };
+  const sortBy = (key: SortKey) => {
+    setSorting(prev => ({
+      key,
+      direction: prev.key === key ? (prev.direction === "asc" ? "desc" : "asc")
+        : (key === "amount" || key === "date" ? "desc" : "asc"),
+    }));
+    setPage(1);
+  };
+  const SortArrow = sorting.direction === "asc" ? ArrowUp : ArrowDown;
+  const params = new URLSearchParams({ page: String(page), page_size: String(size) });
+  if (search) params.set("q", search);
+  if (filters.date_from) params.set("date_from", filters.date_from);
+  if (filters.date_to) params.set("date_to", filters.date_to);
+  for (const key of ["project", "country", "status"] as const) {
+    const value = filters[key];
+    if (value !== null) params.set(key, value);
+  }
+  params.set("sort", sorting.key);
+  params.set("direction", sorting.direction);
+  const query = params.toString();
   const { data, isFetching, error, refetch } = useQuery({
-    queryKey: ["onec-orders", page, size, search],
-    queryFn: () => {
-      const params = new URLSearchParams({ page: String(page), page_size: String(size) });
-      if (search) params.set("q", search);
-      return api<OrderPage>(endpoint + "?" + params);
-    },
+    queryKey: ["onec-orders", query],
+    queryFn: () => api<OrderPage>(endpoint + "?" + query),
+    enabled: !invalidRange,
     retry: false, gcTime: 0, refetchOnWindowFocus: false,
   });
+  useEffect(() => {
+    if (data?.filters) setChoices(data.filters);
+  }, [data?.filters]);
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / size));
   useEffect(() => {
     if (data && page > pages) setPage(pages);
   }, [page, pages, data]);
   const start = (page - 1) * size;
-  const reset = () => { setInput(""); setSearch(""); setPage(1); };
+  const resetSearch = () => { setInput(""); setSearch(""); setPage(1); };
+  const reset = () => { resetSearch(); setFilters(clearFilters); setSorting(newest); };
   return (
     <section className="oc-list surface" aria-label="Заказы из 1С">
       <div className="oc-toolbar">
         <form onSubmit={(event) => {
           event.preventDefault();
-          if (page === 1 && search === input.trim()) void refetch();
+          if (!invalidRange && page === 1 && search === input.trim()) void refetch();
           setPage(1);
           setSearch(input.trim());
         }}>
           <TextInput size="sm" placeholder="Номер, клиент или код" title="Номер заказа или накладной, имя или код клиента" aria-label="Поиск заказов"
             maxLength={100} value={input} onChange={(e) => setInput(e.currentTarget.value)}
             leftSection={<Search size={16} />}
-            rightSection={(input || search) && <ActionIcon variant="subtle" color="gray" aria-label="Сбросить поиск" onClick={reset}><X size={15} /></ActionIcon>}
+            rightSection={(input || search) && <ActionIcon variant="subtle" color="gray" aria-label="Сбросить поиск" onClick={resetSearch}><X size={15} /></ActionIcon>}
           />
           <Button size="sm" type="submit" color="teal">Найти</Button>
         </form>
-        <Group gap={10}>
-          <span className="oc-source">1С · Расходные накладные</span>
-          <Button variant="default" size="sm" leftSection={<RefreshCw size={14} />} loading={isFetching} onClick={() => void refetch()}>Обновить</Button>
+        <Group gap={8}>
+          <Button className="oc-toggle" size="xs" variant={activeCount ? "light" : "default"}
+            aria-expanded={expanded} aria-controls="oc-filters" leftSection={<ListFilter size={15} />}
+            onClick={() => setExpanded(!expanded)}>Фильтры{activeCount ? " · " + activeCount : ""}</Button>
+          <Button variant="subtle" color="gray" size="xs" leftSection={<RotateCcw size={14} />}
+            disabled={!filtered && !input && defaultSort} onClick={reset}>Сбросить всё</Button>
+          <Button variant="default" size="xs" leftSection={<RefreshCw size={14} />}
+            disabled={invalidRange} loading={isFetching} onClick={() => void refetch()}>Обновить</Button>
         </Group>
       </div>
+      <div id="oc-filters" className={"oc-filters" + (expanded ? " oc-expanded" : "")}>
+        <TextInput type="date" label="Период с" size="xs" value={filters.date_from}
+          onChange={e => changeFilters({date_from: e.currentTarget.value})} />
+        <TextInput type="date" label="По" size="xs" value={filters.date_to}
+          onChange={e => changeFilters({date_to: e.currentTarget.value})} />
+        <OrderChoice label="Канал продаж" options={choices.projects} value={filters.project}
+          onChange={project => changeFilters({project})} />
+        <OrderChoice label="Страна" options={choices.countries} value={filters.country}
+          onChange={country => changeFilters({country})} />
+        <OrderChoice label="Статус заказа" options={choices.statuses} value={filters.status}
+          onChange={status => changeFilters({status})} />
+      </div>
+      <div className="oc-mobile-sort">
+        <NativeSelect aria-label="Сортировка" size="xs" data={sortOptions} value={sorting.key}
+          onChange={e => sortBy(e.currentTarget.value as SortKey)} />
+        <Button size="xs" variant="light" leftSection={<SortArrow size={14} />} onClick={() => sortBy(sorting.key)}>
+          {sorting.direction === "asc" ? "По возрастанию" : "По убыванию"}
+        </Button>
+      </div>
+      {invalidRange && <Alert role="alert" color="orange" m="sm">Дата начала позже даты окончания.</Alert>}
       {error && <Alert role="alert" color="orange" m="sm">{error.message}</Alert>}
       {!data && isFetching && <div className="oc-empty"><Loader size="sm" /> Загружаем заказы из 1С…</div>}
       {data && <>
-        <div className="oc-scroll" key={page + "/" + size + "/" + search}>
+        <div className="oc-scroll" key={query}>
           <table className="oc-table oc-register" aria-label="Список заказов">
             <thead><tr>
-              <th>Заказ / № 1С</th><th>Дата</th><th>Клиент</th>
-              <th className="oc-num">Итого</th><th>Канал продаж</th><th>Страна</th>
-              <th>Статус</th><th aria-label="Открыть" />
+              {columns.map(keys => (
+                <th key={keys[0]} scope="col" className={keys[0] === "amount" ? "oc-num" : ""}
+                  aria-sort={keys.includes(sorting.key)
+                    ? (sorting.direction === "asc" ? "ascending" : "descending") : undefined}>
+                  <span className="oc-sort-group">
+                    {keys.map(key => (
+                      <button key={key} type="button" className={"oc-sort" + (sorting.key === key ? " oc-sorted" : "")}
+                        title={"Сортировать по полю «" + sortLabels[key] + "»"}
+                        aria-label={"Сортировать по полю «" + sortLabels[key] + "»"}
+                        onClick={() => sortBy(key)}>
+                        {shortLabels[key] || sortLabels[key]}
+                        {sorting.key === key ? <SortArrow size={14} /> : <ArrowUpDown size={12} />}
+                      </button>
+                    ))}
+                  </span>
+                </th>
+              ))}
+              <th aria-label="Открыть" />
             </tr></thead>
             <tbody>{data.orders.map((o) => (
               <tr key={o.id} onClick={() => setSelected(o)}>
@@ -264,8 +388,8 @@ export function OnecOrders() {
             ))}</tbody>
           </table>
           {!data.orders.length && !error && <div className="oc-empty">
-            {search ? "По запросу ничего не найдено" : "В 1С нет доступных заказов"}
-            {search && <Button variant="subtle" size="xs" onClick={reset}>Сбросить поиск</Button>}
+            {filtered ? "Нет заказов по выбранным условиям" : "В 1С нет доступных заказов"}
+            {filtered && <Button variant="subtle" size="xs" onClick={reset}>Показать все заказы</Button>}
           </div>}
         </div>
         <div className="oc-pager">

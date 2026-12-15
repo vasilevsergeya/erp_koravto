@@ -1,8 +1,8 @@
 """Read-only expense invoices. Shipping eligibility is checked separately by EMS."""
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import quote, urlencode
 from uuid import UUID
 
@@ -42,11 +42,24 @@ class Summary(BaseModel):
     status: str
 
 
+class Choices(BaseModel):
+    projects: list[str]
+    countries: list[str]
+    statuses: list[str]
+
+
+SortKey = Literal[
+    "order", "number", "date", "client", "client_code", "amount", "project", "country", "status"
+]
+FilterValue = Annotated[str | None, Query(max_length=250)]
+
+
 class Page(BaseModel):
     page: int
     page_size: int
     total: int = Field(ge=0)
     orders: list[Summary] = Field(max_length=100)
+    filters: Choices | None = None
 
 
 class Recipient(BaseModel):
@@ -132,14 +145,45 @@ def orders(
     page: int = Query(1, ge=1, le=1_000_000),
     page_size: int = Query(25, ge=1, le=100),
     q: str = Query("", max_length=100),
+    date_from: date | None = None,
+    date_to: date | None = None,
+    project: FilterValue = None,
+    country: FilterValue = None,
+    status: FilterValue = None,
+    sort: SortKey = "date",
+    direction: Literal["asc", "desc"] = "desc",
 ) -> Page:
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(422, "Дата начала позже даты окончания.")
     params: dict[str, int | str] = {"page": page, "page_size": page_size}
     if q.strip():
         params["q"] = q.strip()
+    if date_from:
+        params["date_from"] = date_from.isoformat()
+    if date_to:
+        params["date_to"] = date_to.isoformat()
+    # Omitted values mean all. Explicit empty strings select unassigned fields.
+    for key, value in (("project", project), ("country", country), ("status", status)):
+        if value is not None:
+            params[key] = value
+    if (sort, direction) != ("date", "desc"):
+        params.update(sort=sort, direction=direction)
     try:
         result = Page.model_validate(fetch(db, params))
     except ValidationError:
         raise HTTPException(502, "Проверьте формат списка заказов в расширении 1С.") from None
+    if result.filters is None and params.keys() - {"q", "page", "page_size"}:
+        # A previous extension silently ignores unknown parameters.
+        raise HTTPException(503, "Для фильтров и сортировки обновите расширение «Коравто» в 1С.")
+    if any(
+        (date_from and row.date.date() < date_from)
+        or (date_to and row.date.date() > date_to)
+        or (project is not None and row.project != project)
+        or (country is not None and (row.country_name or row.country) != country)
+        or (status is not None and row.status != status)
+        for row in result.orders
+    ):
+        raise HTTPException(502, "Данные 1С не соответствуют выбранным фильтрам.")
     if (
         (result.page, result.page_size) != (page, page_size)
         or len(result.orders) > min(page_size, result.total)

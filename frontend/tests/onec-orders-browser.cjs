@@ -7,10 +7,10 @@ const path = require("node:path");
 const rows = Array.from({ length: 60 }, (_, i) => ({
   id: "00000000-0000-4000-8000-" + String(i + 100).padStart(12, "0"),
   number: "INV-" + (1000 + i), channel: "WEB-" + (i % 25),
-  date: "2026-01-15T08:30:00", amount: "123.45", client: "Test buyer " + i,
+  date: "2026-01-15T08:30:00", amount: (i * 3 + 9.5).toFixed(2), client: "Test buyer " + i,
   client_code: "CODE-" + i, currency_name: "USD", currency: "840",
   project: "Channel " + Math.floor(i / 25), country: "AU", country_name: "Австралия",
-  status: "Готов к отправке",
+  status: i === 59 ? "" : "Готов к отправке",
 }));
 const recipient = { name: "Test Recipient", phone: "", email: "", city: "Sydney",
   street: "Example Street", postal: "2000", region: "NSW" };
@@ -22,7 +22,7 @@ async function run() {
   const page = await browser.newPage({ viewport: { width: 1366, height: 850 } });
   page.setDefaultTimeout(7500);
   const errors = [], emsCalls = [], documents = [];
-  let failed = false;
+  let failed = false, lastParams;
   page.on("pageerror", e => errors.push(e.message));
   try {
     await page.route("**/*", async route => {
@@ -34,8 +34,17 @@ async function run() {
       if (p === "/api/onec-orders") {
         if (failed) return send({ detail: "Нет ответа от 1С" }, 504);
         const size = Number(q.get("page_size")), start = (Number(q.get("page")) - 1) * size;
-        const filtered = rows.filter(r => r.number.includes(q.get("q") || ""));
-        return send({ total: filtered.length, orders: filtered.slice(start, start + size) });
+        lastParams = q;
+        const field = (r, key) => key === "amount" ? Number(r.amount) : key === "country" ? r.country_name
+          : key === "order" ? r.channel : r[key];
+        const filtered = rows.filter(r => r.number.includes(q.get("q") || "") &&
+          (!q.has("date_from") || r.date.slice(0, 10) >= q.get("date_from")) &&
+          (!q.has("date_to") || r.date.slice(0, 10) <= q.get("date_to")) &&
+          ["country", "project", "status"].every(key => !q.has(key) || field(r, key) === q.get(key)));
+        const sort = q.get("sort"), dir = q.get("direction") === "asc" ? 1 : -1;
+        filtered.sort((a,b) => field(a, sort) === field(b, sort) ? 0 : field(a, sort) > field(b, sort) ? dir : -dir);
+        const filters = {projects: ["Channel 0","Channel 1","Channel 2"], countries: ["Австралия"], statuses: ["Готов к отправке", ""]};
+        return send({ total: filtered.length, orders: filtered.slice(start, start + size), filters });
       }
       if (p.startsWith("/api/onec-orders/")) {
         const row = rows.find(r => p.endsWith(r.id));
@@ -81,6 +90,50 @@ async function run() {
     await button("К заказу").click();
     await button("Закрыть заказ").click();
     await text("26–50 из 60").waitFor();
+    const sortButton = label => button("Сортировать по полю «" + label + "»");
+    const choose = async (label, option) => {
+      await page.getByRole("textbox", { name: label, exact: true }).click();
+      await page.getByRole("option", {name: option, exact: true}).click();
+    };
+    await sortButton("Итого").click();
+    await text("1–25 из 60").waitFor();
+    assert.equal(await page.locator(".oc-register tbody tr:first-child td:nth-child(3) b").innerText(), "Test buyer 59");
+    await page.locator(".oc-pager").getByText("2", { exact: true }).click();
+    await text("26–50 из 60").waitFor();
+    assert.equal(lastParams.get("sort"), "amount");
+    assert.equal(lastParams.get("direction"), "desc");
+    await sortButton("Итого").click();
+    await text("1–25 из 60").waitFor();
+    assert.equal(lastParams.get("direction"), "asc");
+    assert.equal(await page.locator(".oc-register tbody tr:first-child td:nth-child(3) b").innerText(), "Test buyer 0");
+    for (const [label, key] of Object.entries({
+      "Номер заказа":"order", "Номер 1С":"number", "Клиент":"client", "Код клиента":"client_code",
+      "Канал продаж":"project", "Страна":"country", "Статус":"status", "Дата":"date"
+    })) {
+      await sortButton(label).click();
+      await page.locator(".oc-sorted").filter({hasText: label === "Дата" ? "Дата" : /./}).waitFor();
+      assert.equal(lastParams.get("sort"), key);
+    }
+    await page.getByLabel("Период с", {exact:true}).fill("2026-01-15");
+    await page.getByLabel("По", {exact:true}).fill("2026-01-14");
+    await text("Дата начала позже даты окончания.").waitFor();
+    await page.getByLabel("По", {exact:true}).fill("2026-01-15");
+    await text("1–25 из 60").waitFor();
+    await choose("Канал продаж", "Channel 2");
+    await text("1–10 из 10").waitFor();
+    await choose("Страна", "Австралия");
+    await choose("Статус заказа", "Не указано");
+    await text("1–1 из 1").waitFor();
+    await text("Test buyer 59").waitFor();
+    assert.equal(lastParams.get("status"), "");
+    assert.equal(lastParams.get("country"), "Австралия");
+    assert.equal(lastParams.get("project"), "Channel 2");
+    assert.equal(lastParams.get("date_from"), lastParams.get("date_to"));
+    await page.getByLabel("Поиск заказов").fill("1001");
+    await button("Найти").click();
+    await page.locator(".oc-empty").filter({hasText: "Нет заказов по выбранным условиям"}).waitFor();
+    await button("Показать все заказы").click();
+    await text("1–25 из 60").waitFor();
     await page.getByLabel("Заказов на странице").selectOption("50");
     await text("1–50 из 60").waitFor();
     await page.getByLabel("Поиск заказов").fill("1059");
@@ -104,6 +157,12 @@ async function run() {
         await page.screenshot({path: path.join(process.env.PREVIEW_DIR, "orders-" + width + ".png")});
       }
     }
+    await button("Фильтры").click();
+    await choose("Канал продаж", "Channel 0");
+    await text("1–25 из 25").waitFor();
+    await page.getByLabel("Сортировка", {exact:true}).selectOption("amount");
+    await button("По убыванию").click();
+    await button("По возрастанию").waitFor();
     await text("Test buyer 0").click();
     await text("TEST-PART").waitFor();
     assert.equal(await page.locator(".oc-detail").evaluate(el => el.scrollWidth - el.clientWidth), 0);
