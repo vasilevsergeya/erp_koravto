@@ -202,6 +202,7 @@ def invoice(ident: UUID, db: DB, user=Depends(writer)):
         result,
         id=ident,
         revision=signature(result),
+        declaration=result["parcel"].declaration,
         issues=errors(result["parcel"], result["sender"]),
     )
 
@@ -213,7 +214,7 @@ class Issue(Input):
     confirm: bool = False
 
 
-def render_record(record):
+def render_record(record, *, label_only: bool = False):
     data = decrypt(record.snapshot, record.id)
     # The international label uses Latin text. Prefer the sales order when the
     # internal invoice prefix cannot be printed, keeping both IDs in the snapshot.
@@ -221,12 +222,17 @@ def render_record(record):
     channel = data.get("channel", "")
     if not order_id.isascii() and channel and channel.isascii() and channel.isprintable():
         order_id = channel
+    stamp = data["stamp"]
+    created_at = getattr(record, "created_at", None)
+    if created_at and created_at.tzinfo:
+        stamp = created_at.astimezone(ZoneInfo("Asia/Seoul")).strftime("%Y-%m-%d %H:%M")
     return render(
         Parcel.model_validate(data["parcel"]),
         Sender.model_validate(data["sender"]),
         order_id + "   /   " + data["reference"],
-        data["stamp"],
+        stamp,
         record.receipt,
+        label_only=label_only,
     )
 
 
@@ -279,12 +285,27 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         (i.part, i.qty, i.cents) for i in original.items
     ]:
         raise HTTPException(409, "Артикулы, количества и суммы должны совпадать с 1С.")
+    if p.gross != original.gross:
+        raise HTTPException(409, "Полный вес должен совпадать с накладной 1С.")
+    # Only missing origins may be filled in the UI. Do not let clients replace
+    # a known origin or send their own descriptions, HS codes or unit weights.
+    for row, expected in zip(p.items, original.items):
+        if expected.origin and row.origin != expected.origin:
+            raise HTTPException(409, "Страна производства расходится с 1С.")
+    p = p.model_copy(
+        update={
+            "items": [
+                row.model_copy(update={"origin": edited.origin})
+                for row, edited in zip(original.items, p.items)
+            ]
+        }
+    )
     sender = source["sender"]
     validation = errors(p, sender)
     dev = body.mode == "dev"
     creds = settings(db).credentials
     if dev:
-        if not body.confirm or (ident == DEMO and p != original):
+        if not body.confirm or (ident == DEMO and body.parcel != original):
             raise HTTPException(422, "Подтвердите тестовую передачу. Демо разрешено без правок.")
         if problems := source["blocked"] + validation + creds.missing():
             raise HTTPException(422, "Проверьте поля. " + " · ".join(problems[:15]))
@@ -348,6 +369,51 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     return dict(save(db, db.get(EmsDocument, record_id)), issues=validation)
 
 
+@router.post("/documents/{ident}/regenerate")
+def regenerate(ident: UUID, db: DB, user=Depends(writer)):
+    """Refresh the invoice into a new preview, without creating a postal application."""
+    previous = db.get(EmsDocument, str(ident))
+    if not previous or previous.state not in ("ready", "saving"):
+        raise HTTPException(409, "Сформировать новую версию можно только для готового PDF.")
+    invoice_id = UUID(previous.invoice_id)
+    before = Parcel.model_validate(decrypt(previous.snapshot, previous.id)["parcel"])
+    source = order(db, invoice_id)
+    p = source["parcel"]
+    # A missing region was sometimes supplied by the manager. Keep it only
+    # while the destination is unchanged. 1C wins when it supplies a region.
+    dest = p.recipient
+    old = before.recipient
+    if (
+        not dest.region
+        and p.country == before.country
+        and (dest.postal, dest.city, dest.street) == (old.postal, old.city, old.street)
+    ):
+        dest.region = old.region
+    new_id = uid()
+    data = dict(
+        number=source["number"],
+        channel=source["channel"],
+        sender=source["sender"].model_dump(),
+        parcel=p.model_dump(),
+        reference=order_reference(new_id),
+        stamp=now().astimezone(ZoneInfo("Asia/Seoul")).date().isoformat(),
+        regenerated_from=str(ident),
+    )
+    record = EmsDocument(
+        id=new_id,
+        invoice_id=str(invoice_id),
+        fingerprint=signature(["regenerate", str(ident), new_id]),
+        mode="preview",
+        snapshot=encrypt(data, new_id),
+        receipt={},
+        state="saving",
+    )
+    db.add(record)
+    db.add(AuditEvent(user_id=user.id, action="ems.regenerate", target=new_id))
+    db.commit()
+    return dict(save(db, record), issues=errors(p, source["sender"]))
+
+
 @router.post("/documents/{ident}/save")
 def retry_storage(ident: UUID, db: DB, user=Depends(writer)):
     record = db.get(EmsDocument, str(ident), with_for_update=True)
@@ -360,13 +426,16 @@ def retry_storage(ident: UUID, db: DB, user=Depends(writer)):
 
 
 @router.get("/documents/{ident}/pdf")
-def pdf(ident: UUID, db: DB, user=Depends(writer)):
+def pdf(ident: UUID, db: DB, user=Depends(writer), label_only: bool = False):
     record = db.get(EmsDocument, str(ident))
     if not record or record.state not in ("ready", "saving"):
         raise HTTPException(404, "Документ недоступен.")
     db.add(AuditEvent(user_id=user.id, action="ems.open_pdf", target=record.id))
     db.commit()
-    if record.state == "ready":
+    if label_only:
+        # Keep archived PDFs immutable. Even old snapshots can use the current form.
+        content = render_record(record, label_only=True)
+    elif record.state == "ready":
         try:
             if record.storage_key != storage_key(record):
                 raise ValueError
@@ -381,11 +450,12 @@ def pdf(ident: UUID, db: DB, user=Depends(writer)):
             content = render_record(record)
     else:
         content = render_record(record)
+    form = "LABEL-" if label_only else ""
     return Response(
         content,
         media_type="application/pdf",
         headers={
-            "Content-Disposition": f'inline; filename="EMS-TEST-{ident}.pdf"',
+            "Content-Disposition": f'inline; filename="EMS-{form}TEST-{ident}.pdf"',
             "Cache-Control": "private, no-store",
         },
     )

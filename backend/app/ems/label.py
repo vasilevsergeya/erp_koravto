@@ -1,0 +1,357 @@
+"""One A4 sheet for the EMS test flow. Coordinates in points from the top left."""
+
+import re
+from pathlib import Path
+
+from reportlab.graphics.barcode.code128 import Code128
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfgen.canvas import Canvas
+
+from app.ems.parcel import Parcel, Sender, usd
+
+FONT_FILE = Path("/usr/share/fonts/truetype/nanum/NanumGothic.ttf")
+if FONT_FILE.is_file():
+    FONT = "NanumGothic"
+    pdfmetrics.registerFont(TTFont(FONT, str(FONT_FILE)))
+else:
+    # Development outside the API image. Production embeds the Korean glyphs.
+    FONT = "HYSMyeongJo-Medium"
+    pdfmetrics.registerFont(UnicodeCIDFont(FONT))
+
+BLACK = "#000000"
+BLUE = "#2525EB"
+TEST = "#9A312A"
+HEIGHT = A4[1]
+
+
+def street(a):
+    parts = []
+    for value in (a.street, a.city, a.region):
+        if value and (not parts or parts[-1].casefold() != value.casefold()):
+            parts.append(value)
+    return ", ".join(parts)
+
+
+class Sheet:
+    def __init__(self, canvas: Canvas):
+        self.c = canvas
+        self.c.setLineWidth(0.9)
+        self.c.setStrokeColor(BLACK)
+
+    def line(self, x, y, x2, y2):
+        self.c.line(x, HEIGHT - y, x2, HEIGHT - y2)
+
+    def rect(self, left, top, right, bottom):
+        self.c.rect(left, HEIGHT - bottom, right - left, bottom - top)
+
+    def text(self, x, y, value, size, width, *, center=False, color=BLACK):
+        value = str(value).replace("\n", " ").replace("\r", " ").strip()
+        if not value:
+            return
+        c = self.c
+        font = "Helvetica" if value.isascii() else FONT
+        used = c.stringWidth(value, font, size)
+        c.saveState()
+        c.setFillColor(color)
+        c.setFont(font, size)
+        c.translate(x - min(width, used) / 2 if center else x, HEIGHT - y)
+        if used > width:
+            c.scale(width / used, 1)
+        c.drawString(0, 0, value)
+        c.restoreState()
+
+    def center(self, x, y, value, size, width, color=BLACK):
+        self.text(x, y, value, size, width, center=True, color=color)
+
+    def address(self, x, y, value, size, width, *, center_y=False):
+        # Wrap on spaces first, then split long tokens. Keep every address component.
+        font = "Helvetica" if value.isascii() else FONT
+        lines = []
+        while value and len(lines) < 6:
+            # Distribute very long addresses among the remaining lines.
+            n = 1
+            while n < len(value) and self.c.stringWidth(value[: n + 1], font, size) <= width:
+                n += 1
+            minimum = (len(value) + 5 - len(lines)) // (6 - len(lines))
+            n = max(n, minimum)
+            if n < len(value):
+                space = value.rfind(" ", 0, n + 1)
+                if space >= minimum:
+                    n = space
+            lines.append(value[:n])
+            value = value[n:].strip()
+        step = size + 2
+        if center_y:
+            y -= max(0, len(lines) - 1) * step / 2
+        for line in lines:
+            self.text(x, y, line, size, width)
+            y += step
+
+    def barcode(self, track, cx, top, bottom):
+        if not track:
+            return
+        code = Code128(track, quiet=False, barWidth=1, barHeight=bottom - top)
+        self.c.saveState()
+        self.c.translate(cx - 75, HEIGHT - bottom)
+        self.c.scale(150 / code.width, 1)
+        code.drawOn(self.c, 0, 0)
+        self.c.restoreState()
+
+    def checkbox(self, x, y, checked):
+        self.c.saveState()
+        self.c.setLineWidth(0.35)
+        self.rect(x, y, x + 7, y + 7)
+        self.c.restoreState()
+        if checked:
+            self.center(x + 3.5, y + 5.8, "V", 6, 6)
+
+    def parties(self, sender, p, country):
+        r = p.recipient
+        self.rect(27.5, 112.5, 568, 280)
+        for x in (54.5, 283, 309):
+            self.line(x, 112.5, x, 280)
+        for x, end, rows in [(54.5, 283, (129.5, 149)), (309, 568, (126.5, 151))]:
+            for y in rows:
+                self.line(x, y, end, y)
+        for x, en, ko in ((41, "From", "보내는 사람"), (296, "To", "받는 사람")):
+            self.center(x, 154.5, en, 10, 24)
+            for i, char in enumerate(ko):
+                self.center(x, 180.5 + i * 13, char, 10, 20)
+        for a, x, dx, tel, name, addr, mail, width in (
+            (sender, 59.5, 93, 123.5, 142.5, 158, 253, 185),
+            (r, 314, 351, 122, 142.5, 160.5, 259.5, 212),
+        ):
+            for y, title in (
+                (tel, "Tel. No."),
+                (name, "Name"),
+                (addr, "Address"),
+                (mail, "e-mail"),
+            ):
+                self.text(x, y, title, 8, 32, color=BLUE)
+            self.text(dx, tel, a.phone, 10, width)
+            self.text(dx, name, a.name, 10, width)
+            self.address(x, addr + 14, street(a), 10, dx + width - x)
+            self.text(dx, mail, a.email, 8, width)
+        self.center(
+            169,
+            263.5,
+            "※작성된 개인정보는 사전통관정보제공 시행국가에 전자적으로 전송됩니다.",
+            6,
+            220,
+            "#238752",
+        )
+        self.center(136, 277, " ".join(sender.postal), 10, 108)
+        self.text(202, 277, "Rep. of KOREA", 10, 77, color=BLUE)
+        self.text(312, 275, "Postal code", 8, 45, color=BLUE)
+        self.center(393, 276, r.postal, 10, 65)
+        self.text(430, 275, "Country", 8, 31, color=BLUE)
+        self.text(463, 275, country, 10, 101)
+
+    def customs(self, p, sender):
+        self.rect(27.5, 280, 357, 408)
+        self.line(27.5, 299.5, 357, 299.5)
+        self.line(27.5, 313.5, 357, 313.5)
+        self.line(27.5, 372, 357, 372)
+        self.center(81, 288.5, "Customs Declaration", 9, 105)
+        self.center(81, 297, "세관신고서", 8, 100)
+        self.text(331, 293, "CN23", 9, 24)
+        columns = [27.5, 139, 168, 207.5, 248, 298.5, 357]
+        headings = [
+            ("Contents 내용품명", "(반드시 영문으로 구체적으로 기재)"),
+            ("Quantity", "(개수)"),
+            ("Net Weight", "(g / pc)"),
+            ("Value", "(가격:US$)"),
+            ("HS Tariff", "Number(Hs)"),
+            ("Country of", "Origin(생산지)"),
+        ]
+        for i, (en, ko) in enumerate(headings):
+            x, right = columns[i : i + 2]
+            if i:
+                self.line(x, 299.5, x, 372)
+            self.center((x + right) / 2, 305.6, en, 6, right - x - 2)
+            self.center((x + right) / 2, 311.8, ko, 6, right - x - 2)
+        self.c.saveState()
+        self.c.setDash(4, 2)
+        self.c.setLineWidth(0.45)
+        for y in (328.2, 342.8, 357.4):
+            self.line(27.5, y, 357, y)
+        self.c.restoreState()
+        item = p.declaration
+        if item.qty:
+            self.text(29.5, 323.2, item.description, 7.5, 107)
+            for i, v in enumerate(
+                (item.qty, item.grams or "", usd(item.cents), item.hs, item.origin), 1
+            ):
+                x, right = columns[i : i + 2]
+                self.center((x + right) / 2, 323.2, v, 7, right - x - 3)
+        self.line(248, 372, 248, 408)
+        for y in (384, 396):
+            self.line(27.5, y, 248, y)
+        for x, title, selected in (
+            (30, "Sample 상품견본", False),
+            (90, "Gift 선물", False),
+            (131, "Merchandise 상품", True),
+            (210, "수출면장건", False),
+        ):
+            self.checkbox(x, 375, selected)
+            self.text(x + 10, 380, title, 5.3, 26 if x == 210 else 47)
+        self.center(101, 392, "순번(Specify each shipment. Shipment No.)", 6, 142)
+        self.center(101, 404, "총물수(Total item quantity)", 6, 142)
+        self.center(193, 392, "(         )번째", 6, 50)
+        self.center(193, 404, "(         )개", 6, 50)
+        self.center(302.5, 379, "Signature 발송인 서명(세관신고서,", 6, 105)
+        self.center(302.5, 387, "보험이용여부,받는사람 전화번호 기재필)", 6, 105)
+        self.center(302.5, 401, sender.name, 7, 104)
+
+    def postage(self, p, gross, fee, office):
+        self.rect(357, 280, 568, 408)
+        self.line(459.5, 280, 459.5, 408)
+        for y in (299.5, 316):
+            self.line(357, y, 568, y)
+        for y in (339, 372):
+            self.line(357, y, 459.5, y)
+        for y in (337, 350, 380):
+            self.line(459.5, y, 568, y)
+        self.center(383, 288, "Actual Weight", 6, 48)
+        self.center(383, 296, "실제중량", 6, 48)
+        self.center(434, 293, gross, 10, 46)
+        self.center(481, 288, "Postage", 6, 37)
+        self.center(481, 296, "우편요금", 6, 37)
+        self.center(534, 293, fee, 8, 62)
+        self.center(383, 306, "Volume Weight", 6, 48)
+        self.center(383, 313.5, "부피중량", 6, 48)
+        self.center(514, 306, "가로*세로*높이(cm)", 6, 100)
+        volume = p.length * p.width * p.height
+        if volume:
+            self.center(434, 311, f"{(volume + 5) // 6} g", 10, 46)
+            self.center(514, 314, f"{p.length} * {p.width} * {p.height}", 6, 100)
+        else:
+            self.center(514, 314, "PENDING", 6, 100)
+        self.center(408, 321.5, "Guarantee Service", 6, 98)
+        self.center(408, 329.5, "배달보장서비스(도착국가기준)", 6, 98)
+        self.center(408, 337, "(신청시 인터넷우체국 확인가능)", 5.8, 98)
+        self.center(408, 346.5, "요금납부방법 및 기타", 6, 98)
+        self.checkbox(371, 349, False)
+        self.text(383, 355, "현금수납(     감액 시 표시 )", 6, 73)
+        self.checkbox(371, 358, False)
+        self.text(383, 364, "요금후납", 6, 65)
+        self.center(408, 379, "보험이용여부(음식물, 전자제품 불가)", 6, 98)
+        self.center(408, 387, "(Shipping insurance)", 6, 98)
+        self.checkbox(381, 394, False)
+        self.text(396, 400, "YES", 6, 20)
+        self.checkbox(423, 394, True)
+        self.text(438, 400, "NO", 6, 18)
+        self.center(488, 324.5, "Country code", 6, 52)
+        self.center(488, 332.5, "도착국명 약호", 6, 52)
+        for i, x in enumerate((517, 543)):
+            self.line(x, 316, x, 337)
+            self.center(x + 12.5, 331, p.country[i : i + 1], 13, 22)
+        self.text(470, 345, "교환국 코드", 7, 90)
+        self.center(514, 357, "Signature 담당자서명", 6, 103)
+        self.center(514, 372.5, office, 8, 100)
+        self.center(514, 389, "보험가액(Insurance value)", 6, 103)
+
+    def receipt(self, x, date, track, sender, country, gross, fee, recipient):
+        self.rect(x, 432, x + 238, 746)
+        self.line(x + 68, 460, x + 68, 699)
+        for y in (460, 488.5, 517, 545.5, 573, 601, 624, 699):
+            self.line(x, y, x + 238, y)
+        self.center(x + 65, 450, "영수증", 11, 60)
+        self.center(x + 150, 450, f"( {date} )", 11, 124)
+        self.center(x + 217, 450, "TEST", 8, 35, TEST)
+        for y, label, value in [
+            (478, "등기번호", track),
+            (506.5, "발송인명", sender.name),
+            (535, "국가명", country),
+            (563, "중량", gross),
+            (591, "우편요금", fee),
+            (616, "수취인명", recipient.name),
+        ]:
+            self.text(x + 7, y, label, 11, 57)
+            self.text(x + 75, y, value, 10 if y == 616 else 11, 158)
+        self.text(x + 7, 665.5, "수취인주소", 11, 57)
+        self.address(x + 75, 665, street(recipient), 9, 158, center_y=True)
+        self.barcode(track, x + 119, 706, 739)
+
+    def stub(self, date, time, track, sender, recipient, country, gross, fee):
+        for x in (183, 408, 492):
+            self.line(x, 774, x, 826)
+        self.line(21, 800, 183, 800)
+        self.line(408, 800, 575, 800)
+        for y, ko, en, name in (
+            (783.5, "보내는 사람", "FROM", sender.name),
+            (809.5, "받는 사람", "TO", recipient.name),
+        ):
+            self.center(44, y, ko, 8, 45)
+            self.center(44, y + 11, f"({en})", 8, 45)
+            self.text(73.5, y + 6, name, 8, 106)
+        self.barcode(track, 295.5, 774, 810)
+        self.center(295.5, 823, track, 12, 152)
+        self.center(385, 794, "TEST", 8, 28, TEST)
+        for x, rows in (
+            (450, ("Country", country, date, time)),
+            (533, ("Weight", gross, "Postage", fee.replace(",", ""))),
+        ):
+            for y, v in zip((783.5, 796, 809.5, 822.5), rows):
+                self.center(x, y, v, 8 if v == country else 9, 78)
+
+
+def draw_label(
+    canvas: Canvas,
+    p: Parcel,
+    sender: Sender,
+    reference: str,
+    stamp: str,
+    receipt: dict,
+    country: str,
+):
+    sheet = Sheet(canvas)
+    track = receipt.get("tracking", "")
+    if not re.fullmatch(r"(?:MG|PW)[0-9]{9}KR", track):
+        track = ""
+    date, _, time = stamp.partition(" ")
+    date = date.replace("-", ".") + "."
+    created = f"{date}  {time[:5]}".strip()
+    gross = f"{p.gross} g" if p.gross else "PENDING"
+    amount = str(receipt.get("fee", ""))
+    fee = f"{int(amount):,} 원" if re.fullmatch(r"[0-9]{1,15}", amount) else ""
+    service = "EMS Premium" if p.service == "32" else "EMS"
+    mode = "KOREA POST DEV" if track else "PREVIEW"
+    sheet.text(
+        27.5,
+        23,
+        f"{service}   /   TEST   /   {mode}   /   NOT VALID FOR POSTING",
+        8,
+        306,
+        color=TEST,
+    )
+    sheet.text(348, 23, reference, 8, 219)
+    if not p.declaration.qty or not p.declaration.grams:
+        sheet.text(326, 51, "CHECK INVOICE QUANTITY AND WEIGHT", 8, 235, color=TEST)
+    sheet.center(194.5, 54, track or "PREVIEW", 18, 180)
+    sheet.center(53.5, 86, "Item No.", 7, 45)
+    sheet.center(53.5, 96, "우편물 번호", 7, 45)
+    sheet.barcode(track, 194.5, 65.5, 102)
+    sheet.rect(309, 74, 568, 112.5)
+    sheet.line(439, 74, 439, 112.5)
+    sheet.line(309, 93.5, 568, 93.5)
+    sheet.center(374, 86, "Prepared (KST) 작성일시", 7, 124)
+    sheet.center(503, 86.5, created, 8, 124)
+    sheet.center(374, 105, "Post office code 우편용국기호", 7, 124)
+    sheet.center(503, 105.5, receipt.get("office_code", ""), 8, 124)
+    sheet.parties(sender, p, country)
+    sheet.customs(p, sender)
+    sheet.postage(p, gross, fee, receipt.get("office", ""))
+    canvas.saveState()
+    canvas.setDash(2, 2)
+    sheet.line(21, 416, 574, 416)
+    canvas.restoreState()
+    for x in (53.5, 307.5):
+        sheet.receipt(
+            x, created, track, sender, country, gross if p.gross else "", fee, p.recipient
+        )
+    sheet.stub(date, time[:5], track, sender, p.recipient, country, gross if p.gross else "", fee)
+    canvas.showPage()

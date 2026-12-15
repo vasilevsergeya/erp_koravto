@@ -35,6 +35,19 @@ class Line(Input):
     origin: str = ""
 
 
+EMS_CONTENTS = "CAR PARTS"
+EMS_HS = "8708999000"
+
+
+class Declaration(Input):
+    description: str = EMS_CONTENTS
+    hs: str = EMS_HS
+    qty: int
+    grams: int
+    cents: int
+    origin: str
+
+
 class Parcel(Input):
     service: Literal["31", "32"]
     recipient: Address
@@ -47,12 +60,21 @@ class Parcel(Input):
     items: list[Line] = Field(max_length=100)
 
     @property
-    def net(self):
-        return sum(i.grams * i.qty for i in self.items)
-
-    @property
     def total(self):
         return sum(i.cents for i in self.items)
+
+    @property
+    def declaration(self) -> Declaration:
+        # Keep the 1C lines for revision/amount checks. Old snapshots may contain
+        # catalog weights and HS codes. Neither is a source for the EMS row.
+        qty = sum(i.qty for i in self.items)
+        origins = {i.origin for i in self.items}
+        return Declaration(
+            qty=qty,
+            grams=(self.gross + qty // 2) // qty if qty else 0,
+            cents=self.total,
+            origin=next(iter(origins)) if len(origins) == 1 else "",
+        )
 
 
 def usd(cents):
@@ -115,22 +137,19 @@ def errors(p: Parcel, sender: Sender) -> list[str]:
         check(p.tax_id, "Налоговый номер", 25)
     if not all([p.length, p.width, p.height]):
         problems.append("Размеры коробки в см")
-    if not p.gross or p.gross < p.net:
-        problems.append(f"Вес посылки с упаковкой, не менее {max(1, p.net)} г")
-    if not 1 <= len(p.items) <= 30:
-        problems.append("Для одной посылки допустимо от 1 до 30 товарных строк")
-    for n, item in enumerate(p.items, 1):
-        label = f"Строка {n} · "
-        check(item.part, label + "артикул", 100, r"[A-Za-z0-9._/ -]+")
-        check(item.description, label + "название на английском", 70)
-        check(item.hs, label + "HS-код", 10, r"[0-9]{6,10}")
-        check(item.origin, label + "страна производства", 2, r"[A-Z]{2}")
-        if item.origin and item.origin not in countries_by_alpha2:
-            problems.append(label + "проверьте код страны производства")
-        if not item.grams:
-            problems.append(label + "вес единицы в граммах")
-        if not item.cents or len(usd(item.cents)) > 15:
-            problems.append(label + "стоимость в USD")
+    row = p.declaration
+    if not p.gross:
+        problems.append("В 1С не указан полный вес посылки")
+    elif row.qty and not row.grams:
+        problems.append("После деления веса на количество получается меньше одного грамма")
+    if not 1 <= row.qty <= 9999999:
+        problems.append("Проверьте общее количество товаров в накладной")
+    if not row.cents or len(usd(row.cents)) > 15:
+        problems.append("Проверьте сумму накладной в USD")
+    if len({item.origin for item in p.items if item.origin}) > 1:
+        problems.append("В накладной разные страны производства. Проверьте состав отправки.")
+    elif row.origin not in countries_by_alpha2:
+        problems.append("Укажите страну производства для всей строки CAR PARTS")
     return problems
 
 
@@ -168,19 +187,14 @@ def fields(p: Parcel, sender: Sender, order_ref: str) -> dict[str, str]:
             result[key + str(n)] = chunk
     if p.tax_id:
         result["cdremark" if p.country in ("BR", "ID") else "vatdscrnno"] = p.tax_id
-    lines = [
-        dict(
-            EM_gubun="Merchandise",
-            contents=i.description,
-            number=str(i.qty),
-            weight=str(i.grams * i.qty),
-            value=usd(i.cents),
-            hs_code=i.hs,
-            origin=i.origin,
-            modelno=i.part,
-        )
-        for i in p.items
-    ]
-    for key in lines[0]:
-        result[key] = ";".join(row[key] for row in lines)
+    row = p.declaration
+    result.update(
+        EM_gubun="Merchandise",
+        contents=row.description,
+        number=str(row.qty),
+        weight=str(row.grams),
+        value=usd(row.cents),
+        hs_code=row.hs,
+        origin=row.origin,
+    )
     return {k: v for k, v in result.items() if v}

@@ -4,6 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-cert
 WORKDIR /app
 COPY requirements.lock .
 RUN pip install --no-cache-dir -r requirements.lock
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-nanum && test -s /usr/share/fonts/truetype/nanum/NanumGothic.ttf && rm -rf /var/lib/apt/lists/*
 COPY . .
 RUN useradd --uid 10001 --create-home crm
 USER crm

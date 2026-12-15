@@ -1,7 +1,5 @@
 """Read the selected 1C document again before processing. Never query customer defaults."""
 
-import sqlite3
-from contextlib import closing
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
 
@@ -9,7 +7,6 @@ import httpx
 from fastapi import HTTPException
 from pydantic import Field
 
-from app.api.nomenclature import connection
 from app.ems.parcel import Address, Input, Line, Parcel
 from app.integrations.onec import OneCError, customer_endpoint
 from app.services.onec_customers import connection_settings
@@ -22,7 +19,7 @@ class Row(Input):
     description: str
     qty: Decimal
     amount: Decimal
-    weight_kg: Decimal | None
+    weight_kg: Decimal | None = None
     hs: str
     origin: str
 
@@ -38,7 +35,7 @@ class Invoice(Input):
     returns: bool
     currency: str
     country: str
-    weight_kg: Decimal
+    weight_kg: Decimal | None = None
     length: int
     width: int
     height: int
@@ -96,26 +93,6 @@ def request(db, *, number=None, ident=None):
         ) from None
 
 
-def catalog_details(row):
-    # A bare number may point to two different manufacturers.
-    try:
-        with closing(connection()) as db:
-            hits = db.execute(
-                """SELECT nomenclature_type,english_name,hs_code,net_weight_kg
-                FROM articles WHERE part_number=?""",
-                (row.part.upper(),),
-            ).fetchall()
-            keys = {f.upper() for f in (row.kind, row.kind_name) if f}
-            if "RNKR" in keys:
-                keys.add("RENAULT")
-            if "SSYG" in keys:
-                keys.add("SSANGYONG")
-            matches = [dict(h) for h in hits if not keys or h["nomenclature_type"].upper() in keys]
-            return matches[0] if len(matches) == 1 else {}
-    except (HTTPException, sqlite3.Error):
-        return {}
-
-
 def units(number, scale):
     return int((Decimal(str(number or 0)) * scale).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
@@ -130,22 +107,14 @@ def load(db, ident):
         raise HTTPException(
             422, "В 1С есть строка с дробным или нулевым количеством либо отрицательной суммой."
         )
-    lines = []
-    for row in inv.items:
-        detail = catalog_details(row)
-        name = (detail.get("english_name") or row.description).strip()
-        weight = row.weight_kg or detail.get("net_weight_kg")
-        lines.append(
-            Line(
-                part=row.part,
-                description=name,
-                qty=int(row.qty),
-                cents=units(row.amount, 100),
-                grams=units(weight, 1000),
-                hs=str(row.hs or detail.get("hs_code") or ""),
-                origin=row.origin.upper(),
-            )
+    # Only the shipment weight from the invoice header is authoritative.
+    # Preserve the individual lines to verify the submitted quantities and amounts.
+    lines = [
+        Line(
+            part=row.part, qty=int(row.qty), cents=units(row.amount, 100), origin=row.origin.upper()
         )
+        for row in inv.items
+    ]
     parcel = Parcel(
         service="32" if "premium" in inv.carrier.lower() else "31",
         country=inv.country.upper(),

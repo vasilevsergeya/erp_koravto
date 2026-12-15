@@ -67,6 +67,7 @@ type Invoice = {
   revision: string;
   sender: Sender;
   parcel: Parcel;
+  declaration: Omit<Line, "part">;
 };
 type Config = {
   sender: Sender;
@@ -142,7 +143,7 @@ export function Ems({ admin }: { admin: boolean }) {
     [secrets, setSecrets] = useState<Record<string, string>>({});
   const [query, setQuery] = useState(""),
     [matches, setMatches] = useState<Match[]>(),
-    [invoice, setInvoice] = useState<Invoice>(),
+    [invoice, setInvoice] = useState<Invoice & { originalOrigins: string[] }>(),
     [docs, setDocs] = useState<Doc[]>([]);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
@@ -189,7 +190,10 @@ export function Ems({ admin }: { admin: boolean }) {
     setInvoice(undefined);
     setDocs([]);
     const result = await api<Invoice>(endpoint + "/invoices/" + id);
-    setInvoice(result);
+    setInvoice({
+      ...result,
+      originalOrigins: result.parcel.items.map((row) => row.origin),
+    });
     await recent(id);
   };
   const p = invoice?.parcel;
@@ -204,13 +208,16 @@ export function Ems({ admin }: { admin: boolean }) {
       setError("");
     }
   };
-  const changeLine = (index: number, patch: Partial<Line>) => {
-    if (p)
-      update({
-        items: p.items.map((row, i) =>
-          i === index ? { ...row, ...patch } : row,
-        ),
-      });
+  const regenerate = async (doc: Doc) => {
+    const next = await api<Doc>(
+      endpoint + "/documents/" + doc.id + "/regenerate",
+      "POST",
+    );
+    await recent(invoice?.id);
+    setNote(
+      "Новая версия PDF добавлена в начало списка. Предыдущая сохранена. " +
+        (next.issues?.join(" · ") || ""),
+    );
   };
   const issue = async (mode: "dev" | "preview") => {
     if (!invoice || !p) return;
@@ -458,7 +465,10 @@ export function Ems({ admin }: { admin: boolean }) {
                 />
                 {(
                   [
-                    ["gross", "Брутто, г"],
+                    [
+                      "gross",
+                      invoice.demo ? "Общий вес, г" : "Общий вес из 1С, г",
+                    ],
                     ["length", "Длина, см"],
                     ["width", "Ширина, см"],
                     ["height", "Высота, см"],
@@ -470,6 +480,7 @@ export function Ems({ admin }: { admin: boolean }) {
                     min={1}
                     size="xs"
                     label={title}
+                    readOnly={key === "gross"}
                     value={p[key] || ""}
                     onChange={(e) =>
                       update({ [key]: Number(e.currentTarget.value) })
@@ -483,8 +494,7 @@ export function Ems({ admin }: { admin: boolean }) {
                   <thead>
                     <tr>
                       {[
-                        "Артикул",
-                        "Наименование на английском",
+                        "Наименование",
                         "Шт.",
                         "Вес 1 шт., г",
                         "HS-код",
@@ -496,73 +506,51 @@ export function Ems({ admin }: { admin: boolean }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {p.items.map((row, i) => (
-                      <tr key={i}>
-                        <td>{row.part}</td>
-                        <td>
-                          <TextInput
-                            size="xs"
-                            aria-label={"Наименование " + row.part}
-                            value={row.description}
-                            onChange={(e) =>
-                              changeLine(i, {
-                                description: e.currentTarget.value,
-                              })
-                            }
-                          />
-                        </td>
-                        <td>{row.qty}</td>
-                        <td>
-                          <TextInput
-                            type="number"
-                            min={1}
-                            aria-label={"Вес " + row.part}
-                            size="xs"
-                            value={row.grams || ""}
-                            onChange={(e) =>
-                              changeLine(i, {
-                                grams: Number(e.currentTarget.value),
-                              })
-                            }
-                          />
-                        </td>
-                        <td>
-                          <TextInput
-                            size="xs"
-                            aria-label={"HS " + row.part}
-                            maxLength={10}
-                            value={row.hs}
-                            onChange={(e) =>
-                              changeLine(i, { hs: e.currentTarget.value })
-                            }
-                          />
-                        </td>
-                        <td>
-                          <TextInput
-                            size="xs"
-                            aria-label={"Страна производства " + row.part}
-                            maxLength={2}
-                            value={row.origin}
-                            onChange={(e) =>
-                              changeLine(i, {
-                                origin: e.currentTarget.value.toUpperCase(),
-                              })
-                            }
-                          />
-                        </td>
-                        <td>{usd(row.cents)}</td>
-                      </tr>
-                    ))}
+                    <tr>
+                      <td>{invoice.declaration.description}</td>
+                      <td>{invoice.declaration.qty}</td>
+                      <td>{invoice.declaration.grams || "—"}</td>
+                      <td>{invoice.declaration.hs}</td>
+                      <td>
+                        {invoice.declaration.origin ||
+                          (new Set(invoice.originalOrigins.filter(Boolean))
+                            .size > 1 ? (
+                            <span>Разные страны</span>
+                          ) : (
+                            <TextInput
+                              size="xs"
+                              aria-label="Страна производства CAR PARTS"
+                              maxLength={2}
+                              placeholder="Код страны"
+                              value={
+                                p.items.find(
+                                  (_, i) => !invoice.originalOrigins[i],
+                                )?.origin || ""
+                              }
+                              onChange={(e) => {
+                                const origin =
+                                  e.currentTarget.value.toUpperCase();
+                                update({
+                                  items: p.items.map((row, i) => ({
+                                    ...row,
+                                    origin:
+                                      invoice.originalOrigins[i] || origin,
+                                  })),
+                                });
+                              }}
+                            />
+                          ))}
+                      </td>
+                      <td>{usd(invoice.declaration.cents)}</td>
+                    </tr>
                   </tbody>
                 </table>
               </div>
-              <Group justify="space-between" mt="xs">
-                <span>
-                  Нетто {p.items.reduce((v, r) => v + r.qty * r.grams, 0)} г ·{" "}
-                  {p.items.reduce((v, r) => v + r.qty, 0)} шт.
-                </span>
-                <b>{usd(p.items.reduce((v, r) => v + r.cents, 0))}</b>
-              </Group>
+              <p>
+                Вес одной штуки рассчитывается из общего веса и количества по
+                накладной с округлением до грамма. Сверьте общий код и описание
+                с составом отправления перед использованием данных для таможни.
+              </p>
               <p>
                 Отправитель ·{" "}
                 {[
@@ -641,6 +629,13 @@ export function Ems({ admin }: { admin: boolean }) {
             </Button>
           </Group>
           {!docs.length && <p>Документов пока нет.</p>}
+          {docs.some((d) => d.printable) && (
+            <small>
+              «Перегенерировать» создаёт новый предпросмотр по актуальной
+              накладной из 1С. Старый PDF и трек сохраняются. Новая заявка в EMS
+              не подаётся.
+            </small>
+          )}
           {docs.map((d) => (
             <div key={d.id} className="ems-doc">
               <Group gap="sm">
@@ -652,15 +647,38 @@ export function Ems({ admin }: { admin: boolean }) {
                   {states[d.state] || d.state}
                 </Badge>
                 {d.printable && (
-                  <Button
-                    size="xs"
-                    component="a"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    href={endpoint + "/documents/" + d.id + "/pdf"}
-                  >
-                    Открыть PDF
-                  </Button>
+                  <>
+                    <Button
+                      size="xs"
+                      component="a"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      href={
+                        endpoint + "/documents/" + d.id + "/pdf?label_only=true"
+                      }
+                    >
+                      Бланк EMS · A4
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="light"
+                      component="a"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      href={endpoint + "/documents/" + d.id + "/pdf"}
+                    >
+                      PDF с инвойсом
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="subtle"
+                      leftSection={<RefreshCw size={14} />}
+                      title="Создать новый PDF по текущим данным накладной без отправки в Korea Post"
+                      onClick={() => void run(() => regenerate(d))}
+                    >
+                      Перегенерировать
+                    </Button>
+                  </>
                 )}
                 {d.state === "saving" && (
                   <Button
