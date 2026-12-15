@@ -11,6 +11,7 @@ from enum import IntEnum
 from app.integrations.parts import normalize_part_number
 from app.services.catalog_quotes import (
     LOOKUP_SECONDS,
+    MOBIS_TERMINAL_ERRORS,
     assistant_parts_client,
     supplier_lookup,
 )
@@ -21,7 +22,14 @@ async def checked(read, number):
     details = {}
     result = await supplier_lookup(read, number, details)
     if result is None:
-        return {"state": "not_found" if details.get("status") == "not_found" else "error"}
+        if details.get("status") == "not_found":
+            return {"state": "not_found"}
+        code = details.get("error_code", "")
+        if code not in {*MOBIS_TERMINAL_ERRORS.values(), "transport_error", "invalid_response"} and not (
+            code.startswith("http_") and len(code) == 8 and code[5:].isascii() and code[5:].isdigit()
+        ):
+            code = "supplier_error"
+        return {"state": "error", "error_code": code}
     return {"state": "ok", **result}
 
 
@@ -104,17 +112,30 @@ def recognized_number(quote):
 
 
 async def fetch_parts(numbers, formula):
-    limit = asyncio.Semaphore(3)
+    from app.services.catalog_health import failure, report
 
-    async def one(client, n):
+    limit = asyncio.Semaphore(3)
+    results: list[dict | None] = [None] * len(numbers)
+
+    async def one(client, i, n):
         async with limit:
-            return await fetch_part(client, normalize_part_number(n), formula)
+            results[i] = await fetch_part(client, normalize_part_number(n), formula)
+            await report([failure(results[i])])
 
     try:
         async with assistant_parts_client() as client, asyncio.timeout(LOOKUP_SECONDS):
-            return await asyncio.gather(*(one(client, n) for n in numbers))
-    except (OSError, TimeoutError, configparser.Error):
-        return []
+            await asyncio.gather(*(one(client, i, n) for i, n in enumerate(numbers)))
+    except (OSError, TimeoutError, configparser.Error) as exc:
+        # Keep completed lines. An expired batch is not evidence of a broken SQLite file.
+        code = "batch_timeout" if isinstance(exc, TimeoutError) else "catalog_config"
+        missing = []
+        for i, result in enumerate(results):
+            if result is None:
+                results[i] = dict(number=normalize_part_number(numbers[i]), catalog_error=True,
+                                  checked_at=datetime.now(timezone.utc).isoformat(), error_code=code)
+                missing.append(code)
+        await report(missing)
+    return results
 
 
 class CatalogKind(IntEnum):

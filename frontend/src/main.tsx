@@ -348,7 +348,16 @@ type CheckResult = {
   subscribed: boolean;
   has_other_subscription: boolean;
 };
-function SettingsPage() {
+type CatalogHealth = {
+  last_success_at?: string;
+  last_error_at?: string;
+  last_error_code?: string;
+  failures?: number;
+  warning?: string;
+  readable?: boolean;
+};
+
+function SettingsPage({ catalog }: { catalog?: CatalogHealth }) {
   const { t } = useTranslation();
   const query = useQueryClient();
   useEffect(() => {
@@ -409,6 +418,16 @@ function SettingsPage() {
   }
   return (
     <div className="settings-page">
+      <section className="surface settings-card">
+        <h3>Каталог запчастей</h3>
+        {catalog?.warning && <Alert color="red">{catalog.warning}</Alert>}
+        <div className="metrics">
+          <div><small>Последняя успешная проверка</small><b>{stamp(catalog?.last_success_at || null)}</b></div>
+          <div><small>Последняя ошибка</small><b>{stamp(catalog?.last_error_at || null)}</b>
+            <small>{catalog?.last_error_code || "—"}</small></div>
+          <div><small>Ошибок подряд</small><b>{catalog?.failures ?? 0}</b></div>
+        </div>
+      </section>
       <section className="surface settings-card">
         <div className="card-heading">
           <span className="integration-icon">
@@ -687,7 +706,7 @@ function Workspace({
   const integration = useQuery({
     queryKey: ["integration-health"],
     queryFn: () =>
-      api<{ warnings: { code: string; text: string }[] }>(
+      api<{ catalog?: CatalogHealth; warnings: { code: string; text: string }[] }>(
         "/api/integrations/health",
       ),
     enabled: user.role === "admin",
@@ -1151,7 +1170,7 @@ function Workspace({
                   void invalidateTeamQueries(query);
                 }}
               />
-              {user.role === "admin" && <SettingsPage />}
+              {user.role === "admin" && <SettingsPage catalog={integration.data?.catalog} />}
             </>
           )}
         </div>

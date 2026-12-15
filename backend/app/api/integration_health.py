@@ -17,9 +17,13 @@ router = APIRouter(prefix="/api/integrations", tags=["integrations"])
 def health(user=Depends(current_user), db: Session = Depends(get_db)):
     if user.role != "admin":
         return {"checked_at": None, "warnings": [], "channels": []}
+    status = db.get(IntegrationHealth, "catalog")
+    catalog = {k: v for k, v in status.details.items() if k != "incident"} if status else {}
+    alerts = [{"code": "catalog", "text": catalog["warning"]}] if catalog.get("warning") else []
     row = db.get(IntegrationHealth, "wazzup")
     if not row:
-        return {"checked_at": None, "warnings": [], "channels": []}
+        return {"checked_at": status.checked_at if status else None, "warnings": alerts,
+                "catalog": catalog, "channels": []}
     # Queue truth comes from the event table, not a five-minute-old monitor snapshot.
     queue = summary(db)
     warnings = [code for code in row.details.get("warnings", []) if code != "backlog"]
@@ -27,7 +31,8 @@ def health(user=Depends(current_user), db: Session = Depends(get_db)):
         warnings.append("backlog")
     return {
         "checked_at": row.checked_at,
-        "warnings": [{"code": code, "text": WARNINGS.get(code, code)} for code in warnings],
+        "catalog": catalog,
+        "warnings": alerts + [{"code": code, "text": WARNINGS.get(code, code)} for code in warnings],
         "channels": row.details.get("channels", []),
         "last_webhook_at": row.details.get("last_webhook_at"),
         "queue": queue,
