@@ -6,6 +6,8 @@ from typing import Annotated
 from fastapi import HTTPException
 from pydantic import Field
 
+from app.services.reply_text import site_text
+
 Language = Annotated[str, Field(pattern=r"^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$")]
 
 
@@ -89,7 +91,7 @@ def text_language(body):
     from langdetect import DetectorFactory, detect_langs
     from langdetect.lang_detect_exception import LangDetectException
 
-    clean = NON_WORD_REFERENCE.sub(" ", (body or "")[:4000]).casefold()
+    clean = NON_WORD_REFERENCE.sub(" ", site_text(body or "")[1][:4000]).casefold()
     words = [w for w in re.findall(r"[^\W\d_]+", clean) if w not in VEHICLE_WORDS]
     if not words:
         return None
@@ -125,11 +127,9 @@ def text_language(body):
 
 
 def profile_language(body):
-    from app.services.reply_text import site_form
-
-    if not body or site_form(body):
+    if not body:
         return None
-    clean = NON_WORD_REFERENCE.sub(" ", body)
+    clean = NON_WORD_REFERENCE.sub(" ", site_text(body)[1])
     if sum(c.isalpha() for c in clean) < 15:
         return None
     return text_language(clean)

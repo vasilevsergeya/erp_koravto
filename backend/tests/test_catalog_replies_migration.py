@@ -33,4 +33,5 @@ def test_downgrade_removes_only_draft_confirmation_setting():
         del expected["confirm_draft_value_changes"]
         del expected["auto_prepare_thanks"]
         del expected["auto_prepare_email"]
+        del expected["use_higher_site_price"]
         assert connection.scalar(stored) == {"value": expected}

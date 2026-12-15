@@ -20,6 +20,7 @@ from app.services.draft_assembly import (
     product_link,
     requests_catalog,
     select_reply,
+    site_decision,
     template_reply,
     verified_order,
 )
@@ -28,7 +29,7 @@ from app.services.parts_pricing import SaleFormula
 from app.services.reply_templates import has_unfilled
 from app.services.reply_text import paragraphs, salute, strip_greetings
 from app.services.sales_script import active
-from app.services.site_prices import enrich, notices
+from app.services.site_prices import enrich, notices, select_prices
 from app.services.supplier_facts import (
     CHECK_SUPPLIERS,
     CatalogKind,
@@ -109,8 +110,9 @@ def collect(db, conversation, cfg):
 
     block = [entry(m) for m in rows]
     too_long = block_too_long(block)
+    cutoff = now() - timedelta(days=30)
     recent = db.scalars(
-        visible.where(Message.timeline_at >= now() - timedelta(days=30)).order_by(
+        visible.where(Message.timeline_at >= cutoff).order_by(
             Message.timeline_at, Message.id
         )
     ).all()
@@ -137,13 +139,15 @@ def collect(db, conversation, cfg):
         if m and m.conversation_id == conversation.id and not m.deleted and not m.is_private_note
     )
     fact = features(block, quoted)
-    # Older VINs matter for a quote. Only collect a flag outside the normal history window.
+    # Outside the 30-day window retain only a private hint for the manager.
+    older_vin = False
     if fact["parts"] and not any(i["type"] == "vins" for i in identifiers):
         has_vin = visible.with_only_columns(Message.id).where(
             Message.direction == "in",
+            Message.timeline_at < cutoff,
             Message.body.op("~*")(r"(?<![A-Z0-9])(?=[A-HJ-NPR-Z0-9]{0,16}[A-HJ-NPR-Z])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])"),
         ).limit(1)
-        fact["history_vin"] = db.scalar(has_vin) is not None
+        older_vin = db.scalar(has_vin) is not None
     scripts = active(db)
     conflicts = [
         (a, b)
@@ -173,6 +177,7 @@ def collect(db, conversation, cfg):
         "previous": previous[-min(10, 20 - len(rows)) :] if len(rows) < 20 else [],
         "identifiers": identifiers,
         "features": fact,
+        "older_vin": older_vin,
         "conflicts": conflicts,
         "too_long": too_long,
         "review_sent": seen_review,
@@ -262,7 +267,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
         return finish("human", "block_too_long")
     if len(ctx["block"]) > 1 and re.fullmatch(r"(?:hello|hi|hola|привет|здравствуйте)?\s*[?？؟]+", ctx["block"][-1]["text"].strip(), re.I):
         return finish("human", "waiting_reply")
-    f["history_vin"] = f.get("history_vin", False) or any(i["type"] == "vins" for i in ctx["identifiers"])
+    f["history_vin"] = any(i["type"] == "vins" for i in ctx["identifiers"])
     f["has_order"] = bool(ctx.get("has_order") or ctx["manual"] or any(
         c.get("orders") for c in ctx["orders"].get("clients", [])))
     f["supplement"] = any(m["role"] == "out" and re.search(
@@ -275,7 +280,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
         if "T29" in ctx["cards"]:
             base["template_titles"]["T29"] = ctx["cards"]["T29"]["title"]
         return finish("human", "photo_only", suggestions=["T29"])
-    classification = await classify(
+    classification = site_decision(f) or await classify(
         adapter,
         cfg.classifier,
         {**{k: ctx[k] for k in ("block", "previous", "identifiers")}, "features": f},
@@ -302,6 +307,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
             quotes.append(quote)
         if quotes and (site_lookup is not None or lookup is fetch_parts):
             await (site_lookup or enrich)(quotes)
+            select_prices(quotes, use_higher_site_price=cfg.use_higher_site_price)
         answers = [outcome(q, cfg.catalog_year_limit, cfg.catalog_price_limit) for q in quotes]
     if f.get("unconfirmed_parts"):
         verified = {q["number"] for q in quotes}
@@ -350,7 +356,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
         )
     manager = {
         "missing_facts": result["missing"],
-        "price_notes": list(notices(quotes)),
+        "price_notes": list(notices(quotes, use_higher_site_price=cfg.use_higher_site_price)),
         "suggestions": result["suggestions"],
         "not_found_numbers": [a.number for a in answers if a.kind == CatalogKind.NOT_FOUND],
         "catalog_error_numbers": [a.number for a in answers if a.kind == CatalogKind.CHECK_PRICE],
@@ -374,6 +380,8 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
             notes.append(ctx["cards"][item["code"]].get("manager_note", ""))
     if answers and (f["vins"] or f["history_vin"]) and "T77" not in base["templates"]:
         notes.append("Клиент прислал VIN: сверьте номер по каталогу")
+    if answers and ctx.get("older_vin") and not (f["vins"] or f["history_vin"]):
+        notes.append("В переписке раньше был VIN: при необходимости сверьте номер")
     if answers and (56 in d.prohibitions or re.search(r"discount|скидк|promo ?code", f["wording"], re.I)):
         notes.append("Клиент просит скидку: решает менеджер")
     if any(notes):
@@ -408,7 +416,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
         "messages": ctx["block"],
         "general": [r["rule"] for r in general["content"]["rules"]],
         "situations": public_rules,
-        "facts": [x for x in base["facts"] if x["kind"] in ("usd", "available")],
+        "facts": [x for x in base["facts"] if x["kind"] == "available"],
         "slots": list(slots),
         "language": ctx["client_language"],
     }

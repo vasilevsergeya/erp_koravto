@@ -50,11 +50,13 @@ def draft(
     ctx_update=None,
     generation=None,
     site=None,
+    higher=False,
 ):
     spec = dict(id=111, message=body)
     if kinds:
         spec["supplier_kinds"] = kinds
     cfg, ctx, lookup, _ = fixture(spec)
+    cfg.use_higher_site_price = higher
     ctx["block"][0]["kind"] = media
     ctx.update(manual_requested=manual, client_language=language, **(ctx_update or {}))
     ctx["features"] = features(ctx["block"])
@@ -140,7 +142,7 @@ def test_124_128_no_reply_guards():
     for ping in ("?", "hello?"):
         r = draft("", ctx_update={"block": [dict(text=s, kind="text") for s in ("Earlier", ping)]})
         assert r["reason"] == "waiting_reply"
-    assert "manager" in draft("Details enclosed", manual=True)["text"]
+    assert draft("Details enclosed", manual=True)["text"] == draft("Details enclosed")["text"]
     assert draft("Thanks", general={"no_reply": True})["kind"] == "no_reply"
     assert codes(draft("Thanks", general={"no_reply": True}, manual=True)) == ["T64"]
     r = draft("Sorry, corrected VIN " + VIN, manual=True, general={"no_reply": True})
@@ -186,7 +188,12 @@ def test_129_135_vin_discount_and_cancel():
         ("710.00", 89704, "897.04", "В ответе большая"),
     ],
 )
-def test_136_141_site(base, cents, wanted, notice):
+@pytest.mark.parametrize("higher", [False, True], ids=["173_catalog", "175_maximum"])
+def test_136_141_site(base, cents, wanted, notice, higher):
+    if not higher:
+        wanted = base
+        if notice == "В ответе большая":
+            notice = f"Цена: каталог {base}, сайт {cents / 100:.2f}. В ответе цена каталога"
     number = "282312F860"
     calls = []
 
@@ -219,7 +226,7 @@ def test_136_141_site(base, cents, wanted, notice):
         await site_prices.enrich(quotes, transport=httpx.MockTransport(request))
 
     for _ in range(2):
-        r = draft(number, site=lookup)
+        r = draft(number, site=lookup, higher=higher)
         assert "USD " + wanted in r["text"]
         assert bool(r["price_notes"]) == bool(notice) and notice in " ".join(r["price_notes"])
         assert ("products/original" if cents else "search?q=" + number) in r["text"]
@@ -433,6 +440,9 @@ def test_quick_links_and_renault(monkeypatch):
     )
     q = {"number": NUMBER, "renault": {"state": "ok", "usd": "60.79"}}
     asyncio.run(site_prices.enrich([q], transport=transport))
+    site_prices.select_prices([q])
+    assert q["chosen_usd"] == "60.79"
+    site_prices.select_prices([q], use_higher_site_price=True)
     assert q["chosen_usd"] == "97.65" and q["site_url"].endswith("/products/original")
 
 
@@ -456,7 +466,7 @@ def test_multi_price_and_history_vin():
                 site_url=site_prices.search_url(q["number"]),
             )
 
-    result = draft("9734126100 865112S000 921012S000", kinds=[1, 1, 2], site=lookup)
+    result = draft("9734126100 865112S000 921012S000", kinds=[1, 1, 2], site=lookup, higher=True)
     lines = [line for line in result["text"].splitlines() if line.startswith("•")]
     assert "USD 97.65" in lines[0] and "USD 27.50" in lines[1] and "USD" not in lines[2]
     assert all("https:" not in line for line in lines)

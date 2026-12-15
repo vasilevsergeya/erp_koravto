@@ -16,6 +16,7 @@ from app.services.outbox import deliver_message
 from app.services.sales_drafts import collect
 from app.workers.worker import process_webhook
 from tests import test_bilingual_dialogs as bilingual
+from tests.site_acceptance import FORM, SPANISH
 from tests.synthetic_mail import mailbox_id
 
 
@@ -33,9 +34,11 @@ def test_reference_does_not_determine_language(body):
     [
         ("", "fr", "Bonjour, je cherche une pièce pour ma voiture."),
         ("Kia Sportage", "fr", "Bonjour, je cherche une pièce pour ma voiture."),
+        (FORM, "es", SPANISH),
+        (FORM, "es", FORM + "\n" + SPANISH),
         ("97133-L1100", "es", "Hola, necesito una pieza para mi coche."),
     ],
-    ids=["photo_then_french", "ambiguous_then_french", "part_then_spanish"],
+    ids=["photo_then_french", "ambiguous_then_french", "164_empty_then_spanish", "164_filled_spanish", "part_then_spanish"],
 )
 def test_first_live_text_and_send_override(channel, first, language, words):
     fixture = bilingual.BilingualAcceptance("runTest")

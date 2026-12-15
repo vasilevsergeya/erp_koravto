@@ -76,8 +76,6 @@ async def enrich(quotes, *, transport=None):
         async with limit:
             q.update(await check(client, q["number"], "_RNKR" if q.get("renault") else "_MOBS"))
         q["catalog_usd"] = supplier["usd"]
-        chosen = max(Decimal(supplier["usd"]), Decimal(q["site_usd"] or "0"))
-        q["chosen_usd"] = f"{chosen:.2f}"
         if q["site_usd"] and abs(Decimal(q["site_usd"]) - Decimal(q["catalog_usd"])) > Decimal(
             "0.01"
         ):
@@ -100,7 +98,19 @@ async def enrich(quotes, *, transport=None):
         await asyncio.gather(*(one(q) for q in quotes))
 
 
-def notices(quotes):
+def select_prices(quotes, *, use_higher_site_price=False):
+    """Apply the policy once, before both stock thresholds and draft rendering."""
+    for q in quotes:
+        supplier = q.get("renault") or q.get("mobis", {}).get("price", {})
+        if supplier.get("state") != "ok" or not supplier.get("usd"):
+            continue
+        price = Decimal(supplier["usd"])
+        if use_higher_site_price and q.get("site_usd"):
+            price = max(price, Decimal(q["site_usd"]))
+        q["chosen_usd"] = f"{price:.2f}"
+
+
+def notices(quotes, *, use_higher_site_price=False):
     for q in quotes:
         if "catalog_usd" not in q:
             continue
@@ -109,7 +119,8 @@ def notices(quotes):
         elif not q.get("site_usd"):
             msg = "Цена на сайте не проверена"
         elif abs(Decimal(q["site_usd"]) - Decimal(q["catalog_usd"])) > Decimal("0.01"):
-            msg = f"Цена: каталог {q['catalog_usd']}, сайт {q['site_usd']}. В ответе большая"
+            policy = "большая" if use_higher_site_price else "цена каталога"
+            msg = f"Цена: каталог {q['catalog_usd']}, сайт {q['site_usd']}. В ответе {policy}"
         else:
             continue
         yield (q["number"] + " · " if len(quotes) > 1 else "") + msg

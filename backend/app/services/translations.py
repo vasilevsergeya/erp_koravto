@@ -238,7 +238,7 @@ _BUSINESS_DAYS = {
 
 def protect_catalog_values(value, source, target):
     days = _BUSINESS_DAYS.get(target.split("-")[0])
-    slots = {}
+    slots: dict[str, str] = {}
     if source != "en" or not days or "https://crdi.online" not in value or "\n\n" not in value:
         return value, slots
     prefix = uuid4().hex[:12]

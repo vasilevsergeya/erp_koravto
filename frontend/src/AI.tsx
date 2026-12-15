@@ -551,6 +551,7 @@ type Config = {
   tracking_enabled:boolean;
   confirm_draft_value_changes:boolean;
   auto_prepare_email:boolean;
+  use_higher_site_price:boolean;
   auto_prepare_thanks:boolean;
   catalog_year_limit:number;
   catalog_price_limit:number;
@@ -815,6 +816,8 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
         <Checkbox label="Спрашивать, если менеджер изменил числа черновика" checked={c.confirm_draft_value_changes}
           onChange={(e)=>change("confirm_draft_value_changes",e.currentTarget.checked)}/>
         <Checkbox label="Предлагать T19 по трек-номеру подтверждённого заказа" checked={c.tracking_enabled} onChange={(e)=>change("tracking_enabled",e.currentTarget.checked)}/>
+        <Checkbox label="При расхождении с сайтом ставить в ответ большую цену" checked={c.use_higher_site_price}
+          onChange={(e)=>change("use_higher_site_price",e.currentTarget.checked)}/>
         <NumberInput label="Порог T34 по году начала выпуска" value={c.catalog_year_limit} min={1900} max={2100} onChange={v=>change("catalog_year_limit",Number(v))}/>
         <NumberInput label="Порог T34 по цене, USD" value={c.catalog_price_limit} min={0.01} onChange={v=>change("catalog_price_limit",Number(v))}/>
         <NumberInput label="Срок годности проверки каталога, часы" value={c.catalog_ttl_hours} min={1} max={720} onChange={v=>change("catalog_ttl_hours",Number(v))}/>

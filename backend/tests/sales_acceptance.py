@@ -389,7 +389,7 @@ def acceptance_decisions(case, result, numbers):
     return [line for line in body.splitlines()[body.splitlines().index(listed[-1]) + 1:] if line] == [p for p, yes in zip(phrases, include) if yes]
 
 
-async def run_live(*, budget_usd="1"):
+async def run_live(*, budget_usd="1", cases=CASES, runner=run_case):
     """Run on a test environment with TEST_OPENAI_API_KEY. Emit only case IDs and counters."""
     import os
     from decimal import Decimal
@@ -441,17 +441,17 @@ async def run_live(*, budget_usd="1"):
         async def run_one(case):
             async with limit:
                 try:
-                    result = await run_case(case, adapter)
+                    result = await runner(case, adapter)
                 except Exception as exc:
                     result = {"id": case["id"], "pass": False, "error": str(exc) if isinstance(exc, AIError) else type(exc).__name__}
                 print(json.dumps({"run": pass_number, **result}), flush=True)
                 return result
 
-        results = await asyncio.gather(*(run_one(case) for case in CASES))
+        results = await asyncio.gather(*(run_one(case) for case in cases))
         failed = [r["id"] for r in results if not r["pass"]]
         print(
             json.dumps(
-                {"pass_number": pass_number, "cases": len(CASES), "failed_ids": failed, "reserved_usd": str(spent), **counters}
+                {"pass_number": pass_number, "cases": len(cases), "failed_ids": failed, "reserved_usd": str(spent), **counters}
             ),
             flush=True,
         )

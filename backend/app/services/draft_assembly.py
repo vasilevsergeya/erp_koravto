@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.integrations.openai import AIError, output_json
 from app.integrations.parts import normalize_part_number
 from app.services.reply_templates import catalog_list_layout, render
-from app.services.reply_text import GREETING, empty_form
+from app.services.reply_text import GREETING, site_text
 from app.services.supplier_facts import CHECK_SUPPLIERS, SINGLE_TEMPLATE, CatalogKind
 
 FACTS = [
@@ -29,11 +29,17 @@ CATALOG_CODES = set(SINGLE_TEMPLATE.values()) | {"T61", "T77"}
 VIN = re.compile(r"(?<![A-Z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])", re.I)
 SEPARATOR = r"(?:[ \t]*[-‐‑‒–—−][ \t]*)"
 POINTER = r"(?:[#№]|\b(?:No\.|P/N|PN|part number|номер детали)\s*:?)"
-COMPACT = rf"(?=[A-Z0-9.-]*\d)(?:[A-Z0-9]{{5}}{SEPARATOR}?[A-Z0-9]{{5,8}}|[A-Z0-9]{{1,6}}(?:\.[A-Z0-9]{{1,9}}){{1,4}})"
+# SSYG catalog: 1234.567.890 and A12.34. Retain the two legacy test formats.
+DOTTED = (
+    r"(?:[0-9]{4}\.[0-9]{3}\.[0-9]{3}|[A-Z][0-9]{2}\.[0-9]{2}"
+    r"|[0-9]{2}\.[0-9]{3}(?:\.[0-9]{3})?)"
+)
+COMPACT = rf"(?=[A-Z0-9.-]*\d)(?:[A-Z0-9]{{5}}{SEPARATOR}?[A-Z0-9]{{5,8}}|{DOTTED})"
 # Each half must include a digit. Quantities with unit suffixes are not identifiers.
 SPACED = r"(?=[A-Z0-9]{0,4}\d)[A-Z0-9]{5}[ \t]+(?!\d+(?:PCS|UNITS)\b)(?=[A-Z0-9]{0,4}\d)[A-Z0-9]{5}"
 IDENTIFIER = re.compile(
-    r"(?<!\w)(?:order|заказ)\s*(?:no\.?|number|номер|[#№])?\s*(?P<order>\d{4,6})(?![\w-]|\s*[-‐‑–]\s*\w)"
+    rf"(?<!\w)(?:order|заказ)(?![ \t]+{SPACED}(?![\w-]))\s*"
+    r"(?:no\.?|number|номер|[#№])?\s*(?P<order>\d{4,6})(?![\w-]|\s*[-‐‑–]\s*\w)"
     rf"|(?<![\w.\-])(?P<pointer>{POINTER}[ \t]*)?(?P<part>{COMPACT}|{SPACED}|\d{{11,40}})(?![\w-]|\.[A-Z0-9])"
     r"|[#№]\s*(?P<short_order>\d{4,6})(?![\w-])",
     re.I,
@@ -52,10 +58,13 @@ def product_link(url):
 
 
 def features(block, quote=""):
-    content = "\n".join(m["text"] for m in block)
+    messages = [site_text(m["text"]) for m in block]
+    content = "\n".join(words for _, words, _ in messages if words)
+    references = "\n".join(refs for _, _, refs in messages)
+    forms = [kind for kind, _, _ in messages if kind]
     urls = URL.findall(content + " " + quote)
     product = any(product_link(u) for u in urls)
-    stripped = URL.sub(" ", content)
+    stripped = URL.sub(" ", references)
     vins = [n for n in VIN.findall(stripped) if not n.isdigit()]
     stripped = VIN.sub(lambda m: m[0] if m[0].isdigit() else " ", stripped)
     orders, parts = [], {}
@@ -63,8 +72,7 @@ def features(block, quote=""):
         if raw := match["part"]:
             number = normalize_part_number(raw)
             labelled = bool(re.search(r"P/N|PN|part number|номер детали", match["pointer"] or "", re.I))
-            if (re.fullmatch(r"\d{1,2}\.\d{1,2}\.(?:\d{2}|\d{4})|\d+\.\d{1,2}", number)
-                    or re.fullmatch(r"[A-Z]{5,}(?:19|20)\d{2}|[A-Z]{2}\d{9}[A-Z]{2}", number)
+            if (re.fullmatch(r"[A-Z]{5,}(?:19|20)\d{2}|[A-Z]{2}\d{9}[A-Z]{2}", number)
                     or number.isdigit() and (stripped[:match.start()].endswith("+") or
                        not labelled and (len(number) >= 11 or number.startswith("00")))):
                 continue
@@ -76,6 +84,8 @@ def features(block, quote=""):
     only_parts = bool(parts and not (vins or orders or urls) and not remainder.strip(" ,;\t\r\n/"))
     return dict(
         wording=content,
+        empty_site=("used" if "used" in forms else "inquiry")
+        if forms and not content.strip(" \t\r\n—-:|") else "",
         parts=list(parts),
         unconfirmed_parts=[n for n in parts if not parts[n]],
         vins=vins,
@@ -114,6 +124,17 @@ class Decision(BaseModel):
     uncovered_topic: str = Field(max_length=180)
 
 
+def site_decision(f):
+    """Fixed site prompts have a deterministic answer even when the model is unavailable."""
+    if not f.get("empty_site") or f.get("attachment"):
+        return None
+    return Decision(
+        topics=1, templates=[], rules=[], prohibitions=[], facts=[], parts=[], orders=[],
+        language="en", price_request="none", no_reply=False, delay_complaint=False,
+        uncovered_topic="",
+    )
+
+
 def schema_for(cards, rules):
     schema = Decision.model_json_schema()
     schema["required"] = list(schema["properties"])
@@ -135,7 +156,10 @@ def schema_for(cards, rules):
 
 
 INSTRUCTIONS = """Classify the current customer block, not previous completed questions. Return the schema only.
-Apply these meanings in every language. greeting_only means a greeting alone, never thanks.
+For website forms, features.wording contains the customer input without the fixed introduction and
+labels. Only this input counts for greeting_only, courtesy_only and language. Blank fields are not
+requests. A part number by itself asks for price and supplier availability. A VIN alone is not a
+request for order status or a blank form. Use the same meanings in every language. greeting_only means a greeting alone, never thanks.
 For a greeting alone choose T71. For empty website inquiry forms choose T32. Set courtesy_only only
 for a brief pure acknowledgement, thanks or farewell. Never suppress questions, greetings or payment.
 Set payment_reported for a customer saying payment is done (T70, including receipts). For payment
@@ -216,6 +240,8 @@ def requests_catalog(d, features):
     if features["only_parts"] or features["vins"] or features.get("history_vin") and "compatibility" in d.facts:
         return True
     wording = features["wording"]
+    if features.get("unconfirmed_parts") and re.search(rf"\border[ \t]+{SPACED}\b", wording, re.I):
+        return True
     explicit_part_quote = re.search(
         r"\b(unit prices?|price for|availability|available|stock|do you have|avez-vous|в наличии|цен[ау] детал\w*)\b",
         wording, re.I,
@@ -266,11 +292,14 @@ def verified_order(snapshot, requested, manual=(), *, wording=""):
     if len(matches) != 1:
         return {}, "ambiguous_order" if matches else "missing_order"
     order = matches[0]
+    matched_number = next(
+        number for field, number in [*typed, *sorted(references)] if order.get(field) == number
+    )
     return (
         (
             {
                 "tracking": order["shipping_number"],
-                "order_no": order.get("number", ""),
+                "order_no": matched_number,
                 "source": "1C",
                 "at": str(snapshot.get("checked_at")),
             },
@@ -446,6 +475,9 @@ def select_reply(
             uncovered_topic=d.uncovered_topic if topics > 1 else "",
         )
 
+    if f.get("empty_site") and not f.get("attachment"):
+        code = "T72" if f["empty_site"] == "used" else "T32"
+        return result("template", ids=[code]) if code in cards else result("human", "card_unavailable", [])
     if answers and 56 in banned:
         banned.remove(56)
         selected = [k for k in selected if k not in ("T32", "T35", "T42")]
@@ -460,8 +492,6 @@ def select_reply(
     if not d.delay_complaint and not answers:
         if "T21" in cards and ("T21" in selected or re.search(r"\b(?:please )?cancel (?:my |the )?order\b", wording, re.I)):
             return result("template", ids=["T21"])
-        if plain and "T32" in cards and empty_form(wording):
-            return result("template", ids=["T32"])
         if plain and "T71" in cards and (d.greeting_only or "T71" in selected or
                 greet and not wording.strip()[greet.end():].strip(" !.,！")):
             return result("template", ids=["T71"])
@@ -667,7 +697,7 @@ def select_reply(
         return result(
             "human", "missing_" + ",".join(sorted(missing)) if missing else "condition_not_met"
         )
-    return result("acknowledge" if manual_requested else "generate")
+    return result("generate")
 
 
 def catalog_list_text(header, items, phrases):

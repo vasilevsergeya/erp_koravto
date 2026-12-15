@@ -79,8 +79,10 @@ def upgrade():
             raise RuntimeError("Unexpected general script version")
         activate(db, "general", version, None)
         db.execute(
-            text("""UPDATE settings SET value=jsonb_set(value,'{value,auto_prepare_email}','false')
-                    WHERE key='ai.config' AND NOT is_secret AND NOT ((value->'value') ? 'auto_prepare_email')""")
+            text("""UPDATE settings SET value=jsonb_set(value, '{value}',
+                    jsonb_build_object('auto_prepare_email', false, 'use_higher_site_price', false)
+                    || (value->'value'))
+                    WHERE key='ai.config' AND NOT is_secret AND jsonb_typeof(value->'value')='object'""")
         )
         db.commit()
         print(
@@ -127,7 +129,7 @@ def downgrade():
         db.execute(text("DELETE FROM ai_script_events WHERE code='general' AND version=2"))
         db.execute(text("DELETE FROM ai_script_revisions WHERE code='general' AND version=2"))
         db.execute(
-            text("""UPDATE settings SET value=value #- '{value,auto_prepare_email}'
+            text("""UPDATE settings SET value=value #- '{value,auto_prepare_email}' #- '{value,use_higher_site_price}'
                       WHERE key='ai.config' AND NOT is_secret""")
         )
         db.commit()
