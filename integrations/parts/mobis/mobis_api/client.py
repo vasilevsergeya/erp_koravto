@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from urllib.parse import urlsplit
 import time
 from dataclasses import dataclass, field
+from contextvars import ContextVar
+from contextlib import asynccontextmanager
 from typing import Awaitable, Callable, TypeVar
 
 import httpx
@@ -28,6 +31,39 @@ class MobisUnavailableError(MobisClientError):
     """All bounded attempts failed; the result is unknown, never absent."""
 
 
+class FailureBudget:
+    """Reserve outstanding attempts too so parallel brands/pages cannot overshoot."""
+    def __init__(self):
+        self.remaining = 5
+        self.pending = 0
+        self.changed = asyncio.Event()
+
+    async def reserve(self):
+        while self.pending >= self.remaining:
+            if not self.remaining:
+                raise MobisUnavailableError("Five failed attempts for this lookup")
+            self.changed.clear()
+            await self.changed.wait()
+        self.pending += 1
+
+    def finish(self, failed):
+        self.pending -= 1
+        self.remaining -= int(failed)
+        self.changed.set()
+
+
+_budget: ContextVar[FailureBudget | None] = ContextVar("lookup_budget", default=None)
+
+
+@asynccontextmanager
+async def lookup_budget():
+    token = _budget.set(FailureBudget())
+    try:
+        yield
+    finally:
+        _budget.reset(token)
+
+
 @dataclass
 class ProxyState:
     index: int
@@ -38,6 +74,8 @@ class ProxyState:
     available_at: float = 0.0
     failures: int = 0
     completed: int = 0
+    last_http: float = 0.0
+    disabled: str = ""
     latency_seconds: float | None = None
 
 
@@ -57,7 +95,10 @@ class ProxyPool:
                 now = time.monotonic()
                 # Prefer a different egress for each retry. If every egress was
                 # tried, the same pool can be used again after its cooldown.
-                choices = [s for s in self.states if s.index not in attempted] or self.states
+                active = [s for s in self.states if not s.disabled]
+                if not active:
+                    raise MobisUnavailableError("No available proxies")
+                choices = [s for s in active if s.index not in attempted] or active
                 ready = [s for s in choices if not s.busy and s.available_at <= now]
                 if ready:
                     state = min(ready, key=lambda s: (s.index - self.cursor) % len(self.states))
@@ -102,10 +143,19 @@ class MobisClient:
         self._states_by_proxy = {s.proxy: s for s in self.pool.states}
 
     def _attempt_count(self) -> int:
-        return max(1, self.settings.request_attempts)
+        return min(5, max(1, self.settings.request_attempts))
 
     def _make_http_client(self, proxy: str | None) -> httpx.AsyncClient:
+        # HTTPX fires this hook on warmup, the actual request and redirects.
+        async def pace(request):
+            state = self._states_by_proxy[proxy]
+            wait = state.last_http + self.settings.proxy_min_interval_seconds - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            state.last_http = time.monotonic()
+            state.available_at = state.last_http + self.settings.proxy_min_interval_seconds
         return httpx.AsyncClient(
+            event_hooks={"request": [pace]}, trust_env=False,
             base_url=self.settings.mobis_base_url,
             headers={
                 "Accept": "text/html, */*; q=0.01",
@@ -151,6 +201,8 @@ class MobisClient:
             response.raise_for_status()
             return response.text
         except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (401, 403):
+                raise MobisBlockedError("Mobis denied access") from None
             if exc.response.status_code == 429:
                 raise MobisRateLimitedError("Mobis returned HTTP 429") from None
             raise MobisClientError(f"Mobis returned HTTP {exc.response.status_code}") from None
@@ -163,15 +215,23 @@ class MobisClient:
             raise MobisClientError(f"Mobis client error ({type(exc).__name__})") from None
 
     async def _collect_with_retry(
-        self, path: str, params: dict[str, str | int], referer_path: str, parser: Callable[[str], T],
+        self, path: str, params: dict[str, str | int], referer_path: str, parser: Callable[[str], T], tried=None,
     ) -> T:
+        budget = _budget.get() or FailureBudget()
         last_error: Exception | None = None
         attempted: set[int] = set()
         try:
             async with asyncio.timeout(self.settings.request_deadline_seconds):
                 for attempt in range(1, self._attempt_count() + 1):
-                    state = await self.pool.acquire(attempted)
+                    await budget.reserve()
+                    try:
+                        state = await self.pool.acquire(attempted)
+                    except BaseException:
+                        budget.finish(False)
+                        raise
                     attempted.add(state.index)
+                    if tried is not None:
+                        tried.append(("proxy_"+str(state.index+1), urlsplit(state.proxy).netloc.rsplit("@",1)[-1]))
                     started = time.monotonic()
                     error: Exception | None = None
                     try:
@@ -179,6 +239,9 @@ class MobisClient:
                         # Parsers only return empty for a validated no-data response.
                         # Maintenance, expired sessions, rate limits and malformed HTML raise.
                         return parser(html)
+                    except asyncio.CancelledError as exc:
+                        error = exc
+                        raise
                     except (MobisSourceError, MobisClientError) as exc:
                         error = last_error = exc
                         await self._discard_client(state)
@@ -186,7 +249,10 @@ class MobisClient:
                             "Mobis attempt %s/%s failed on proxy #%s (%s)",
                             attempt, self._attempt_count(), state.index + 1, type(exc).__name__,
                         )
+                        if isinstance(exc, (MobisRateLimitedError, MobisBlockedError)):
+                            raise MobisUnavailableError("Mobis access restricted") from None
                     finally:
+                        budget.finish(error is not None and not isinstance(error, asyncio.CancelledError))
                         await self.pool.release(state, time.monotonic() - started, error)
         except TimeoutError:
             raise MobisUnavailableError("Mobis request deadline exceeded; availability is unknown") from None
@@ -199,7 +265,8 @@ class MobisClient:
         names = (brand,) if brand is not None else tuple(BRANDS)
         if any(name not in BRANDS for name in names):
             raise ValueError("brand must be HYUNDAI or KIA")
-        tasks = [asyncio.create_task(operation(name)) for name in names]
+        async with lookup_budget():
+            tasks = [asyncio.create_task(operation(name)) for name in names]
         try:
             values = await asyncio.gather(*tasks)
         except BaseException:

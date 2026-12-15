@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import os
+from pathlib import Path as FilePath
 import re
 import secrets
 from contextlib import asynccontextmanager
@@ -11,7 +13,8 @@ from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, statu
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from .client import MobisClient, MobisClientError, MobisUnavailableError
-from .config import Settings, load_settings
+from .config import load_settings
+from .control import control
 from .models import BrandStores, PriceResponse, Store, StoresResponse
 from .parser import MobisBlockedError
 
@@ -28,7 +31,8 @@ async def lifespan(app: FastAPI):
     async with httpx.AsyncClient(timeout=3, trust_env=False) as pricing_client:
         app.state.pricing_client = pricing_client
         try:
-            yield
+            async with control(client, os.getenv("MOBIS_POOL_DIR")):
+                yield
         finally:
             await client.aclose()
 
@@ -36,7 +40,14 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Mobis Python API", version="0.2.0", lifespan=lifespan)
 
 
-def verify_basic_auth(credentials: HTTPBasicCredentials = Depends(security)) -> None:
+def verify_basic_auth(request: Request, credentials: HTTPBasicCredentials = Depends(security)) -> None:
+    root = os.getenv("MOBIS_POOL_DIR")
+    if credentials.username == "mobis-relay" and root:
+        digest_file = FilePath(root) / "relay.sha256"
+        digest = hashlib.sha256(credentials.password.encode()).hexdigest()
+        if digest_file.is_file() and secrets.compare_digest(digest, digest_file.read_text().strip()):
+            request.state.relay = True
+            return
     username_ok = secrets.compare_digest(credentials.username, settings.auth_username)
     password_ok = secrets.compare_digest(credentials.password, settings.auth_password)
     if not (username_ok and password_ok):
@@ -89,7 +100,7 @@ async def part_price(
     kia = prices["KIA"].price if prices.get("KIA") else None
     sale_prices = {}
     params = {k: v for k, v in (("hyundai", hyundai), ("kia", kia)) if v is not None}
-    if params and request.app.state.pricing_url:
+    if params and request.app.state.pricing_url and not getattr(request.state,"relay",False):
         try:
             response = await request.app.state.pricing_client.get(
                 request.app.state.pricing_url, params={**params, "part_number": part_number}

@@ -84,7 +84,7 @@ class ParallelPagesTests(unittest.IsolatedAsyncioTestCase):
         for brand, code in [('HYUNDAI', 'H'), ('KIA', 'K')]:
             self.assertEqual([s.name for s in result[brand]], [f'{code}-{p}' for p in range(1, 11)])
             self.assertEqual(c.peak_by_brand[code], 3)
-        self.assertEqual(c.peak, 6)
+        self.assertEqual(c.peak, 5)  # Reserve capacity for a possible failure on every page.
         self.assert_released(c)
 
     async def test_shared_pool_bounds_multiple_simultaneous_api_calls(self):

@@ -49,6 +49,7 @@ import "@mantine/core/styles.css";
 import "./i18n";
 import "./style.css";
 import { CatalogModels, Nomenclature, NomenclatureCount } from "./Nomenclature";
+import { Proxies } from "./Proxies";
 import { OnecOrders } from "./OnecOrders";
 import { Ems } from "./Ems";
 import { StoreAdmin } from "./StoreAdmin";
@@ -673,6 +674,7 @@ const databasePages = [
 function workspacePage() {
   const catalogPage = databasePages.find(item => item.path === location.pathname);
   if (catalogPage) return catalogPage.id;
+  if (location.pathname === "/administration/proxies") return "proxies";
   if (location.pathname === "/orders") return "onecOrders";
   if (location.pathname === "/store/ems") return "storeEms";
   if (location.pathname === "/store/orders") return "storeOrders";
@@ -699,7 +701,7 @@ function Workspace({
   const { t } = useTranslation();
   const [requestedPage, setPage] = useState(workspacePage);
   const canReadOrders = user.role === "admin" || user.role === "manager";
-  const page = (requestedPage === "salesSummary" && user.role !== "admin") ||
+  const page = (["salesSummary", "proxies"].includes(requestedPage) && user.role !== "admin") ||
     (requestedPage === "onecOrders" && !canReadOrders) ? "inbox" : requestedPage;
   const integration = useQuery({
     queryKey: ["integration-health"],
@@ -1030,6 +1032,23 @@ function Workspace({
               </Menu.Dropdown>
             </Menu>
           )}
+          {user.role === "admin" && (
+            <Menu position="right-start" withinPortal shadow="sm">
+              <Menu.Target>
+                <button type="button" className={"sales-nav-trigger" + (page === "proxies" ? " active" : "")}
+                  aria-label={t("administration")} title={t("administration")}>
+                  <ShieldCheck size={19} /><span className="nav-text">{t("administration")}</span>
+                  <ChevronDown size={15} />
+                </button>
+              </Menu.Target>
+              <Menu.Dropdown>
+                <Menu.Item leftSection={<Link2 size={16} />} onClick={() => {
+                  if (location.pathname !== "/administration/proxies") history.pushState({}, "", "/administration/proxies");
+                  setPage("proxies");
+                }}>{t("proxies")}</Menu.Item>
+              </Menu.Dropdown>
+            </Menu>
+          )}
         </nav>
         <div className="sidebar-bottom">
           <div className="user-avatar">
@@ -1112,6 +1131,8 @@ function Workspace({
           )}
           {page === "inbox" || page === "mail" ? (
             <Inbox key={page} user={user} mail={page === "mail"} />
+          ) : page === "proxies" && user.role === "admin" ? (
+            <Proxies />
           ) : page === "onecOrders" ? (
             <OnecOrders />
           ) : page === "storeEms" ? (

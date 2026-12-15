@@ -18,7 +18,7 @@ def _settings(*, request_attempts: int = 2, proxies: tuple[str, ...] = ("http://
     )
 
 
-def test_price_retry_uses_next_proxy_after_black_marker() -> None:
+def test_price_retry_uses_next_proxy_after_expired_session() -> None:
     class StubClient(MobisClient):
         def __init__(self) -> None:
             super().__init__(_settings())
@@ -27,7 +27,7 @@ def test_price_retry_uses_next_proxy_after_black_marker() -> None:
         async def _get_once(self, path, params, referer_path, proxy):  # type: ignore[no-untyped-def]
             self.seen_proxies.append(proxy)
             if len(self.seen_proxies) == 1:
-                return '<input type="hidden" id="black" value="Y" />'
+                return '<input type="hidden" id="sessionExpired" value="Y" />'
             return """
             <ul class="table-d">
               <li role="row">
