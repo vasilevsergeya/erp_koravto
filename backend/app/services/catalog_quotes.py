@@ -61,6 +61,12 @@ async def supplier_lookup(read, part, diagnostics):
                 body = response.json()
             except ValueError:
                 body = None
+            # The internal Mobis service already exhausted its bounded retry budget.
+            # Do not amplify an explicit source refusal with six more calls.
+            if (response.status_code == 503 and isinstance(body, dict)
+                    and "(MobisBlockedError)" in str(body.get("detail", ""))):
+                diagnostics["error_code"] = "mobis_blocked"
+                return None
             error = body.get("error") if isinstance(body, dict) else None
             code = error.get("code") if isinstance(error, dict) else None
             diagnostics["error_code"] = (
