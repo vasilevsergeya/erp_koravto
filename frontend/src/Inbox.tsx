@@ -590,6 +590,8 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
     sessionStorage.removeItem("crm-open-conversation");
     const show = (event: Event) => {
       if ((location.pathname === "/mail") === mail) {
+        setDialogOrder(undefined);
+        setCardOpen(false);
         const id = (event as CustomEvent<string>).detail;
         setJump({ id, listKey });
         choose(id);

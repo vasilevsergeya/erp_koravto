@@ -354,3 +354,97 @@ def test_quote_rereads_header_after_missing_values_and_sends_only_totals(client)
         })
         provider.return_value = [{"amount": "bad"}]
         assert client.post(path).status_code == 503
+
+
+def test_receipts_and_hidden_buyer_contacts(client):
+    record = detail()
+    record.update(receipt_status="ok", client_emails=["hidden"], client_phones=["hidden"])
+    record["items"] = [dict(record["items"][0], qty=2, received_qty=x) for x in [2, 1, 0, 3]]
+    record["extra_received"] = [dict(part="Extra", kind="A", description="Extra", received_qty=4)]
+    path = url + "/" + record["id"]
+    with patch.object(orders, "fetch", return_value=record):
+        data = client.get(path).json()
+        assert "client_emails" not in data and "client_phones" not in data
+        assert [x["received_qty"] for x in data["items"]] == ["2", "1", "0", "3"]
+        assert data["extra_received"][0]["received_qty"] == "4"
+        for state in ("forbidden", "unavailable", "legacy"):
+            record["receipt_status"] = state
+            result = client.get(path).json()
+            assert result["receipt_status"] == state
+            assert not result["extra_received"]
+            assert all(i["received_qty"] is None for i in result["items"])
+
+
+def test_quote_calendar():
+    from datetime import date
+
+    dispatch = date(2026, 12, 18)  # Friday
+    for low, high, expected in [(0, 5, 25), (2, 4, 24), (1, 1, 21)]:
+        r = orders.DeliveryOption(name="test", days_min=low, days_max=high)
+        orders.set_delivery_date(r, dispatch)
+        assert r.delivery_date == date(2026, 12, expected) and r.calculated_date
+    r = orders.DeliveryOption(name="test", days_max=5, delivery_date=date(2026, 12, 20))
+    orders.set_delivery_date(r, dispatch)
+    assert r.delivery_date == date(2026, 12, 20) and not r.calculated_date
+    r = orders.DeliveryOption(name="test")
+    orders.set_delivery_date(r, dispatch)
+    assert r.delivery_date is None
+
+
+def test_order_conversations_match_only_exact_contacts_active_mailbox_and_messages():
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import Session
+
+    from app.services import order_dialogs as links
+
+    order = orders.Detail.model_validate(detail())
+    order.client_emails = [" TEST@EXAMPLE.INVALID "]
+    order.recipient.email = "recipient@example.invalid"
+    order.client_phones = ["1234"]
+    with Session(create_engine("sqlite://")) as db, patch.object(
+        links, "connected_channel", return_value="active"
+    ), patch.object(links, "connection_settings", return_value=((), "config")), patch.object(
+        links, "channel_links", return_value={"1": [
+            {"id": "2"}, {"id": "2"}, {"id": "3"}, {"id": "4"}, {"id": "5"}
+        ]}
+    ) as cross, patch.object(links, "whatsapp_by_email", return_value=set()):
+        db.execute(text("create table conversations (id text, chat_type text, channel_id text, "
+                        "chat_id text, name text, phone text, customer_id text)"))
+        db.execute(text("create table customer_identities (type text, value text, customer_id text, "
+                        "verified boolean)"))
+        db.execute(text("create table messages (id text, conversation_id text, direction text, "
+                        "author_type text, is_private_note boolean)"))
+        db.execute(text("""insert into conversations values
+            ('1','email','active','test@example.invalid','','','a'),
+            ('2','whatsapp','chat','full','','','b'),
+            ('3','whatsapp','chat','empty','','','b'),
+            ('4','email','old','test@example.invalid','','','c'),
+            ('5','whatsapp','chat','note','','','b'),
+            ('6','email','active','recipient@example.invalid','','','d'),
+            ('7','whatsapp','chat','1234','','1234','e')"""))
+        db.execute(text("""insert into messages values
+            ('m1','1','in','customer',false), ('m2','2','out','user',false),
+            ('m4','4','in','customer',false), ('m5','5','in','user',true),
+            ('m6','6','in','customer',false), ('m7','7','in','customer',false)"""))
+        result = links.order_dialogs(db, order)
+        assert [x["id"] for x in result] == ["1", "2"]
+        assert [r.id for r in cross.call_args.args[1]] == ["1"]
+        order.client_emails = ["unrelated@example.invalid"]
+        assert links.order_dialogs(db, order) == []
+
+
+def test_order_phone_matching_requires_full_contact():
+    import phonenumbers
+
+    from app.services.order_dialogs import contacts
+
+    order = orders.Detail.model_validate(detail())
+    example = phonenumbers.example_number("DE")
+    order.recipient.phone = phonenumbers.format_number(example, phonenumbers.PhoneNumberFormat.NATIONAL)
+    e164 = phonenumbers.format_number(example, phonenumbers.PhoneNumberFormat.E164)
+    assert contacts(order) == (set(), {e164})
+    order.recipient.phone = e164[-5:]
+    assert contacts(order) == (set(), set())
+    order.client_phones = ["00" + e164[1:]]
+    order.client_emails = [" Buyer@Example.invalid "]
+    assert contacts(order) == ({"buyer@example.invalid"}, {e164})

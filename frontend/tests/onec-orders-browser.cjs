@@ -88,6 +88,9 @@ async function run() {
     await text("Test buyer 25").click();
     await text("TEST-PART").waitFor();
     await text("Test note").waitFor();
+    assert.equal(await page.locator(".oc-client-links button").count(), 0);
+    assert.equal(await page.locator(".oc-received").innerText(), "—");
+    assert.equal(await page.locator(".oc-complete").count(), 0);
     assert.equal(emsCalls.length, 0);
     await button("Сформировать EMS").click();
     await text("CAR PARTS").waitFor();

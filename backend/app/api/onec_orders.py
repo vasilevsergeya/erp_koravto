@@ -1,6 +1,6 @@
 """Expense invoices with confirmed EMS tracking linked by the 1C invoice UUID."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Annotated, Literal
 from urllib.parse import quote, urlencode
@@ -18,6 +18,7 @@ from app.ems.tracking import confirmed_track
 from app.integrations.onec import OneCError, customer_endpoint
 from app.models import EmsDocument
 from app.services.onec_customers import connection_settings
+from app.services.order_dialogs import order_dialogs
 
 
 def order_reader(user=Depends(current_user)):
@@ -84,6 +85,7 @@ class Item(BaseModel):
     kind_name: str
     description: str
     qty: Decimal
+    received_qty: Decimal | None = None
     price: Decimal
     amount: Decimal
     weight_kg: Decimal | None
@@ -91,7 +93,25 @@ class Item(BaseModel):
     origin: str
 
 
+class ExtraReceipt(BaseModel):
+    part: str
+    kind: str
+    description: str
+    received_qty: Decimal
+
+
+class Dialog(BaseModel):
+    id: str
+    channel: Literal["email", "whatsapp"]
+    label: str
+
+
 class Detail(Summary):
+    receipt_status: Literal["ok", "forbidden", "unavailable", "legacy"] = "legacy"
+    extra_received: list[ExtraReceipt] = Field(default_factory=list)
+    client_emails: list[str] = Field(default_factory=list, exclude=True)
+    client_phones: list[str] = Field(default_factory=list, exclude=True)
+    linked_dialogs: list[Dialog] = Field(default_factory=list)
     posted: bool
     closed: bool
     returns: bool
@@ -236,6 +256,13 @@ def detail(order_id: UUID, db: DB) -> Detail:
     if order.id != order_id:
         raise HTTPException(502, "1С вернула другую накладную. Обновите список заказов.")
     attach_ems_tracking(db, [order])
+    order.linked_dialogs = [Dialog(**row) for row in order_dialogs(db, order)]
+    if order.receipt_status == "ok" and any(i.received_qty is None for i in order.items):
+        order.receipt_status = "unavailable"
+    if order.receipt_status != "ok":
+        order.extra_received = []
+        for item in order.items:
+            item.received_qty = None
     return order
 
 
@@ -245,9 +272,25 @@ class DeliveryOption(BaseModel):
     currency: Literal["KRW", "USD"] | None = None
     usd: Decimal | None = Field(default=None, gt=0)
     delivery_date: date | None = None
+    calculated_date: bool = False
     days_min: int | None = Field(default=None, ge=0)
     days_max: int | None = Field(default=None, ge=0)
     error: str | None = None
+
+
+def set_delivery_date(rate: DeliveryOption, dispatch: date) -> None:
+    """Keep the destination date as quoted, or estimate from the upper transit bound."""
+    if rate.error or rate.delivery_date or not rate.days_max:
+        return
+    remaining = rate.days_max
+    if remaining > 365:
+        return
+    while remaining:
+        dispatch += timedelta(days=1)
+        if dispatch.weekday() < 5:
+            remaining -= 1
+    rate.delivery_date = dispatch
+    rate.calculated_date = True
 
 
 class DeliveryEstimate(BaseModel):
@@ -302,8 +345,11 @@ def delivery(order_id: UUID, db: DB) -> DeliveryEstimate:
         "currency": currency,
     }
     try:
+        dispatch = datetime.now(timezone(timedelta(hours=9))).date()
         rates = provider("order-rates", parcel)
         result.options = [DeliveryOption.model_validate(option) for option in rates]
+        for rate in result.options:
+            set_delivery_date(rate, dispatch)
         if not result.options:
             raise ValueError
     except (HTTPException, TypeError, ValueError):

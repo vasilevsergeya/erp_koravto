@@ -132,3 +132,17 @@
   .oc-delivery .oc-table .oc-num { min-width: 87px; }
   .oc-delivery .oc-table td:last-child { min-width: 83px; }
 }
+
+.oc-client-links { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.oc-client-links .crm-mark {
+  display: inline-flex; cursor: pointer; justify-content: center; align-items: center;
+  width: 28px; height: 28px; border-radius: 6px; background: #e2eff7; color: #225d88;
+}
+.oc-client-links .crm-mark:hover, .oc-client-links .crm-mark:focus-visible { background: #cee3f5; }
+.oc-receipt-note { color: #795425; font-size: 12px; margin: -2px 0 10px; }
+.oc-items .oc-table { min-width: 825px; }
+.oc-items td.oc-received { font-weight: 650; }
+.oc-items tr.oc-complete td { background: #edf9f3; }
+.oc-items tr.oc-complete td:first-child { box-shadow: inset 3px 0 #46aa84; }
+.oc-items tr.oc-complete td.oc-received { color: #08684d; }
+.oc-items tr.oc-extra td small { color: #935417; }

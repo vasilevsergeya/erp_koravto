@@ -41,7 +41,7 @@ export function CustomerMarks({
     </>
   );
 }
-function ChannelLink({links}: {links: NonNullable<Conversation["linked_dialogs"]>}) {
+export function ChannelLink({links}: {links: NonNullable<Conversation["linked_dialogs"]>}) {
   const email = links[0].channel === "email";
   const label = email ? "Диалог в почте" : "Диалог в WhatsApp";
   const icon = email ? <Mail size={15} /> : <MessageCircle size={15} />;

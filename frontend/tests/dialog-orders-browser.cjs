@@ -9,13 +9,22 @@ const account = { name: "Test", realizations: ["WEB-1"],
 const invoice = {
   id: "00000000-0000-4000-8000-000000000001", number: "INV-1", channel: "WEB-1",
   client: "Test", date: "2026-01-20T09:00:00", amount: "10", country: "US", project: "Test",
-  recipient: { city: "Test" }, items: [], currency_name: "USD", weight_kg: null,
+  recipient: { city: "Test" }, receipt_status: "ok",
+  items: ["2", "1", "0", "3"].map((received_qty, i) => ({
+    part: "ITEM-" + i, description: "Test item", qty: "2", received_qty, price: "1", amount: "2",
+  })),
+  extra_received: [{part:"EXTRA", description:"Test", received_qty:"4"}],
+  linked_dialogs: [
+    {id:"mail-1", channel:"email", label:"Email"},
+    {id:"chat-1", channel:"whatsapp", label:"WhatsApp"},
+  ],
+  currency_name: "USD", weight_kg: null,
   shipping: "12", refunded: "0", discount: "0", extra: "0",
 };
 const options = [
   { name: "FedEx International Economy", amount: "54000", currency: "KRW", usd: "40.10", delivery_date: "2026-02-01" },
   { name: "FedEx International Priority", amount: "80", currency: "USD" },
-  { name: "EMS", amount: "20000", currency: "KRW", days_min: 4, days_max: 7 },
+  { name: "EMS", amount: "20000", currency: "KRW", days_min: 4, days_max: 7, delivery_date: "2026-02-05", calculated_date: true },
   { name: "EMS Premium", error: "Приём приостановлен" },
 ];
 
@@ -26,9 +35,10 @@ const options = [
       const page = await browser.newPage({ viewport: { width: mail ? 390 : 1366, height: 840 } });
       page.setDefaultTimeout(6000);
       const errors = [];
-      const dialog = { id: "dialog", chat_type: mail ? "email" : "whatsapp", name: "Test",
+      const dialog = { id: "chat-1", chat_type: "whatsapp", name: "Test",
         display_name: "Test", state: "waiting_us", phone: "", order_numbers: ["DUP"],
         updated_at: "2026-01-01T10:00:00Z", inbound_seq: 1 };
+      const emailDialog = { ...dialog, id: "mail-1", chat_type: "email" };
       let quotes = 0, reads = 0;
       page.on("pageerror", e => errors.push(e.message));
       await page.addInitScript(() => { window.WebSocket = class { addEventListener() {} close() {} }; });
@@ -54,9 +64,10 @@ const options = [
           return send({ order: { ...invoice, weight_kg: "1.25" }, missing: [], options });
         }
         if (p.startsWith("/api/ems/") || p.startsWith("/api/onec-orders/")) errors.push(p);
-        if (p === "/api/conversations") return send([dialog]);
+        if (p === "/api/conversations") return send([new URL(req.url()).searchParams.get("medium") === "email" ? emailDialog : dialog]);
         if (p.endsWith("/position")) return send({ position: 0 });
-        if (p === "/api/conversations/dialog") return send(dialog);
+        if (p === "/api/conversations/chat-1") return send(dialog);
+        if (p === "/api/conversations/mail-1") return send(emailDialog);
         if (p.endsWith("/counts")) return send({ all: 1 });
         if (p.endsWith("/customer")) return send({ status: "matched", clients: [account] });
         if (p.endsWith("/draft")) return send({ enabled: false });
@@ -65,7 +76,7 @@ const options = [
         if (p === "/api/tasks" || p === "/api/notifications") return send({ items: [], total: 0, unread: 0 });
         return send([]);
       });
-      const url = "https://orders.example.test/" + (mail ? "mail" : "") + "?conversation=dialog";
+      const url = "https://orders.example.test/" + (mail ? "mail" : "") + "?conversation=" + (mail ? emailDialog.id : dialog.id);
       await page.goto(url);
       const button = name => page.getByRole("button", { name, exact: true });
       const editor = page.locator(".crm-editor textarea");
@@ -74,6 +85,14 @@ const options = [
       await button("Открыть заказ WEB-1").click();
       await button("Рассчитать доставку").waitFor();
       assert.equal(quotes, 0);
+      await button("Диалог в WhatsApp").waitFor();
+      await button("Диалог в почте").waitFor();
+      assert.equal(await page.locator(".oc-complete").count(), 1);
+      assert.equal(await page.locator(".oc-complete .oc-received").innerText(), "2");
+      assert.deepEqual(await page.locator(".oc-received").allTextContents(), ["2","1","0","3","4"]);
+      assert.equal(await page.locator(".oc-extra").count(), 1);
+      assert.equal(await page.locator(".oc-complete td").first().evaluate(
+        el => getComputedStyle(el).backgroundColor), "rgb(237, 249, 243)");
       await button("Рассчитать доставку").click();
       await page.getByText(/Заполните .*вес посылки/).waitFor();
       await button("Повторить расчёт").click();
@@ -81,8 +100,11 @@ const options = [
       await table.waitFor();
       assert.equal(await table.locator("tbody tr").count(), 4);
       const text = await table.innerText();
-      for (const value of ["01.02.2026", "4–7 дн.", "Срок не указан", "Приём приостановлен", "40,10 USD"])
+      for (const value of ["01.02.2026", "05.02.2026", "Дата не указана", "Приём приостановлен", "40,10 USD"])
         assert.ok(text.includes(value), value);
+      assert.equal(await table.locator("tbody tr").first().locator("td.oc-num b").innerText(), "40,10 USD");
+      assert.ok((await table.locator("td.oc-num small").first().innerText()).includes("₩"));
+      assert.ok(!text.includes("дн."));
       assert.ok(await table.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "rates overflow");
       await page.locator(".oc-detail dd").getByText("1,25", { exact: true }).waitFor();
       await button("К диалогу").click();
@@ -97,6 +119,17 @@ const options = [
       assert.equal(await editor.inputValue(), "Черновик");
       assert.equal(page.url(), url);
       assert.equal(quotes, 2);
+      if (mail) await button("Открыть карточку").click();
+      await button("Открыть заказ WEB-1").click();
+      await button(mail ? "Диалог в почте" : "Диалог в WhatsApp").click();
+      await page.locator(".oc-detail").waitFor({ state: "hidden" });
+      assert.equal(await editor.inputValue(), "Черновик");
+      if (mail) await button("Открыть карточку").click();
+      await button("Открыть заказ WEB-1").click();
+      await button(mail ? "Диалог в WhatsApp" : "Диалог в почте").click();
+      await page.waitForURL("https://orders.example.test/" + (mail ? "" : "mail") + "?conversation=" + (mail ? dialog.id : emailDialog.id));
+      await page.locator(".crm-thread-header").waitFor();
+      await page.locator(".oc-detail").waitFor({ state: "hidden" });
       assert.deepEqual(errors, []);
       await page.close();
     }

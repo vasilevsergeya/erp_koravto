@@ -4,7 +4,8 @@ import {
 } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, Calculator, ChevronRight, ListFilter, PackageCheck, RefreshCw, RotateCcw, Search, X } from "lucide-react";
-import { api } from "./api";
+import { api, type Conversation } from "./api";
+import { ChannelLink } from "./CustomerMarks";
 import type { DialogOrder } from "./OneCCustomerDetails";
 import { Ems } from "./Ems";
 import "./order-register.css";
@@ -84,6 +85,7 @@ type Item = {
   kind_name: string;
   description: string;
   qty: string;
+  received_qty?: string | null;
   price: string;
   amount: string;
   weight_kg: string | null;
@@ -110,6 +112,9 @@ type Detail = Order & {
     email: string;
   };
   items: Item[];
+  receipt_status?: "ok" | "forbidden" | "unavailable" | "legacy";
+  extra_received?: {part: string; kind: string; description: string; received_qty: string}[];
+  linked_dialogs?: Conversation["linked_dialogs"];
   payment: string;
   shipping: string;
   discount: string;
@@ -138,18 +143,19 @@ type Rate = {
   currency: "USD" | "KRW" | null;
   usd: string | null;
   delivery_date: string | null;
-  days_min: number | null;
-  days_max: number | null;
+  calculated_date?: boolean;
   error: string | null;
 };
 type Estimate = { order: Detail; missing: string[]; options: Rate[] };
 
-function deliveryTime(rate: Rate) {
-  if (rate.delivery_date) return day(rate.delivery_date);
-  const { days_min: low, days_max: high } = rate;
-  if (!high) return "Срок не указан";
-  if (!low) return "до " + high + " дн.";
-  return (low === high ? high : low + "–" + high) + " дн.";
+function RatePrice({ rate }: { rate: Rate }) {
+  const dollars = rate.currency === "USD" ? rate.amount : rate.usd;
+  return (
+    <td className="oc-num">
+      <b>{dollars ? moneyFormat.format(Number(dollars)) + " USD" : "Нет курса USD"}</b>
+      {rate.currency === "KRW" && rate.amount && <small>{numberFormat.format(Number(rate.amount))} ₩</small>}
+    </td>
+  );
 }
 
 function EstimateTable({ estimate }: { estimate: Estimate }) {
@@ -163,27 +169,26 @@ function EstimateTable({ estimate }: { estimate: Estimate }) {
       <h3>Варианты доставки</h3>
       <table className="oc-table">
         <thead><tr>
-          <th>Служба и тариф</th><th className="oc-num">Стоимость</th><th>Срок или дата</th>
+          <th>Служба и тариф</th><th className="oc-num">Стоимость</th><th>Дата доставки</th>
         </tr></thead>
         <tbody>
           {estimate.options.map((rate, index) => (
             <tr key={index}>
               <td><b>{rate.name}</b></td>
               {rate.error ? <td colSpan={2} className="oc-issue">{rate.error}</td> : <>
-                <td className="oc-num">
-                  {rate.currency === "KRW" ? <>
-                    <b>{numberFormat.format(Number(rate.amount))} ₩</b>
-                    {rate.usd && <small>≈ {moneyFormat.format(Number(rate.usd))} USD</small>}
-                  </> : <b>{moneyFormat.format(Number(rate.amount))} USD</b>}
+                <RatePrice rate={rate} />
+                <td title={rate.calculated_date ? "Расчётная дата по максимальному сроку" : undefined}>
+                  {rate.delivery_date ? day(rate.delivery_date) : "Дата не указана"}
                 </td>
-                <td>{deliveryTime(rate)}</td>
               </>}
             </tr>
           ))}
         </tbody>
       </table>
       <p>Одна посылка по данным 1С. Тарифы FedEx по договору, EMS по калькулятору Korea Post.
-        Без наценки и пошлин. Сроки ориентировочные, таможня может задержать доставку.</p>
+        Без наценки и пошлин. Даты ориентировочные.
+        {estimate.options.some(rate => rate.calculated_date) &&
+          " Если перевозчик указал срок в днях, берём максимальный срок от даты расчёта в Корее, пропуская субботу и воскресенье. Праздники и таможенные задержки не учтены."}</p>
     </section>
   );
 }
@@ -198,13 +203,22 @@ function OrderDetails({ order: o, onEms }: { order: Detail; onEms: () => void })
     },
   });
   const r = o.recipient;
+  const links = o.linked_dialogs ?? [];
+  const whatsapp = links.filter(link => link.channel === "whatsapp");
+  const email = links.filter(link => link.channel === "email");
+  const extras = o.extra_received ?? [];
+  const known = o.receipt_status === "ok";
   const money = (s: string) => moneyFormat.format(Number(s));
   const address = [r.postal, o.country_name || o.country, r.region, r.city, r.street].filter(Boolean).join(", ");
   return (
     <div className="oc-detail">
       <div className="oc-summary">
         <div>
-          <strong>{display(o.client)}</strong>
+          <div className="oc-client-links">
+            <strong>{display(o.client)}</strong>
+            {!!whatsapp.length && <ChannelLink links={whatsapp} />}
+            {!!email.length && <ChannelLink links={email} />}
+          </div>
           <span>{[o.client_code, o.project, o.status].filter(Boolean).join(" · ")}</span>
         </div>
         <div className="oc-grand"><span>Итого</span><strong>{total(o)}</strong></div>
@@ -260,29 +274,51 @@ function OrderDetails({ order: o, onEms }: { order: Detail; onEms: () => void })
           </dl>
         </section>
       </div>
-      <h3>Товары · {o.items.length}</h3>
+      <h3>Товары · {o.items.length + extras.length}</h3>
+      {!known && <p className="oc-receipt-note" role="status">
+        {o.receipt_status === "forbidden" ? "В 1С нет прав на чтение регистра «СборкаЗаказа»."
+          : o.receipt_status === "unavailable" ? "1С не вернула данные регистра «СборкаЗаказа»."
+          : "Для отображения полученных позиций обновите расширение «Коравто» в 1С."}
+      </p>}
       <div className="oc-items">
         <table className="oc-table">
           <thead><tr>
             <th>Артикул / тип</th><th>Наименование</th><th>Код HS / страна</th>
-            <th className="oc-num">Вес, кг</th><th className="oc-num">Кол-во</th>
+            <th className="oc-num">Вес, кг</th><th className="oc-num">Заказано</th>
+            <th className="oc-num">ПОЛУЧЕНО</th>
             <th className="oc-num">Цена</th><th className="oc-num">Сумма</th>
           </tr></thead>
           <tbody>
-            {o.items.map((item, index) => (
-              <tr key={index}>
+            {o.items.map((item, index) => {
+              const received = known && item.received_qty != null ? Number(item.received_qty) : null;
+              const complete = received !== null && received > 0 && received === Number(item.qty);
+              return (
+              <tr key={index} className={complete ? "oc-complete" : undefined}>
                 <td><b>{display(item.part)}</b><small>{[item.kind, item.kind_name].filter(Boolean).join(" · ")}</small></td>
                 <td>{display(item.description)}</td>
                 <td>{display(item.hs)}<small>{item.origin}</small></td>
                 <td className="oc-num">{measure(item.weight_kg)}</td>
                 <td className="oc-num">{numberFormat.format(Number(item.qty))}</td>
+                <td className="oc-num oc-received" title={complete ? "Получено полностью" : undefined}>
+                  {received === null ? "—" : numberFormat.format(received)}
+                </td>
                 <td className="oc-num">{money(item.price)}</td>
                 <td className="oc-num"><b>{money(item.amount)}</b></td>
+              </tr>
+              );
+            })}
+            {extras.map((item, index) => (
+              <tr className="oc-extra" key={"extra-" + index}>
+                <td><b>{display(item.part)}</b><small>{item.kind}</small></td>
+                <td>{display(item.description)}<small>Получено вне заказа</small></td>
+                <td>—</td><td className="oc-num">—</td><td className="oc-num">0</td>
+                <td className="oc-num oc-received">{numberFormat.format(Number(item.received_qty))}</td>
+                <td className="oc-num">—</td><td className="oc-num">—</td>
               </tr>
             ))}
           </tbody>
         </table>
-        {!o.items.length && <div className="oc-empty">В накладной нет товаров</div>}
+        {!o.items.length && !extras.length && <div className="oc-empty">В накладной нет товаров</div>}
       </div>
       <div className="oc-bottom">
         <div className="oc-notes">
