@@ -23,6 +23,8 @@ import { useTranslation } from "react-i18next";
 import {
   ChartColumn,
   ClipboardList,
+  Truck,
+  Store,
   CarFront,
   Database,
   ChevronDown,
@@ -50,6 +52,7 @@ import "./i18n";
 import "./style.css";
 import { CatalogModels, Nomenclature, NomenclatureCount } from "./Nomenclature";
 import { Proxies } from "./Proxies";
+import { Procurement } from "./Procurement";
 import { OnecOrders } from "./OnecOrders";
 import { Ems } from "./Ems";
 import { StoreAdmin } from "./StoreAdmin";
@@ -666,13 +669,18 @@ function ProfileSettings({
   );
 }
 
+const purchasingPages = [
+  { id: "suppliers", path: "/procurement/suppliers", icon: Store },
+  { id: "supplyRequests", path: "/procurement/requests", icon: ClipboardList },
+] as const;
+
 const databasePages = [
   { id: "nomenclature", path: "/nomenclature", icon: PackageSearch },
   { id: "catalogModels", path: "/database/models", icon: CarFront },
 ] as const;
 
 function workspacePage() {
-  const catalogPage = databasePages.find(item => item.path === location.pathname);
+  const catalogPage = [...databasePages, ...purchasingPages].find(item => item.path === location.pathname);
   if (catalogPage) return catalogPage.id;
   if (location.pathname === "/administration/proxies") return "proxies";
   if (location.pathname === "/orders") return "onecOrders";
@@ -702,7 +710,7 @@ function Workspace({
   const [requestedPage, setPage] = useState(workspacePage);
   const canReadOrders = user.role === "admin" || user.role === "manager";
   const page = (["salesSummary", "proxies"].includes(requestedPage) && user.role !== "admin") ||
-    (requestedPage === "onecOrders" && !canReadOrders) ? "inbox" : requestedPage;
+    ((requestedPage === "onecOrders" || purchasingPages.some(p => p.id === requestedPage)) && !canReadOrders) ? "inbox" : requestedPage;
   const integration = useQuery({
     queryKey: ["integration-health"],
     queryFn: () =>
@@ -896,7 +904,7 @@ function Workspace({
     { id: "inbox", icon: MessageSquare },
     { id: "mail", icon: Mail },
     { id: "boards", icon: LayoutDashboard },
-    ...(canReadOrders ? [{ id: "onecOrders", icon: ClipboardList }] : []),
+    ...(canReadOrders ? [{ id: "onecOrders", icon: ClipboardList }, { id: "procurement", icon: Truck }] : []),
     { id: "shopifyCheckouts", icon: ShoppingCart },
     { id: "databaseMenu", icon: Database },
     { id: "customers", icon: Users },
@@ -952,16 +960,16 @@ function Workspace({
         </button>
         <div className="nav-label">{t("workspace")}</div>
         <nav>
-          {pages.map((p) => p.id === "databaseMenu" ? (
+          {pages.map((p) => p.id === "databaseMenu" || p.id === "procurement" ? (
             <Menu key={p.id} position="right-start" withinPortal shadow="sm">
               <Menu.Target>
-                <button type="button" className={"sales-nav-trigger" + (databasePages.some(item => item.id === page) ? " active" : "")}
+                <button type="button" className={"sales-nav-trigger" + ((p.id === "procurement" ? purchasingPages : databasePages).some(item => item.id === page) ? " active" : "")}
                   aria-label={t(p.id)} title={t(p.id)}>
-                  <Database size={19} /><span className="nav-text">{t(p.id)}</span><ChevronDown size={15} />
+                  <p.icon size={19} /><span className="nav-text">{t(p.id)}</span><ChevronDown size={15} />
                 </button>
               </Menu.Target>
               <Menu.Dropdown>
-                {databasePages.map(item => (
+                {(p.id === "procurement" ? purchasingPages : databasePages).map(item => (
                   <Menu.Item key={item.id} leftSection={<item.icon size={16} />}
                     aria-current={page === item.id ? "page" : undefined}
                     onClick={() => {
@@ -1135,6 +1143,8 @@ function Workspace({
             <Proxies />
           ) : page === "onecOrders" ? (
             <OnecOrders />
+          ) : page === "suppliers" || page === "supplyRequests" ? (
+            <Procurement key={page} directory={page === "suppliers"} user={user} />
           ) : page === "storeEms" ? (
             <Ems admin={user.role==="admin"}/>
           ) : page === "storeOrders" || (page === "storeSettings" && user.role==="admin") ? (

@@ -34,6 +34,7 @@ i18n.addResourceBundle("ru","translation",{preferences:"Мои уведомле�
 i18n.addResourceBundle("en","translation",{preferences:"My notifications",preferencesHint:"Channels and delivery history",assistantTraining:"Assistant training",aiReport:"AI report",aiReportHint:"Decisions and usage", "smtp.security":"SMTP encryption: starttls or ssl", "telegram.bot_token":"Telegram bot token"},true,true);
 
 i18n.addResourceBundle("ru", "translation", {
+  procurement: "Закупки", suppliers: "Поставщики", supplyRequests: "Заявка на поставку",
   onecOrders: "Заказы", storeMenu:"Магазин",storeOrders:"Заказы",storeSettings:"Настройки магазина",databaseMenu: "БД", catalogModels: "Марки/Модели",
   nomenclature: "Номенклатура", mail: "Почта", shopifyCheckouts: "Брошенные корзины", "shopify.fuelparts_token": "Токен Shopify Admin API",
   "gmail.credentials": "Токен Gmail",
@@ -42,6 +43,7 @@ i18n.addResourceBundle("ru", "translation", {
   "pricing.mobis_usd_formula": "Формула цены продажи в USD",
 }, true, true);
 i18n.addResourceBundle("en", "translation", {
+  procurement: "Purchasing", suppliers: "Suppliers", supplyRequests: "Supply request",
   onecOrders: "Orders", storeMenu:"Shop",storeOrders:"Orders",storeSettings:"Shop settings",databaseMenu: "Database", catalogModels: "Makes/Models",
   nomenclature: "Parts catalog", mail: "Mail", shopifyCheckouts: "Abandoned checkouts", "shopify.fuelparts_token": "Shopify Admin API token",
   "gmail.credentials": "Gmail token",

@@ -1,0 +1,283 @@
+.pr {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  color: #21364c;
+  font-size: 14px;
+  line-height: 1.42;
+  max-width: 100%;
+  padding-bottom: 10px;
+}
+.pr * {
+  box-sizing: border-box;
+}
+.pr h3,
+.pr h4,
+.pr p {
+  margin: 0;
+}
+.pr h3 {
+  font-size: 17px;
+  font-weight: 650;
+  margin-right: auto;
+}
+.pr h4 {
+  font-size: 14px;
+  margin: 14px 0 7px;
+}
+.pr p {
+  padding: 14px 0;
+  color: #516478;
+}
+.pr small {
+  display: block;
+  color: #607185;
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 400;
+}
+.pr .pr-warning {
+  color: #aa490c;
+}
+.pr-card,
+.pr-foot {
+  background: white;
+  border: 1px solid #dce5ed;
+  border-radius: 12px;
+  padding: 16px;
+  min-width: 0;
+  box-shadow: 0 2px 6px #24364e05;
+}
+.pr-tools,
+.pr-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+.pr-tools form,
+.pr-tools input[type="search"] {
+  flex: 1;
+}
+.pr .pr-tools input[type="search"] {
+  min-width: min(100%, 240px);
+  max-width: 560px;
+}
+.pr-tools > button:last-child {
+  margin-left: auto;
+}
+.pr-card > .pr-tools {
+  margin: 10px 0;
+}
+.pr-card > .pr-tools:first-child {
+  margin-top: 0;
+}
+.pr-fields,
+.pr-invoices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.pr-four {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+}
+.pr-invoices {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr));
+}
+.pr-invoices button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  background: #fff;
+  border: 1px solid #dce5ed;
+  border-radius: 9px;
+  padding: 10px 12px;
+  cursor: pointer;
+  color: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  gap: 3px;
+  font: inherit;
+}
+.pr-invoices button:hover,
+.pr-invoices button.selected {
+  border-color: #148c82;
+  background: #f0fbf9;
+}
+.pr-invoices b,
+.pr-link {
+  color: #086e77;
+}
+.pr-stats > div {
+  flex: 1;
+  min-width: 125px;
+  overflow-wrap: anywhere;
+}
+.pr-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.pr-field > span {
+  font-size: 12px;
+  font-weight: 600;
+  color: #52667c;
+}
+.pr input:not([type="checkbox"]),
+.pr select {
+  height: 36px;
+  border: 1px solid #ccd7e2;
+  border-radius: 7px;
+  min-width: 0;
+  color: #182b41;
+  background: #fff;
+  font: inherit;
+  padding: 5px 9px;
+  max-width: 100%;
+}
+.pr input:focus,
+.pr select:focus {
+  outline: 2px solid #168f96;
+  outline-offset: 1px;
+}
+.pr input:disabled {
+  opacity: 0.55;
+}
+.pr input[type="checkbox"] {
+  accent-color: #087f78;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.pr-scroll {
+  overflow: auto;
+  max-width: 100%;
+}
+.pr table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+  text-align: left;
+  color: inherit;
+}
+.pr th,
+.pr td {
+  padding: 10px 11px;
+  text-align: left;
+  border-bottom: 1px solid #e8eef4;
+  vertical-align: middle;
+}
+.pr th {
+  font-size: 12px;
+  background: #f4f7fb;
+  color: #50657b;
+  font-weight: 600;
+}
+.pr td:first-child {
+  min-width: 140px;
+}
+.pr td input[type="number"] {
+  width: 77px;
+}
+.pr tbody tr:last-child td {
+  border-bottom: 0;
+}
+.pr .pr-group {
+  background: #edf4fa;
+  font-weight: 650;
+}
+.pr .pr-selected {
+  background: #edfaf6;
+}
+.pr .pr-part {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  min-width: 185px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.pr-link {
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  font: inherit;
+  font-weight: 600;
+}
+.pr-link:hover {
+  text-decoration: underline;
+}
+.pr summary {
+  color: #176580;
+  cursor: pointer;
+  font-weight: 500;
+  font-size: 13px;
+  margin: 8px 0;
+}
+.pr-status {
+  display: inline-block;
+  font-size: 12px;
+  white-space: nowrap;
+  border-radius: 30px;
+  padding: 4px 10px;
+  color: #24579c;
+  background: #e8f2ff;
+}
+.pr-status[data-status="Получено"] {
+  background: #dff7ef;
+  color: #116a57;
+}
+.pr-status[data-status="Черновик"],
+.pr-status[data-status="Отменена"] {
+  background: #edf1f5;
+  color: #485967;
+}
+.pr-status[data-status="Отказ"] {
+  background: #ffedef;
+  color: #ab242c;
+}
+.pr-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  box-shadow: 0 -4px 20px #1f314512;
+}
+.pr-foot .pr-tools {
+  justify-content: flex-end;
+}
+.pr-foot .pr-tools b {
+  margin-right: auto;
+}
+.pr-foot .pr-tools > button {
+  margin-left: 0;
+}
+@media (max-width: 640px) {
+  .pr-fields,
+  .pr-invoices {
+    grid-template-columns: 1fr;
+  }
+  .pr-card,
+  .pr-foot {
+    padding: 10px;
+  }
+  .pr-tools form {
+    flex-basis: 100%;
+  }
+  .pr-tools > button:last-child {
+    margin-left: 0;
+  }
+  .pr h3 {
+    font-size: 15px;
+  }
+  .pr th,
+  .pr td {
+    padding: 8px;
+  }
+  .pr .pr-tools input[type="search"] {
+    min-width: 150px;
+  }
+}

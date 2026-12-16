@@ -268,3 +268,14 @@ export async function uploadFile(
   }));
   return readResponse(response);
 }
+
+export async function downloadFile(path: string, filename: string) {
+  const response = await request(path, () => ({ credentials: "same-origin" }));
+  if (!response.ok) return readResponse(response);
+  const href = URL.createObjectURL(await response.blob());
+  const anchor = document.createElement("a");
+  anchor.href = href;
+  anchor.download = filename;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(href), 60000);
+}

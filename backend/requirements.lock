@@ -179,3 +179,5 @@ reportlab==4.4.9
     # via -r backend/requirements.in
 iso3166==2.1.1
     # via -r backend/requirements.in
+xlsxwriter==3.2.5
+    # via -r backend/requirements.in

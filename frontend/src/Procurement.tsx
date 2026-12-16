@@ -1,0 +1,1524 @@
+import { useState, type FormEvent, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Alert, Button, Loader, Modal } from "@mantine/core";
+import {
+  ArrowLeft,
+  FileSpreadsheet,
+  Plus,
+  RefreshCw,
+  Search,
+  Truck,
+} from "lucide-react";
+import { api, downloadFile, type User } from "./api";
+import "./procurement.css";
+
+const root = "/api/procurement";
+const money = (n: number) => n.toLocaleString("ru-RU") + " ₩";
+const date = (v: string) => v.split("-").reverse().join(".");
+const day = (offset = 0) =>
+  new Date(Date.now() + 3600000 * (9 + 24 * offset)).toISOString().slice(0, 10);
+const idLabel = (id: number) => "ЗП-" + String(id).padStart(4, "0");
+const emptySupplier = {
+  kind: "Основной поставщик",
+  phone: "",
+  contact: "",
+  city: "",
+  address: "",
+  brand: "",
+  method: "По счёту",
+  pay: "Перевод",
+  payments: 0,
+  invoices: 0,
+  refunds: 0,
+  credits: 0,
+};
+type Vendor = {
+  id: number;
+  version: number;
+  name: string;
+  details: typeof emptySupplier;
+  requests: number;
+  received_value: number;
+  unpriced: number;
+};
+type Header = { buyer: string; phone: string; brand: string; vendor: string };
+type Directory = { items: Vendor[]; defaults: Partial<Header> };
+type Totals = {
+  asked: number;
+  promised: number;
+  refused: number;
+  received: number;
+};
+type Part = {
+  part: string;
+  kind: string;
+  name: string;
+  invoice: string;
+  number: string;
+  price: number | null;
+};
+type Line = Part & Totals & { id: number };
+type Doc = {
+  id: number;
+  version: number;
+  supplier_id: number;
+  day: string;
+  due: string;
+  owner: string;
+  header: Header;
+  stage: string;
+  lines: Line[];
+};
+type RecordRow = Doc &
+  Totals & {
+    supplier: string;
+    orders: number;
+    total: number;
+    amount: number;
+    unpriced: number;
+  };
+type Available = Part & {
+  qty: number;
+  onec: number;
+  reserved: number;
+  pending: number;
+  waiting: number;
+  received: number;
+  free: number;
+  blocked: string;
+  declined: number[];
+  history: (Totals & { supplier: string; id: number; stage: string })[];
+};
+type Invoice = {
+  id: string;
+  number: string;
+  client: string;
+  status: string;
+  date: string;
+  channel: string;
+};
+type Order = Invoice & { lines: Available[] };
+type Selection = Part & { asked: number };
+type SelectionMap = Map<string, Selection>;
+const groupKey = (v: Part) => JSON.stringify([v.part, v.kind]);
+const rowKey = (v: Part) => v.invoice + groupKey(v);
+const sum = <T,>(rows: T[], fn: (v: T) => number) =>
+  rows.reduce((s, v) => s + fn(v), 0);
+const amount = (rows: Selection[]) =>
+  rows.some((v) => !v.price)
+    ? "—"
+    : money(sum(rows, (v) => v.asked * (v.price || 0)));
+function totals(rows: Line[]): Totals {
+  return {
+    asked: sum(rows, (r) => r.asked),
+    promised: sum(rows, (r) => r.promised),
+    refused: sum(rows, (r) => r.refused),
+    received: sum(rows, (r) => r.received),
+  };
+}
+function status(stage: string, t: Totals) {
+  if (stage === "draft") return "Черновик";
+  if (stage === "cancelled") return "Отменена";
+  if (t.refused === t.asked) return "Отказ";
+  if (t.received === t.asked) return "Получено";
+  if (t.received) return "Частичная поставка";
+  if (t.promised || t.refused) return "Есть ответ";
+  return "Ждём ответа";
+}
+function Badge({ stage, values }: { stage: string; values: Totals }) {
+  const name = status(stage, values);
+  return (
+    <span className="pr-status" data-status={name}>
+      {name}
+    </span>
+  );
+}
+function Notice({ error }: { error: unknown }) {
+  return error ? (
+    <Alert color="red" role="alert">
+      {error instanceof Error ? error.message : String(error)}
+    </Alert>
+  ) : null;
+}
+function useAction() {
+  const [error, setError] = useState<unknown>();
+  const [busy, setBusy] = useState(false);
+  const run = async (fn: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await fn();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { error, busy, run };
+}
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <label className="pr-field">
+      <span>{label}</span>
+      {children}
+    </label>
+  );
+}
+function VendorEdit({
+  vendor,
+  onClose,
+  onSave,
+}: {
+  vendor?: Vendor;
+  onClose: () => void;
+  onSave: (id: number) => void;
+}) {
+  const { busy, run, error } = useAction();
+  const values = vendor?.details || emptySupplier;
+  function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.currentTarget));
+    void run(async () => {
+      const saved = await api<{ id: number }>(
+        root + "/suppliers" + (vendor ? "?supplier_id=" + vendor.id : ""),
+        "POST",
+        { ...data, version: vendor?.version || 0 },
+      );
+      onSave(saved.id);
+    });
+  }
+  const field = (
+    name: keyof typeof emptySupplier,
+    label: string,
+    choices?: string[],
+  ) => (
+    <Field label={label}>
+      {choices ? (
+        <select name={name} defaultValue={values[name]}>
+          {choices.map((v) => (
+            <option key={v}>{v}</option>
+          ))}
+        </select>
+      ) : typeof values[name] === "number" ? (
+        <input
+          type="number"
+          min="0"
+          max="1000000000000"
+          required
+          name={name}
+          defaultValue={values[name]}
+        />
+      ) : (
+        <input
+          name={name}
+          defaultValue={values[name]}
+          maxLength={name === "brand" ? 120 : 250}
+        />
+      )}
+    </Field>
+  );
+  return (
+    <Modal
+      opened
+      onClose={onClose}
+      title={vendor ? "Изменить поставщика" : "Новый поставщик"}
+      size="lg"
+      centered
+    >
+      <form onSubmit={submit} className="pr">
+        <div className="pr-fields">
+          <Field label="Название">
+            <input
+              required
+              name="name"
+              defaultValue={vendor?.name}
+              maxLength={120}
+            />
+          </Field>
+          {field("kind", "Тип поставщика", [
+            "Основной поставщик",
+            "Второй поставщик",
+            "Точка MOBIS",
+            "Другой",
+          ])}
+          {field("brand", "Марка для Excel")}
+          {field("city", "Город")}
+          {field("contact", "Контактное лицо")}
+          {field("phone", "Телефон")}
+          {field("address", "Адрес")}
+          {field("method", "Условия расчёта", [
+            "По счёту",
+            "Аванс",
+            "При получении",
+          ])}
+          {field("pay", "Способ оплаты", [
+            "Карта",
+            "Наличные",
+            "Наличные через менеджера",
+            "Перевод",
+          ])}
+        </div>
+        <details>
+          <summary>Взаиморасчёты, ₩</summary>
+          <div className="pr-fields">
+            {field("payments", "Оплачено, включая аванс")}
+            {field("invoices", "Выставлено по счетам")}
+            {field("refunds", "Возврат денег")}
+            {field("credits", "Корректировки счетов")}
+          </div>
+        </details>
+        <Notice error={error} />
+        <div className="pr-tools">
+          <Button type="submit" loading={busy}>
+            Сохранить
+          </Button>
+          <Button variant="default" onClick={onClose}>
+            Отмена
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+function VendorList({
+  items,
+  open,
+  create,
+}: {
+  items: Vendor[];
+  open: (id: number) => void;
+  create: () => void;
+}) {
+  const [q, setQ] = useState("");
+  const found = items.filter((v) =>
+    [
+      v.name,
+      v.details.contact,
+      v.details.phone,
+      v.details.brand,
+      v.details.city,
+      v.details.kind,
+    ]
+      .join(" ")
+      .toLowerCase()
+      .includes(q.trim().toLowerCase()),
+  );
+  return (
+    <>
+      <div className="pr-tools">
+        <input
+          type="search"
+          placeholder="Название, город, телефон или марка"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+        />
+        <Button leftSection={<Plus size={16} />} onClick={create}>
+          Новый поставщик
+        </Button>
+      </div>
+      <div className="pr-card pr-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Поставщик</th>
+              <th>Марка</th>
+              <th>Город</th>
+              <th>Контакт / телефон</th>
+              <th>Оплата</th>
+              <th>Заявок</th>
+            </tr>
+          </thead>
+          <tbody>
+            {found.map((v) => (
+              <tr key={v.id}>
+                <td>
+                  <button className="pr-link" onClick={() => open(v.id)}>
+                    {v.name}
+                  </button>
+                  <small>{v.details.kind}</small>
+                </td>
+                <td>{v.details.brand || "—"}</td>
+                <td>{v.details.city || "—"}</td>
+                <td>
+                  {v.details.contact}
+                  <small>{v.details.phone || "—"}</small>
+                </td>
+                <td>
+                  {v.details.method}
+                  <small>{v.details.pay}</small>
+                </td>
+                <td>{v.requests}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!found.length && (
+          <p>
+            {items.length
+              ? "Нет совпадений"
+              : "Добавьте первого поставщика, чтобы создать заявку."}
+          </p>
+        )}
+      </div>
+    </>
+  );
+}
+function VendorInfo({ vendor: v, edit }: { vendor: Vendor; edit: () => void }) {
+  const d = v.details;
+  return (
+    <div className="pr-card">
+      <div className="pr-tools">
+        <h3>{v.name}</h3>
+        <Button size="xs" variant="default" onClick={edit}>
+          Изменить поставщика
+        </Button>
+      </div>
+      <div className="pr-stats">
+        {[
+          ["Тип", d.kind],
+          ["Марка", d.brand],
+          ["Адрес", [d.city, d.address].filter(Boolean).join(", ")],
+          ["Контакт", [d.contact, d.phone].filter(Boolean).join(" · ")],
+          ["Оплата", d.method + " · " + d.pay],
+        ].map(([k, val]) => (
+          <div key={k}>
+            <small>{k}</small>
+            {val || "—"}
+          </div>
+        ))}
+      </div>
+      <details>
+        <summary>Взаиморасчёты</summary>
+        <div className="pr-stats">
+          {Object.entries({
+            Оплачено: d.payments,
+            Счета: d.invoices,
+            "Получено товаров": v.received_value,
+            "Возврат денег": d.refunds,
+            Корректировки: d.credits,
+            "Баланс в нашу пользу":
+              d.payments - d.invoices - d.refunds + d.credits,
+          }).map(([k, n]) => (
+            <div key={k}>
+              <small>{k}</small>
+              {money(n)}
+            </div>
+          ))}
+        </div>
+        {v.unpriced > 0 && (
+          <small>Без учёта позиций с неизвестной ценой.</small>
+        )}
+      </details>
+    </div>
+  );
+}
+function RequestList({
+  vendor,
+  open,
+  create,
+}: {
+  vendor?: Vendor;
+  open: (id: number) => void;
+  create: () => void;
+}) {
+  const [input, setInput] = useState(""),
+    [q, setQ] = useState(""),
+    [page, setPage] = useState(1);
+  const [filter, setFilter] = useState("");
+  const params = new URLSearchParams({
+    q,
+    page: String(page),
+    supplier_id: String(vendor?.id || 0),
+    stage: filter,
+  });
+  const list = useQuery({
+    queryKey: ["supply", "requests", params.toString()],
+    queryFn: () => api<RecordRow[]>(root + "/requests?" + params),
+    retry: false,
+  });
+  const items = list.data || [];
+  return (
+    <>
+      <div className="pr-tools">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            setPage(1);
+            setQ(input.trim().replace(/^ЗП-0*/i, ""));
+          }}
+          className="pr-tools"
+        >
+          <input
+            type="search"
+            value={input}
+            placeholder="Заявка, заказ, поставщик, артикул"
+            onChange={(e) => {
+              setInput(e.target.value);
+              if (!e.target.value) {
+                setQ("");
+                setPage(1);
+              }
+            }}
+          />
+          <Button type="submit" variant="default" aria-label="Поиск">
+            <Search size={16} />
+          </Button>
+        </form>
+        <select
+          aria-label="Статус"
+          value={filter}
+          onChange={(e) => {
+            setFilter(e.target.value);
+            setPage(1);
+          }}
+        >
+          <option value="">Все заявки</option>
+          <option value="draft">Черновики</option>
+          <option value="sent">Отправленные</option>
+          <option value="cancelled">Отменённые</option>
+        </select>
+        <Button
+          variant="default"
+          aria-label="Обновить список"
+          onClick={() => void list.refetch()}
+        >
+          <RefreshCw size={15} />
+        </Button>
+        <Button onClick={create} leftSection={<Plus size={16} />}>
+          Новая заявка
+        </Button>
+      </div>
+      <Notice error={list.error} />
+      {list.isPending ? (
+        <Loader size="sm" />
+      ) : (
+        <div className="pr-card pr-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Заявка / дата</th>
+                <th>Поставщик</th>
+                <th>Статус</th>
+                <th>План поставки</th>
+                <th>Заказов</th>
+                <th>Получено / всего</th>
+                <th>Сумма</th>
+                <th>Ответственный</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((r) => (
+                <tr key={r.id}>
+                  <td>
+                    <button className="pr-link" onClick={() => open(r.id)}>
+                      {idLabel(r.id)}
+                    </button>
+                    <small>{date(r.day)}</small>
+                  </td>
+                  <td>
+                    {r.supplier}
+                    <small>{r.header.brand}</small>
+                  </td>
+                  <td>
+                    <Badge stage={r.stage} values={r} />
+                  </td>
+                  <td>{date(r.due)}</td>
+                  <td>{r.orders}</td>
+                  <td>
+                    {r.received} / {r.asked}
+                  </td>
+                  <td>{r.unpriced ? "—" : money(r.amount)}</td>
+                  <td>{r.owner}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!items.length && (
+            <p>
+              Заявок пока нет. Создайте заявку и подберите позиции из заказов
+              1С.
+            </p>
+          )}
+        </div>
+      )}
+      {(page > 1 || items[0]?.total > 50) && (
+        <div className="pr-tools">
+          <Button
+            size="xs"
+            variant="default"
+            disabled={page === 1}
+            onClick={() => setPage(page - 1)}
+          >
+            Назад
+          </Button>
+          {page}
+          <Button
+            size="xs"
+            variant="default"
+            disabled={!items.length || page * 50 >= items[0].total}
+            onClick={() => setPage(page + 1)}
+          >
+            Далее
+          </Button>
+        </div>
+      )}
+    </>
+  );
+}
+function Picker({
+  doc,
+  supplier,
+  chosen,
+  setChosen,
+}: {
+  doc?: Doc;
+  supplier: number;
+  chosen: SelectionMap;
+  setChosen: (v: SelectionMap) => void;
+}) {
+  const [input, setInput] = useState(""),
+    [search, setSearch] = useState(""),
+    [page, setPage] = useState(1);
+  const [opened, setOpened] = useState<string[]>(() =>
+    Array.from(new Set(doc?.lines.map((l) => l.invoice))),
+  );
+  const [q, setQ] = useState(""),
+    [mode, setMode] = useState("all");
+  const params = new URLSearchParams({
+    q: search,
+    page: String(page),
+    page_size: "6",
+  });
+  const list = useQuery({
+    queryKey: ["supply", "orders", params.toString()],
+    queryFn: () =>
+      api<{ orders: Invoice[]; total: number }>("/api/onec-orders?" + params),
+    gcTime: 0,
+    retry: false,
+  });
+  const show = (id: string) =>
+    setOpened([id, ...opened.filter((v) => v !== id)]);
+  const close = (id: string) => {
+    setOpened(opened.filter((v) => v !== id));
+    const copy = new Map(chosen);
+    chosen.forEach((v, k) => {
+      if (v.invoice === id) copy.delete(k);
+    });
+    setChosen(copy);
+  };
+  const orders = list.data?.orders || [];
+  return (
+    <>
+      <div className="pr-card">
+        <h3>Подбор из заказов покупателей</h3>
+        <div className="pr-tools">
+          <input
+            aria-label="Заказ или клиент"
+            type="search"
+            maxLength={100}
+            value={input}
+            placeholder="Номер заказа или покупатель"
+            onChange={(e) => {
+              setInput(e.target.value);
+              if (!e.target.value) {
+                setSearch("");
+                setPage(1);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                setSearch(input);
+                setPage(1);
+              }
+            }}
+          />
+          <Button
+            size="sm"
+            variant="default"
+            leftSection={<Search size={15} />}
+            onClick={() => {
+              setSearch(input);
+              setPage(1);
+            }}
+          >
+            Найти в 1С
+          </Button>
+          <Button
+            variant="subtle"
+            disabled={page <= 1}
+            onClick={() => setPage(page - 1)}
+          >
+            Назад
+          </Button>
+          <small>
+            {page} / {Math.max(1, Math.ceil((list.data?.total || 0) / 6))}
+          </small>
+          <Button
+            variant="subtle"
+            disabled={!list.data || page * 6 >= list.data.total}
+            onClick={() => setPage(page + 1)}
+          >
+            Далее
+          </Button>
+        </div>
+        <Notice error={list.error} />
+        {list.isPending ? (
+          <Loader size="sm" />
+        ) : (
+          <div className="pr-invoices">
+            {orders.map((o) => (
+              <button
+                type="button"
+                className={opened.includes(o.id) ? "selected" : ""}
+                key={o.id}
+                onClick={() => {
+                  setMode("all");
+                  setQ("");
+                  show(o.id);
+                }}
+              >
+                <b>
+                  {opened.includes(o.id) ? "✓ " : "+ "}
+                  {o.number} {o.channel && "· " + o.channel}
+                </b>
+                <span>{o.client}</span>
+                <small>
+                  {date(o.date.slice(0, 10))} · {o.status || "Без статуса"}
+                </small>
+              </button>
+            ))}
+          </div>
+        )}
+        {!orders.length && !list.isPending && !list.error && (
+          <p>Заказы не найдены.</p>
+        )}
+      </div>
+      {!!opened.length && (
+        <div className="pr-tools">
+          <input
+            type="search"
+            placeholder="Артикул или название в открытых заказах"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+          {[
+            ["all", "Все позиции"],
+            ["free", "К закупке"],
+            ["chosen", "Выбрано · " + chosen.size],
+          ].map(([k, label]) => (
+            <Button
+              size="xs"
+              key={k}
+              variant={mode === k ? "filled" : "default"}
+              onClick={() => {
+                setMode(k);
+                setQ("");
+              }}
+            >
+              {label}
+            </Button>
+          ))}
+          <Button
+            size="xs"
+            variant="subtle"
+            onClick={() => setChosen(new Map())}
+          >
+            Очистить подбор
+          </Button>
+        </div>
+      )}
+      {opened.map((id) => (
+        <PickOrder
+          key={id}
+          id={id}
+          exclude={doc?.id || 0}
+          {...{ supplier, chosen, setChosen, q, mode }}
+          close={() => close(id)}
+        />
+      ))}
+    </>
+  );
+}
+function PickOrder({
+  id,
+  exclude,
+  supplier,
+  chosen,
+  setChosen,
+  q,
+  mode,
+  close,
+}: {
+  id: string;
+  exclude: number;
+  supplier: number;
+  chosen: SelectionMap;
+  setChosen: (v: SelectionMap) => void;
+  q: string;
+  mode: string;
+  close: () => void;
+}) {
+  const { data, error, refetch } = useQuery({
+    queryKey: ["supply", "pick", id, exclude],
+    queryFn: () => api<Order>(root + "/orders/" + id + "?exclude=" + exclude),
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
+  const selected = [...chosen.values()].filter((l) => l.invoice === id);
+  const block = (l: Available) =>
+    l.blocked ||
+    (l.declined.includes(supplier)
+      ? "Этот поставщик отказал"
+      : !l.free
+        ? "Нет свободного остатка"
+        : "");
+  const filtered =
+    data?.lines.filter(
+      (l) =>
+        (!q ||
+          [l.name, l.part, l.kind, data.number, data.client]
+            .join(" ")
+            .toLowerCase()
+            .includes(q.trim().toLowerCase())) &&
+        (mode === "all" ||
+          (mode === "chosen" ? chosen.has(rowKey(l)) : !block(l))),
+    ) || [];
+  const active = filtered.filter((l) => !block(l));
+  const pick = (lines: Available[], n?: number) => {
+    const copy = new Map(chosen);
+    lines.forEach((l) => {
+      const value = n ?? l.free;
+      if (value) copy.set(rowKey(l), { ...l, asked: value });
+      else copy.delete(rowKey(l));
+    });
+    setChosen(copy);
+  };
+  const missing = data
+    ? selected.filter((s) => !data.lines.some((l) => rowKey(s) === rowKey(l)))
+    : [];
+  if (data && !filtered.length && !missing.length && (mode !== "all" || q))
+    return null;
+  return (
+    <section className="pr-card">
+      <div className="pr-tools">
+        <h3>
+          {data ? data.number + " · " + data.client : "Заказ 1С"}
+          <small>{data?.status}</small>
+        </h3>
+        <Button
+          size="xs"
+          variant="light"
+          disabled={!active.length}
+          onClick={() => pick(active)}
+        >
+          Весь доступный остаток
+        </Button>
+        <Button size="xs" variant="default" onClick={() => void refetch()}>
+          Обновить
+        </Button>
+        <Button
+          size="xs"
+          variant="subtle"
+          color="gray"
+          onClick={() => {
+            if (
+              !selected.length ||
+              confirm("Убрать заказ и выбранные позиции из подбора?")
+            )
+              close();
+          }}
+        >
+          Убрать заказ
+        </Button>
+      </div>
+      <Notice error={error} />
+      {!data && !error && <Loader size="sm" />}
+      {missing.map((l) => (
+        <div key={rowKey(l)}>
+          {l.part} — строка изменилась в 1С.{" "}
+          <button
+            type="button"
+            className="pr-link"
+            onClick={() => {
+              const copy = new Map(chosen);
+              copy.delete(rowKey(l));
+              setChosen(copy);
+            }}
+          >
+            Убрать
+          </button>
+        </div>
+      ))}
+      {data && (
+        <div className="pr-scroll">
+          <table>
+            <thead>
+              <tr>
+                {[
+                  "Деталь",
+                  "В заказе",
+                  "В черновиках",
+                  "Заказано",
+                  "Ждём ответа",
+                  "Обещано, ждём",
+                  "Получено",
+                  "Свободно",
+                  "В заявку",
+                ].map((h) => (
+                  <th key={h}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map((l) => {
+                const key = rowKey(l),
+                  n = chosen.get(key)?.asked || 0,
+                  reason = block(l),
+                  max = reason ? 0 : l.free;
+                return (
+                  <tr key={key} className={n ? "pr-selected" : ""}>
+                    <td>
+                      <label className="pr-part">
+                        <input
+                          type="checkbox"
+                          checked={!!n}
+                          disabled={!!reason && !n}
+                          onChange={() => pick([l], n ? 0 : max)}
+                        />
+                        <span>
+                          <b>{l.part}</b> {l.kind}
+                          <small>{l.name}</small>
+                        </span>
+                      </label>
+                      {(reason || l.declined.length > 0) && (
+                        <small className="pr-warning">
+                          {reason ||
+                            (l.declined.length > 1
+                              ? "Ручной поиск"
+                              : "Повторная закупка")}
+                        </small>
+                      )}
+                      {!!l.history.length && (
+                        <details>
+                          <summary>Заявки ({l.history.length})</summary>
+                          {l.history.map((h) => (
+                            <small key={h.id}>
+                              {idLabel(h.id)} · {h.supplier} ·{" "}
+                              {h.stage === "draft"
+                                ? "Резерв " + h.asked
+                                : "Запрошено " +
+                                  h.asked +
+                                  " · обещано " +
+                                  h.promised +
+                                  " · получено " +
+                                  h.received +
+                                  " · отказ " +
+                                  h.refused}
+                            </small>
+                          ))}
+                        </details>
+                      )}
+                    </td>
+                    <td>{l.qty}</td>
+                    <td>{l.reserved}</td>
+                    <td>
+                      {l.pending +
+                        l.waiting +
+                        sum(l.history, (r) => r.received)}
+                    </td>
+                    <td>{l.pending}</td>
+                    <td>{l.waiting}</td>
+                    <td>
+                      {l.received}
+                      <small>1С · {l.onec}</small>
+                    </td>
+                    <td>
+                      <b>{l.free}</b>
+                    </td>
+                    <td>
+                      <input
+                        aria-label={"В заявку " + l.part}
+                        type="number"
+                        min={0}
+                        step={1}
+                        max={max}
+                        disabled={!!reason && !n}
+                        value={n || ""}
+                        placeholder="0"
+                        onChange={(e) => pick([l], Number(e.target.value))}
+                      />
+                      {n > 0 && (
+                        <small className={n > max ? "pr-warning" : ""}>
+                          {n > max ? "Проверить" : "Остаток " + (max - n)}
+                        </small>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+function Editor({
+  doc,
+  vendor,
+  dir,
+  user,
+  done,
+  cancel,
+}: {
+  doc?: Doc;
+  vendor?: Vendor;
+  dir: Directory;
+  user: User;
+  done: (id: number) => void;
+  cancel: () => void;
+}) {
+  const [sid, setSid] = useState(
+    doc?.supplier_id || vendor?.id || dir.items[0]?.id,
+  );
+  const supplier = dir.items.find((v) => v.id === sid);
+  const [chosen, setChosen] = useState<SelectionMap>(
+    () => new Map(doc?.lines.map((l) => [rowKey(l), l])),
+  );
+  const [brand, setBrand] = useState(
+    doc?.header.brand || supplier?.details.brand || "",
+  );
+  const [name, setName] = useState(doc?.header.vendor || supplier?.name || "");
+  const { error, busy, run } = useAction();
+  const selected = Array.from(chosen.values());
+  const submit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.currentTarget));
+    void run(async () => {
+      const saved = await api<{ id: number }>(
+        root + "/requests" + (doc ? "?key=" + doc.id : ""),
+        "POST",
+        {
+          version: doc?.version || 0,
+          supplier_id: sid,
+          day: f.day,
+          owner: f.owner,
+          due: f.due,
+          header: { buyer: f.buyer, phone: f.phone, brand, vendor: name },
+          lines: selected.map(({ invoice, part, kind, asked }) => ({
+            invoice,
+            part,
+            kind,
+            asked,
+          })),
+        },
+      );
+      done(saved.id);
+    });
+  };
+  return (
+    <form className="pr" onSubmit={submit}>
+      <div className="pr-tools">
+        <Button
+          variant="default"
+          leftSection={<ArrowLeft size={16} />}
+          onClick={cancel}
+        >
+          Назад
+        </Button>
+        <h3>
+          {doc
+            ? idLabel(doc.id) + " · Подбор заказов"
+            : "Новая заявка на поставку"}
+        </h3>
+      </div>
+      <div className="pr-card">
+        <div className="pr-fields pr-four">
+          <Field label="Поставщик">
+            <select
+              required
+              value={sid}
+              onChange={(e) => {
+                const value = Number(e.target.value);
+                setSid(value);
+                const s = dir.items.find((v) => v.id === value);
+                setBrand(s?.details.brand || "");
+                setName(s?.name || "");
+              }}
+            >
+              {dir.items.map((v) => (
+                <option value={v.id} key={v.id}>
+                  {v.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Дата заявки">
+            <input
+              type="date"
+              name="day"
+              required
+              defaultValue={doc?.day || day()}
+            />
+          </Field>
+          <Field label="План поставки">
+            <input
+              type="date"
+              name="due"
+              required
+              defaultValue={doc?.due || day(2)}
+            />
+          </Field>
+          <Field label="Ответственный">
+            <input
+              name="owner"
+              defaultValue={doc?.owner || user.display_name}
+              required
+              maxLength={120}
+            />
+          </Field>
+        </div>
+        <h4>Шапка Excel</h4>
+        <div className="pr-fields pr-four">
+          <Field label="Заказчик · 주문">
+            <input
+              name="buyer"
+              defaultValue={doc?.header.buyer || dir.defaults.buyer}
+              required
+              maxLength={120}
+            />
+          </Field>
+          <Field label="Телефон · H.P.">
+            <input
+              name="phone"
+              defaultValue={doc?.header.phone || dir.defaults.phone}
+              required
+              maxLength={120}
+            />
+          </Field>
+          <Field label="Марка">
+            <input
+              value={brand}
+              onChange={(e) => setBrand(e.target.value)}
+              required
+              maxLength={120}
+            />
+          </Field>
+          <Field label="Поставщик в Excel">
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              required
+              maxLength={120}
+            />
+          </Field>
+        </div>
+      </div>
+      <Picker {...{ doc, chosen, setChosen }} supplier={sid} />
+      <div className="pr-foot">
+        <Notice error={error} />
+        <div className="pr-tools">
+          <b>
+            {new Set(selected.map((r) => r.invoice)).size} зак. ·{" "}
+            {new Set(selected.map(groupKey)).size} поз. ·{" "}
+            {sum(selected, (r) => r.asked)} шт.
+          </b>
+          <span>{amount(selected)}</span>
+          <Button type="submit" disabled={!chosen.size} loading={busy}>
+            {doc ? "Сохранить подбор" : "Сохранить черновик"}
+          </Button>
+        </div>
+      </div>
+    </form>
+  );
+}
+function DocumentView({
+  doc,
+  supplier,
+  edit,
+  back,
+  refresh,
+}: {
+  doc: Doc;
+  supplier: Vendor;
+  edit: () => void;
+  back: () => void;
+  refresh: () => Promise<void>;
+}) {
+  const [answer, setAnswer] = useState<Line>();
+  const { error, busy, run } = useAction();
+  const path = root + "/requests/" + doc.id;
+  const draft = doc.stage === "draft",
+    sent = doc.stage === "sent";
+  const groups = new Map<string, Line[]>();
+  for (const line of doc.lines) {
+    const k = groupKey(line);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k)!.push(line);
+  }
+  const state = totals(doc.lines);
+  const post = (suffix: string, fields = {}) =>
+    void run(async () => {
+      await api(path + "/" + suffix, "POST", {
+        ...fields,
+        version: doc.version,
+      });
+      setAnswer(undefined);
+      await refresh();
+    });
+  const submit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.currentTarget));
+    if (answer)
+      post("lines/" + answer.id, {
+        promised: Number(f.promised),
+        received: Number(f.received),
+        refused: Number(f.refused),
+      });
+  };
+  return (
+    <>
+      <div className="pr-tools">
+        <Button
+          size="sm"
+          variant="default"
+          leftSection={<ArrowLeft size={16} />}
+          onClick={back}
+        >
+          К списку
+        </Button>
+        <h3>
+          {idLabel(doc.id)} от {date(doc.day)}
+        </h3>
+        <Badge stage={doc.stage} values={state} />
+        {draft && (
+          <Button variant="default" onClick={edit} disabled={busy}>
+            Подобрать заказы
+          </Button>
+        )}
+        {(draft || sent) && (
+          <Button
+            color="teal"
+            disabled={busy}
+            leftSection={<FileSpreadsheet size={16} />}
+            onClick={() =>
+              void run(() =>
+                downloadFile(path + "/excel", "ORDER-" + doc.id + ".xlsx"),
+              )
+            }
+          >
+            Сформировать Excel
+          </Button>
+        )}
+      </div>
+      <Notice error={error} />
+      <section className="pr-card">
+        <div className="pr-stats">
+          {Object.entries({
+            Поставщик: supplier?.name,
+            Ответственный: doc.owner,
+            "План поставки": date(doc.due),
+            Запрошено: state.asked + " шт.",
+            Сумма: amount(doc.lines),
+          }).map(([k, v]) => (
+            <div key={k}>
+              <small>{k}</small>
+              <b>{v}</b>
+            </div>
+          ))}
+        </div>
+        <details>
+          <summary>Шапка Excel</summary>
+          <p>
+            {doc.header.buyer} · {doc.header.phone} · {date(doc.day)} ·{" "}
+            {doc.header.brand} · {doc.header.vendor}
+          </p>
+        </details>
+      </section>
+      <div className="pr-card pr-scroll">
+        <h3>Товары и распределение по заказам</h3>
+        <table>
+          <thead>
+            <tr>
+              {[
+                "Деталь / заказ",
+                "Запрошено",
+                "Обещано всего",
+                "Отказано",
+                "Получено",
+                "Сумма / действие",
+              ].map((t) => (
+                <th key={t}>{t}</th>
+              ))}
+            </tr>
+          </thead>
+          {Array.from(groups.entries()).map(([k, lines]) => {
+            const t = totals(lines);
+            return (
+              <tbody key={k}>
+                <tr className="pr-group">
+                  <td>
+                    {lines[0].part} · {lines[0].kind}
+                    <small>{lines[0].name}</small>
+                  </td>
+                  <td>{t.asked}</td>
+                  <td>{t.promised}</td>
+                  <td>{t.refused}</td>
+                  <td>{t.received}</td>
+                  <td>{amount(lines)}</td>
+                </tr>
+                {lines.map((l) => (
+                  <tr key={l.id}>
+                    <td>↳ Заказ {l.number}</td>
+                    <td>{l.asked}</td>
+                    <td>{l.promised}</td>
+                    <td>{l.refused}</td>
+                    <td>{l.received}</td>
+                    <td>
+                      {sent && (
+                        <button
+                          className="pr-link"
+                          onClick={() => setAnswer(l)}
+                        >
+                          Ответ / приёмка
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            );
+          })}
+        </table>
+        {draft && (
+          <p>
+            Черновик резервирует выбранное количество. Скачивание Excel не
+            меняет статус заявки.
+          </p>
+        )}
+        {sent && (
+          <p>
+            Приёмка учитывается в закупках ERP. В 1С данные не записываются.
+          </p>
+        )}
+      </div>
+      {draft && (
+        <div className="pr-tools">
+          <Button
+            loading={busy}
+            leftSection={<Truck size={16} />}
+            onClick={() => {
+              if (
+                confirm(
+                  "Поставщику уже передали заявку? Позиции перейдут в «Ждём ответа». ERP ничего не отправит автоматически.",
+                )
+              )
+                post("sent");
+            }}
+          >
+            Отметить отправку
+          </Button>
+          <Button
+            color="red"
+            variant="subtle"
+            disabled={busy}
+            onClick={() => {
+              if (confirm("Отменить черновик и освободить все его резервы?"))
+                post("cancel");
+            }}
+          >
+            Отменить заявку
+          </Button>
+        </div>
+      )}
+      {answer && (
+        <Modal
+          opened
+          onClose={() => setAnswer(undefined)}
+          title="Ответ и приёмка"
+          centered
+        >
+          <form className="pr" onSubmit={submit}>
+            <b>
+              {answer.number} · {answer.part} · {answer.asked} шт.
+            </b>
+            <Field label="Обещано всего, включая полученное">
+              <input
+                name="promised"
+                type="number"
+                required
+                min={answer.received}
+                max={answer.asked - answer.refused}
+                defaultValue={answer.promised}
+              />
+            </Field>
+            <Field label="Отказано">
+              <input
+                name="refused"
+                type="number"
+                required
+                min={answer.refused}
+                max={answer.asked}
+                defaultValue={answer.refused}
+              />
+            </Field>
+            <Field label="Фактически получено всего">
+              <input
+                name="received"
+                type="number"
+                required
+                min={answer.received}
+                max={answer.asked}
+                defaultValue={answer.received}
+              />
+            </Field>
+            <small>
+              Проведённые приёмки и отказы нельзя уменьшать. Отказ освободит
+              количество для другого поставщика.
+            </small>
+            <Notice error={error} />
+            <Button type="submit" loading={busy}>
+              Сохранить
+            </Button>
+          </form>
+        </Modal>
+      )}
+    </>
+  );
+}
+export function Procurement({
+  directory,
+  user,
+}: {
+  directory: boolean;
+  user: User;
+}) {
+  const cache = useQueryClient();
+  const [vendorId, setVendorId] = useState(0),
+    [docId, setDocId] = useState(0);
+  const [editVendor, setEditVendor] = useState(false),
+    [editing, setEditing] = useState(false);
+  const vendors = useQuery({
+    queryKey: ["supply", "suppliers", user.id],
+    queryFn: () => api<Directory>(root + "/suppliers"),
+    retry: false,
+    gcTime: 0,
+  });
+  const request = useQuery({
+    queryKey: ["supply", "doc", docId],
+    queryFn: () => api<Doc>(root + "/requests/" + docId),
+    enabled: !!docId,
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
+  const refresh = async () => {
+    await cache.invalidateQueries({ queryKey: ["supply"] });
+  };
+  const vendor = vendors.data?.items.find((s) => s.id === vendorId);
+  const closeDoc = () => {
+    setDocId(0);
+    setEditing(false);
+  };
+  const start = () => {
+    if (!vendors.data?.items.length) {
+      setEditVendor(true);
+      return;
+    }
+    setEditing(true);
+  };
+  const doc = request.data;
+  if (!vendors.data)
+    return vendors.error ? (
+      <Notice error={vendors.error} />
+    ) : (
+      <Loader size="sm" />
+    );
+  const dir = vendors.data;
+  if (docId && !doc)
+    return (
+      <div className="pr">
+        <Button variant="default" onClick={closeDoc}>
+          К списку
+        </Button>
+        {request.error ? (
+          <Notice error={request.error} />
+        ) : (
+          <Loader size="sm" />
+        )}
+      </div>
+    );
+  return (
+    <div className="pr">
+      {editing ? (
+        <Editor
+          {...{ user, dir, vendor, doc }}
+          done={async (id) => {
+            if (docId) await request.refetch();
+            setDocId(id);
+            setEditing(false);
+            void refresh();
+          }}
+          cancel={() => setEditing(false)}
+        />
+      ) : doc ? (
+        <DocumentView
+          doc={doc}
+          supplier={dir.items.find((s) => s.id === doc.supplier_id)!}
+          back={closeDoc}
+          refresh={refresh}
+          edit={() => setEditing(true)}
+        />
+      ) : directory && !vendor ? (
+        <VendorList
+          items={dir.items}
+          open={setVendorId}
+          create={() => setEditVendor(true)}
+        />
+      ) : (
+        <>
+          {vendor && directory && (
+            <>
+              <div>
+                <Button
+                  variant="default"
+                  size="xs"
+                  onClick={() => setVendorId(0)}
+                >
+                  ← К поставщикам
+                </Button>
+              </div>
+              <VendorInfo vendor={vendor} edit={() => setEditVendor(true)} />
+            </>
+          )}
+          {!dir.items.length && (
+            <Alert>
+              Для первой заявки добавьте поставщика. Его название и марка
+              подставятся в Excel.
+            </Alert>
+          )}
+          <RequestList
+            vendor={directory ? vendor : undefined}
+            open={setDocId}
+            create={start}
+          />
+        </>
+      )}
+      {editVendor && (
+        <VendorEdit
+          vendor={vendor}
+          onClose={() => setEditVendor(false)}
+          onSave={async (id) => {
+            await vendors.refetch();
+            setVendorId(id);
+            setEditVendor(false);
+            if (!directory) setEditing(true);
+          }}
+        />
+      )}
+    </div>
+  );
+}
