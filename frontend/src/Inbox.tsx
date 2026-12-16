@@ -77,7 +77,8 @@ import { ImageViewer, type DialogImage } from "./ImageViewer";
 import { DialogSummary, useSummaryLanguage } from "./DialogSummary";
 import { loadDraft, saveDraft, removeDraft, moveTemplates, type ComposerDraft, type InsertedTemplate, type OpenedDraft } from "./inbox-drafts";
 import { taskLabel } from "./task-i18n";
-import { OneCCandidates, OneCCustomerDetails, type OneCClient } from "./OneCCustomerDetails";
+import { DialogOrderDrawer } from "./OnecOrders";
+import { OneCCandidates, OneCCustomerDetails, type OneCClient, type DialogOrder } from "./OneCCustomerDetails";
 
 type Channel = {
   channelId: string;
@@ -275,6 +276,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
   }, []);
   const [order, setOrder] = useState("");
   const [cardOpen, setCardOpen] = useState(false);
+  const [dialogOrder, setDialogOrder] = useState<DialogOrder>();
   const [refreshingCustomer, setRefreshingCustomer] = useState(false);
   const [customerError, setCustomerError] = useState("");
   const end = useRef<HTMLDivElement>(null);
@@ -827,6 +829,17 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
     ...(c?.order_numbers ?? []),
   ].map((number) => number.trim()).filter(Boolean))], [onec?.clients, c?.order_numbers]);
   const displayName = c?.display_name || c?.name || c?.phone;
+  function openOrder(order: DialogOrder) {
+    // Keep only an opaque marker in history, never customer data.
+    history.pushState({ ...history.state, crmOrder: true }, "");
+    setDialogOrder(order);
+  }
+  function closeOrder() {
+    setDialogOrder(undefined);
+    if (history.state?.crmOrder) history.back();
+  }
+  const orderLink = canWrite ? openOrder : undefined;
+  useEffect(() => setDialogOrder(undefined), [selected]);
   function openCard() {
     if (narrow) {
       if (!cardOpen)
@@ -843,7 +856,10 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
     if (history.state?.crmCard) history.back();
   }
   useEffect(() => {
-    const onBack = () => setCardOpen(false);
+    const onBack = () => {
+      setDialogOrder(undefined);
+      setCardOpen(!!history.state?.crmCard && history.state.crmCard === selectedRef.current);
+    };
     window.addEventListener("popstate", onBack);
     return () => window.removeEventListener("popstate", onBack);
   }, []);
@@ -1006,13 +1022,14 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                 })}
               </p>
             )}
-            <OneCCandidates candidates={onec.candidates} compact />
+            <OneCCandidates candidates={onec.candidates} compact onOpenOrder={orderLink} />
             {onec.clients.map((client, index) => (
               <OneCCustomerDetails
                 key={index}
                 client={client}
                 compact
                 showPrimaryEmail={false}
+                onOpenOrder={orderLink}
               />
             ))}
             {onec.stale && <p className="crm-onec-stale">{t("onecStale")}</p>}
@@ -1075,7 +1092,10 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
       </div>
       {c?.order_numbers.map((number) => (
         <div className="crm-order" key={number}>
-          <span>{number}</span>
+          {orderLink ? <button className="onec-order-link" type="button"
+            aria-label={"Открыть заказ " + number} onClick={() => orderLink({ number })}>
+            {number}
+          </button> : <span>{number}</span>}
           {canWrite && (
             <button
               aria-label={t("unlinkOrder")}
@@ -1113,6 +1133,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
         (!panelOpen ? "panel-collapsed" : "")
       }
     >
+      {canWrite && dialogOrder && <DialogOrderDrawer order={dialogOrder} onClose={closeOrder} />}
       <Modal opened={!!valueQuestion} onClose={() => setValueQuestion(null)}
         title="Числа в тексте отличаются от черновика" returnFocus>
         {valueQuestion && <>
@@ -1989,6 +2010,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
           )}
           <Drawer
             opened={!!narrow && cardOpen}
+            closeOnEscape={!dialogOrder} trapFocus={!dialogOrder}
             onClose={closeCard}
             position="right"
             styles={

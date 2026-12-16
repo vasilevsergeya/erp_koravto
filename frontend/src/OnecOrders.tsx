@@ -2,9 +2,10 @@ import { useEffect, useState } from "react";
 import {
   ActionIcon, Alert, Button, Drawer, Group, Loader, NativeSelect, Pagination, Select, TextInput,
 } from "@mantine/core";
-import { useQuery } from "@tanstack/react-query";
-import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, ChevronRight, ListFilter, PackageCheck, RefreshCw, RotateCcw, Search, X } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, Calculator, ChevronRight, ListFilter, PackageCheck, RefreshCw, RotateCcw, Search, X } from "lucide-react";
 import { api } from "./api";
+import type { DialogOrder } from "./OneCCustomerDetails";
 import { Ems } from "./Ems";
 import "./order-register.css";
 
@@ -130,7 +131,72 @@ const orderNumber = (o: Order) => o.channel || o.number;
 const day = (s: string) => s.slice(0, 10).split("-").reverse().join(".");
 const time = (s: string) => s.slice(11, 16);
 
+
+type Rate = {
+  name: string;
+  amount: string | null;
+  currency: "USD" | "KRW" | null;
+  usd: string | null;
+  delivery_date: string | null;
+  days_min: number | null;
+  days_max: number | null;
+  error: string | null;
+};
+type Estimate = { order: Detail; missing: string[]; options: Rate[] };
+
+function deliveryTime(rate: Rate) {
+  if (rate.delivery_date) return day(rate.delivery_date);
+  const { days_min: low, days_max: high } = rate;
+  if (!high) return "Срок не указан";
+  if (!low) return "до " + high + " дн.";
+  return (low === high ? high : low + "–" + high) + " дн.";
+}
+
+function EstimateTable({ estimate }: { estimate: Estimate }) {
+  if (estimate.missing.length) return (
+    <Alert color="orange" role="alert" mt="sm" title="Недостаточно данных в 1С">
+      Заполните в накладной следующие поля и повторите расчёт — {estimate.missing.join(", ")}.
+    </Alert>
+  );
+  return (
+    <section className="oc-delivery" aria-label="Варианты доставки" aria-live="polite">
+      <h3>Варианты доставки</h3>
+      <table className="oc-table">
+        <thead><tr>
+          <th>Служба и тариф</th><th className="oc-num">Стоимость</th><th>Срок или дата</th>
+        </tr></thead>
+        <tbody>
+          {estimate.options.map((rate, index) => (
+            <tr key={index}>
+              <td><b>{rate.name}</b></td>
+              {rate.error ? <td colSpan={2} className="oc-issue">{rate.error}</td> : <>
+                <td className="oc-num">
+                  {rate.currency === "KRW" ? <>
+                    <b>{numberFormat.format(Number(rate.amount))} ₩</b>
+                    {rate.usd && <small>≈ {moneyFormat.format(Number(rate.usd))} USD</small>}
+                  </> : <b>{moneyFormat.format(Number(rate.amount))} USD</b>}
+                </td>
+                <td>{deliveryTime(rate)}</td>
+              </>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p>Одна посылка по данным 1С. Тарифы FedEx по договору, EMS по калькулятору Korea Post.
+        Без наценки и пошлин. Сроки ориентировочные, таможня может задержать доставку.</p>
+    </section>
+  );
+}
+
 function OrderDetails({ order: o, onEms }: { order: Detail; onEms: () => void }) {
+  const client = useQueryClient();
+  const quote = useMutation({
+    mutationFn: () => api<Estimate>(endpoint + "/" + o.id + "/delivery", "POST"),
+    retry: false, gcTime: 0,
+    onSuccess: data => {
+      client.setQueryData(["onec-order", o.id], data.order);
+    },
+  });
   const r = o.recipient;
   const money = (s: string) => moneyFormat.format(Number(s));
   const address = [r.postal, o.country_name || o.country, r.region, r.city, r.street].filter(Boolean).join(", ");
@@ -142,10 +208,19 @@ function OrderDetails({ order: o, onEms }: { order: Detail; onEms: () => void })
           <span>{[o.client_code, o.project, o.status].filter(Boolean).join(" · ")}</span>
         </div>
         <div className="oc-grand"><span>Итого</span><strong>{total(o)}</strong></div>
+        <Button size="sm" variant="default" leftSection={<Calculator size={17} />}
+          loading={quote.isPending} onClick={() => quote.mutate()}>
+          {quote.isSuccess || quote.isError ? "Повторить расчёт" : "Рассчитать доставку"}
+        </Button>
         <Button size="sm" color="teal" leftSection={<PackageCheck size={17} />} onClick={onEms}>
           {o.ems_tracking ? "Квитанция EMS" : "Сформировать EMS"}
         </Button>
       </div>
+      {quote.isPending && <div role="status" className="oc-calculating">
+        <Loader size="xs" /> Обновляем заказ из 1С и запрашиваем тарифы FedEx, EMS и EMS Premium…
+      </div>}
+      {quote.isError && <Alert role="alert" color="orange" mt="sm">{quote.error.message}</Alert>}
+      {quote.data && <EstimateTable estimate={quote.data} />}
       <div className="oc-sections">
         <section>
           <h3>Накладная 1С</h3>
@@ -249,6 +324,67 @@ function OrderCard({ id }: { id: string }) {
   );
   if (!detail.data) return <div className="oc-empty"><Loader size="sm" /> Загружаем заказ из 1С…</div>;
   return <OrderDetails order={detail.data} onEms={() => setEms(true)} />;
+}
+
+
+type InvoiceMatch = Pick<Order, "id" | "number" | "channel" | "project" | "date" | "country">;
+
+function DialogInvoice({ order }: { order: DialogOrder }) {
+  const [picked, setPicked] = useState<string>();
+  const number = order.number_1c?.trim() || order.number.trim();
+  const id = order.order_id?.match(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i)?.[0];
+  const search = useQuery({
+    queryKey: ["dialog-invoice", number],
+    queryFn: () => api<{ invoices: InvoiceMatch[] }>("/api/ems/search", "POST", { number }),
+    enabled: !id && !!number,
+    retry: false, gcTime: 0, refetchOnWindowFocus: false,
+  });
+  if (id || picked) return <OrderCard id={(id || picked)!} />;
+  if (search.isError) return (
+    <Alert color="red">{search.error.message}
+      <Button display="block" mt="sm" size="xs" onClick={() => void search.refetch()}>Повторить</Button>
+    </Alert>
+  );
+  if (number && !search.data) return <div className="oc-empty"><Loader size="sm" /> Ищем накладную в 1С…</div>;
+  // 1C returns the first 21 matches. Never silently choose the first invoice.
+  const rows = search.data?.invoices ?? [];
+  const matches = rows.filter(row => {
+    if (!order.number_1c?.trim()) return row.number === number || row.channel === number;
+    return row.number === number &&
+      (!order.sales_channel_number || row.channel === order.sales_channel_number.trim()) &&
+      (!order.project || row.project === order.project.trim());
+  });
+  if (matches.length === 1 && rows.length < 21) return <OrderCard id={matches[0].id} />;
+  if (!matches.length) return (
+    <Alert color="orange">Накладная не найдена. Проверьте номер и обновите данные клиента из 1С.</Alert>
+  );
+  return (
+    <div className="oc-detail">
+      <h3>Выберите накладную</h3>
+      {rows.length === 21 && <Alert color="orange">Показаны только первые совпадения. Уточните номер 1С.</Alert>}
+      {matches.map(m => (
+        <button key={m.id} type="button" className="oc-match" onClick={() => setPicked(m.id)}>
+          <b>{m.channel || m.number} · № 1С {m.number}</b>
+          <span>{[day(m.date), m.project, m.country].filter(Boolean).join(" · ")}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function DialogOrderDrawer({ order, onClose }: { order: DialogOrder; onClose: () => void }) {
+  return (
+    <Drawer opened position="right" onClose={onClose} size="min(1080px, 100vw)"
+      closeButtonProps={{ "aria-label": "Закрыть заказ" }}
+      title={<Group gap="sm">
+        <Button size="xs" variant="light" color="teal" leftSection={<ArrowLeft size={15} />} onClick={onClose}>
+          К диалогу
+        </Button>
+        <b>Заказ {order.number}</b>
+      </Group>}>
+      <DialogInvoice order={order} />
+    </Drawer>
+  );
 }
 
 export function OnecOrders() {

@@ -3,6 +3,7 @@ import i18n from "./i18n";
 import "./onec-orders.css";
 
 export type OneCOrder = {
+  order_id?: string;
   number: string;
   number_1c?: string;
   sales_channel_number?: string;
@@ -10,6 +11,10 @@ export type OneCOrder = {
   shipping_number: string;
   project: string;
 };
+
+export type DialogOrder = Pick<OneCOrder, "number"> & Partial<Pick<OneCOrder,
+  "order_id" | "number_1c" | "sales_channel_number" | "project">>;
+type OrderLinks = { onOpenOrder?: (order: DialogOrder) => void };
 
 export type OneCClient = {
   name: string;
@@ -148,7 +153,8 @@ export function OneCCustomerDetails({
   client,
   compact = false,
   showPrimaryEmail = true,
-}: {
+  onOpenOrder,
+}: OrderLinks & {
   client: OneCClient;
   compact?: boolean;
   showPrimaryEmail?: boolean;
@@ -242,7 +248,12 @@ export function OneCCustomerDetails({
                         : "orderNumber",
                     )}
                   </span>
-                  <b dir="auto">{order.number}</b>
+                  {onOpenOrder ? (
+                    <button className="onec-order-link" type="button" dir="auto"
+                      aria-label={"Открыть заказ " + order.number} onClick={() => onOpenOrder(order)}>
+                      {order.number}
+                    </button>
+                  ) : <b dir="auto">{order.number}</b>}
                 </div>
                 {"amount" in order && (
                   <dl className="onec-order-fields">
@@ -250,12 +261,20 @@ export function OneCCustomerDetails({
                       order.sales_channel_number !== order.number && (
                         <div>
                           <dt>{t("channelOrderNumber")}</dt>
-                          <dd dir="auto">{order.sales_channel_number}</dd>
+                          <dd dir="auto">{onOpenOrder ? (
+                            <button className="onec-order-link" type="button" onClick={() => onOpenOrder(order)}>
+                              {order.sales_channel_number}
+                            </button>
+                          ) : order.sales_channel_number}</dd>
                         </div>
                       )}
                     <div>
                       <dt>{t("onecOrderNumber")}</dt>
-                      <dd dir="auto">{order.number_1c || "—"}</dd>
+                      <dd dir="auto">{order.number_1c && onOpenOrder ? (
+                        <button className="onec-order-link" type="button" onClick={() => onOpenOrder(order)}>
+                          {order.number_1c}
+                        </button>
+                      ) : order.number_1c || "—"}</dd>
                     </div>
                     <div>
                       <dt>{t("amount")}</dt>
@@ -289,7 +308,8 @@ export function OneCCustomerDetails({
 export function OneCCandidates({
   candidates,
   compact = false,
-}: {
+  onOpenOrder,
+}: OrderLinks & {
   candidates?: OneCClient[];
   compact?: boolean;
 }) {
@@ -301,7 +321,7 @@ export function OneCCandidates({
         {t("possibleMatch")} · {candidates.length}
       </summary>
       {candidates.map((client, index) => (
-        <OneCCustomerDetails key={index} client={client} compact={compact} />
+        <OneCCustomerDetails key={index} client={client} compact={compact} onOpenOrder={onOpenOrder} />
       ))}
     </details>
   );

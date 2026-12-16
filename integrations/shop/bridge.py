@@ -197,3 +197,10 @@ def payment(action: str, data: dict):
         raise HTTPException(
             502, "PayPal could not confirm the payment. Please try again."
         ) from None
+
+
+@app.post("/order-rates")
+def order_rates(parcel: dict):
+    from order_rates import estimate
+
+    return estimate(parcel, settings())

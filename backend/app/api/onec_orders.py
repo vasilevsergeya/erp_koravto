@@ -237,3 +237,75 @@ def detail(order_id: UUID, db: DB) -> Detail:
         raise HTTPException(502, "1С вернула другую накладную. Обновите список заказов.")
     attach_ems_tracking(db, [order])
     return order
+
+
+class DeliveryOption(BaseModel):
+    name: str
+    amount: Decimal | None = Field(default=None, gt=0)
+    currency: Literal["KRW", "USD"] | None = None
+    usd: Decimal | None = Field(default=None, gt=0)
+    delivery_date: date | None = None
+    days_min: int | None = Field(default=None, ge=0)
+    days_max: int | None = Field(default=None, ge=0)
+    error: str | None = None
+
+
+class DeliveryEstimate(BaseModel):
+    order: Detail
+    missing: list[str]
+    options: list[DeliveryOption]
+
+
+@router.post("/{order_id}/delivery")
+def delivery(order_id: UUID, db: DB) -> DeliveryEstimate:
+    """Quote a fresh 1C invoice. Never accept parcel data or prices from the browser."""
+    from iso3166 import countries_by_alpha2
+
+    from app.shop.orders import provider
+
+    order = detail(order_id, db)
+    db.commit()  # Release the connection used for tracking before contacting carriers.
+    country = order.country.strip().upper()
+    missing = []
+    if country not in countries_by_alpha2:
+        missing.append("страна получателя (двухбуквенный код)")
+    if order.weight_kg is None or order.weight_kg <= 0:
+        missing.append("вес посылки, кг")
+    dimensions = (order.length, order.width, order.height)
+    for value, label in zip(dimensions, ("длина", "ширина", "высота"), strict=True):
+        if value <= 0:
+            missing.append(f"{label}, см")
+    result = DeliveryEstimate(order=order, missing=missing, options=[])
+    if missing:
+        return result
+
+    # Only route, package and aggregate customs fields. No contact details or item IDs.
+    recipient = order.recipient
+    quantity = sum(item.qty for item in order.items)
+    value = sum(item.amount for item in order.items)
+    currency = next(
+        (code for code in (order.currency.strip().upper(), order.currency_name.strip().upper())
+         if len(code) == 3 and code.isascii() and code.isalpha()),
+        "",
+    )
+    parcel = {
+        "country": country,
+        "city": recipient.city.strip(),
+        "postal": recipient.postal.strip(),
+        "region": recipient.region.strip(),
+        "kg": str(order.weight_kg),
+        "cm": [str(d) for d in dimensions],
+        "quantity": int(quantity) if all(
+            item.qty > 0 and item.qty == int(item.qty) for item in order.items
+        ) else 0,
+        "value": str(value) if all(item.amount >= 0 for item in order.items) else "0",
+        "currency": currency,
+    }
+    try:
+        rates = provider("order-rates", parcel)
+        result.options = [DeliveryOption.model_validate(option) for option in rates]
+        if not result.options:
+            raise ValueError
+    except (HTTPException, TypeError, ValueError):
+        raise HTTPException(503, "Сервис расчёта доставки недоступен. Повторите расчёт.") from None
+    return result

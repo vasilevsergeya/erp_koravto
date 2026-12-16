@@ -308,3 +308,49 @@ def test_order_tracking_by_uuid_and_storage_failure(client):
         d = client.get(url + "/" + a["id"]).json()
         assert d["tracking"] == "previous" and d["ems_sync"] == "conflict"
         assert d["ems_tracking"] == "EG000000001KR"
+
+
+def test_quote_requires_order_access_and_matching_id(client):
+    order = detail()
+    path = f"{url}/{order['id']}/delivery"
+    with patch.object(orders, "fetch", return_value=detail()) as read, patch(
+        "app.shop.orders.provider"
+    ) as provider:
+        assert client.post(path).status_code == 502
+        client.app.dependency_overrides[current_user] = lambda: SimpleNamespace(role="staff")
+        assert client.post(path).status_code == 403
+        assert read.call_count == 1
+        provider.assert_not_called()
+
+
+def test_quote_rereads_header_after_missing_values_and_sends_only_totals(client):
+    order = detail()
+    order["country"] = ""
+    path = f"{url}/{order['id']}/delivery"
+    rates = [
+        {"name": "FedEx", "error": "No city"},
+        {"name": "EMS", "amount": "25000", "currency": "KRW", "days_min": 2, "days_max": 4},
+        {"name": "EMS Premium", "amount": "35000", "currency": "KRW", "days_max": 2},
+    ]
+    with patch.object(orders, "fetch", return_value=order) as read, patch(
+        "app.shop.orders.provider", return_value=rates
+    ) as provider:
+        response = client.post(path, json={"weight_kg": 100, "country": "US"})
+        assert response.status_code == 200
+        assert len(response.json()["missing"]) == 5
+        assert response.json()["options"] == []
+        provider.assert_not_called()
+        order.update(country="DE", weight_kg="1.25", length=20, width=15, height=10)
+        order["items"] = [dict(order["items"][0], qty=2)] * 2
+        response = client.post(path)
+        assert response.status_code == 200
+        assert response.json()["missing"] == []
+        assert [x["name"] for x in response.json()["options"]] == [x["name"] for x in rates]
+        assert response.json()["order"]["shipping"] == "0.41"
+        assert read.call_count == 2 and read.call_args.args[1] == {"id": order["id"]}
+        provider.assert_called_once_with("order-rates", {
+            "country": "DE", "city": "", "region": "", "postal": "", "kg": "1.25",
+            "cm": ["20", "15", "10"], "value": "6.00", "quantity": 4, "currency": "EUR",
+        })
+        provider.return_value = [{"amount": "bad"}]
+        assert client.post(path).status_code == 503
