@@ -16,15 +16,22 @@ const recipient = { name: "Test Recipient", phone: "", email: "", city: "Sydney"
   street: "Example Street", postal: "2000", region: "NSW" };
 const item = { part: "TEST-PART", description: "Test product", kind: "MOBS", kind_name: "",
   price: "100", amount: "100", qty: "1", hs: "1111", origin: "KR", weight_kg: "1.5" };
+const chat = {id: "chat-1", channel: "whatsapp", label: "Chat"};
+const mail = {id: "mail-1", channel: "email", label: "First mailbox"};
+rows[0].linked_dialogs = [chat, mail];
+rows[26].linked_dialogs = [mail, {...mail, id: "mail-2", label: "Second mailbox"}];
+rows[27].linked_dialogs = [chat];
 
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
   const page = await browser.newPage({ viewport: { width: 1366, height: 850 } });
   page.setDefaultTimeout(7500);
   const errors = [], emsCalls = [], documents = [], submissions = [];
+  let detailReads = 0;
   let failed = false, lastParams;
   page.on("pageerror", e => errors.push(e.message));
   try {
+    await page.addInitScript(() => { window.WebSocket = class { addEventListener() {} close() {} }; });
     await page.route("**/*", async route => {
       const url = new URL(route.request().url()), p = url.pathname, q = url.searchParams;
       const send = (json, status = 200) => route.fulfill({ json, status });
@@ -47,6 +54,7 @@ async function run() {
         return send({ total: filtered.length, orders: filtered.slice(start, start + size), filters });
       }
       if (p.startsWith("/api/onec-orders/")) {
+        detailReads++;
         const row = rows.find(r => p.endsWith(r.id));
         return send({ ...row, recipient, items: [item], posted: true, carrier: "EMS",
           weight_kg: "1.5", length: "20", width: "14", height: "12", shipping: "23.45",
@@ -75,7 +83,23 @@ async function run() {
           declaration: { description: "CAR PARTS", hs: "1111", qty: 1, grams: 1500, origin: "KR", cents: 10000 },
           parcel: { recipient, gross: 1500, country: "AU", items: [item], service: "31", tax_id: "" } });
       }
-      return send({ ok: true, items: [], warnings: [], unread: 0 });
+      if (p === "/api/conversations" || p.startsWith("/api/conversations/")) {
+        const dialog = (id) => ({ id, chat_type: id.startsWith("mail") ? "email" : "whatsapp",
+          name: id, display_name: id, state: "waiting_us", phone: "", order_numbers: [],
+          updated_at: "2026-01-01T10:00:00Z", inbound_seq: 1 });
+        if (p === "/api/conversations") return send(q.get("medium") === "email"
+          ? [dialog("mail-1"), dialog("mail-2")] : [dialog("chat-1")]);
+        if (p.endsWith("/position")) return send({position: 0});
+        if (p.endsWith("/counts")) return send({all: 1});
+        if (p.endsWith("/customer")) return send({status: "not_found", clients: []});
+        if (p.endsWith("/draft")) return send({enabled: false});
+        if (/^\/api\/conversations\/[^/]+$/.test(p)) return send(dialog(p.split("/").pop()));
+        return send([]);
+      }
+      if (p === "/api/mail/status") return send({configured: true, updated_at: new Date().toISOString()});
+      if (p === "/api/me/language") return send({language: "en"});
+      if (p === "/api/tasks" || p === "/api/notifications") return send({ items: [], total: 0, unread: 0 });
+      return send([]);
     });
     await page.goto("https://orders.example.test/orders");
     const button = name => page.getByRole("button", { name, exact: true });
@@ -85,6 +109,22 @@ async function run() {
     await page.locator("nav").getByRole("button", { name: "Заказы", exact: true }).waitFor();
     await page.locator(".oc-pager").getByText("2", { exact: true }).click();
     await text("26–50 из 60").waitFor();
+    const rowFor = i => page.locator(".oc-register tbody tr").filter({has: text("Test buyer " + i)});
+    const jump = async (target, backTo) => {
+      await page.waitForURL("https://orders.example.test" + target);
+      await page.locator(".crm-thread-header").waitFor();
+      assert.equal(await page.locator(".oc-detail").count(), 0);
+      await page.goBack();
+      await text(backTo).waitFor();
+    };
+    assert.equal(await rowFor(25).locator(".oc-channels").count(), 0);
+    assert.equal(await rowFor(26).locator(".oc-channels button").count(), 1);
+    await rowFor(26).getByRole("button", {name:"Диалог в почте"}).click();
+    await page.getByRole("menuitem", {name:"Second mailbox"}).click();
+    await jump("/mail?conversation=mail-2", "26–50 из 60");
+    await rowFor(27).getByRole("button", {name:"Диалог в WhatsApp"}).press("Enter");
+    await jump("/?conversation=chat-1", "26–50 из 60");
+    assert.equal(detailReads, 0);
     await text("Test buyer 25").click();
     await text("TEST-PART").waitFor();
     await text("Test note").waitFor();
@@ -216,6 +256,13 @@ async function run() {
     await page.getByLabel("Сортировка", {exact:true}).selectOption("amount");
     await button("По убыванию").click();
     await button("По возрастанию").waitFor();
+    const before = detailReads;
+    assert.equal(await rowFor(0).locator(".oc-channels button").count(), 2);
+    await rowFor(0).getByRole("button", {name:"Диалог в почте"}).click();
+    await jump("/mail?conversation=mail-1", "1–25 из 25");
+    assert.equal(lastParams.get("project"), "Channel 0");
+    assert.equal(lastParams.get("sort"), "amount");
+    assert.equal(detailReads, before);
     await text("Test buyer 0").click();
     await text("TEST-PART").waitFor();
     assert.equal(await page.locator(".oc-detail").evaluate(el => el.scrollWidth - el.clientWidth), 0);

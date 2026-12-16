@@ -108,7 +108,7 @@ def test_paging_and_exact_amounts(client):
         ),
     ) as fetch:
         data = client.get(url, params={"page": 2, "page_size": 2, "q": "  123  "}).json()
-        assert fetch.call_args.args[1] == {"page": 2, "page_size": 2, "q": "123"}
+        assert fetch.call_args.args[1] == {"page": 2, "page_size": 2, "q": "123", "contacts": 1}
         assert data["total"] == 4 and [x["id"] for x in data["orders"]] == [a["id"], b["id"]]
         assert data["orders"][0]["amount"] == "103.41"
         assert client.get(url).status_code == 502
@@ -165,7 +165,7 @@ def test_upstream_errors_are_safe(client, status, code, expected, monkeypatch):
 
 def test_literal_spaces_and_plus_in_customer_search(client, monkeypatch):
     def reply(request):
-        assert request.url.query == b"page=1&page_size=25&q=Example%20Buyer%20%2B%20Co"
+        assert request.url.query == b"page=1&page_size=25&q=Example%20Buyer%20%2B%20Co&contacts=1"
         return httpx.Response(200, json=dict(page=1, page_size=25, total=0, orders=[]))
 
     cls = httpx.Client
@@ -196,7 +196,7 @@ def test_combined_filters_preserve_unassigned_status_and_inclusive_dates(client)
     )
     with patch.object(orders, "fetch", return_value=page) as fetch:
         response = client.get(url, params=params)
-        assert response.status_code == 200 and fetch.call_args.args[1] == params
+        assert response.status_code == 200 and fetch.call_args.args[1] == (params | {'contacts': 1})
         assert response.json()["filters"] == filters
         assert response.json()["total"] == 2
         for wrong in [
@@ -407,13 +407,13 @@ def test_order_conversations_match_only_exact_contacts_active_mailbox_and_messag
         links, "channel_links", return_value={"1": [
             {"id": "2"}, {"id": "2"}, {"id": "3"}, {"id": "4"}, {"id": "5"}
         ]}
-    ) as cross, patch.object(links, "whatsapp_by_email", return_value=set()):
+    ) as cross, patch.object(links, "whatsapp_by_email", return_value=[]):
         db.execute(text("create table conversations (id text, chat_type text, channel_id text, "
                         "chat_id text, name text, phone text, customer_id text)"))
         db.execute(text("create table customer_identities (type text, value text, customer_id text, "
                         "verified boolean)"))
         db.execute(text("create table messages (id text, conversation_id text, direction text, "
-                        "author_type text, is_private_note boolean)"))
+                        "author_type text, is_private_note boolean, deleted boolean default false)"))
         db.execute(text("""insert into conversations values
             ('1','email','active','test@example.invalid','','','a'),
             ('2','whatsapp','chat','full','','','b'),
@@ -422,7 +422,7 @@ def test_order_conversations_match_only_exact_contacts_active_mailbox_and_messag
             ('5','whatsapp','chat','note','','','b'),
             ('6','email','active','recipient@example.invalid','','','d'),
             ('7','whatsapp','chat','1234','','1234','e')"""))
-        db.execute(text("""insert into messages values
+        db.execute(text("""insert into messages (id, conversation_id, direction, author_type, is_private_note) values
             ('m1','1','in','customer',false), ('m2','2','out','user',false),
             ('m4','4','in','customer',false), ('m5','5','in','user',true),
             ('m6','6','in','customer',false), ('m7','7','in','customer',false)"""))
@@ -448,3 +448,70 @@ def test_order_phone_matching_requires_full_contact():
     order.client_phones = ["00" + e164[1:]]
     order.client_emails = [" Buyer@Example.invalid "]
     assert contacts(order) == ({"buyer@example.invalid"}, {e164})
+
+
+def test_register_uses_one_request_without_disclosing_contacts(client):
+    a = dict(row(), client_emails=["a@example.invalid"], client_phones=["hidden"],
+             recipient_email="fallback@example.invalid", recipient_phone="hidden")
+    b = row()
+    link = dict(id="x", channel="email", label="First")
+    with patch.object(orders, "fetch", return_value=dict(
+        page=1, page_size=25, total=2, orders=[a, b],
+    )) as fetch, patch.object(orders, "register_dialogs") as lookup:
+        def resolve(db, rows):
+            assert rows[0].client_emails == a["client_emails"]
+            return {rows[0].id: [link]}
+        lookup.side_effect = resolve
+        data = client.get(url).json()["orders"]
+        assert [x["linked_dialogs"] for x in data] == [[link], []]
+        for key in ("client_emails", "client_phones", "recipient_email", "recipient_phone"):
+            assert key not in data[0] and key not in data[1]
+        fetch.assert_called_once()
+        assert fetch.call_args.args[1]["contacts"] == 1
+        lookup.assert_called_once()
+
+
+def test_register_same_buyer_different_orders_and_overlapping_channels():
+    import phonenumbers
+
+    from app.services import order_dialogs as links
+
+    number = phonenumbers.format_number(
+        phonenumbers.example_number("DE"), phonenumbers.PhoneNumberFormat.E164
+    )
+    a, b, c, d, e = (orders.Summary.model_validate(row()) for _ in range(5))
+    a.number, b.number = "A-1", "B-2"
+    a.client_emails = ["FIRST@example.invalid"]
+    b.client_emails = ["first@example.invalid"]
+    c.client_emails = ["second@example.invalid"]
+    d.client_phones = [number]
+    e.recipient_email = "unknown@example.invalid"
+    a.recipient_phone = number
+
+    def dialog(i, chat_id, medium="email", customer=None):
+        return SimpleNamespace(id=i, chat_type=medium, chat_id=chat_id, phone="",
+                               customer_id=customer, name="")
+    direct = [
+        dialog("m", "first@example.invalid"),
+        dialog("w", "other", "whatsapp"),
+        dialog("n", number[1:], "whatsapp"),
+        dialog("p", "third@example.invalid", customer="verified"),
+    ]
+    cross = {"m": [{"id":"w"}, {"id":"shared"}], "w": [{"id":"m"}],
+             "p": [{"id":"shared"}]}
+    db = Mock()
+    db.execute.side_effect = [[("verified", "second@example.invalid")], direct,
+                              [dialog("shared", "other-2", "whatsapp")]]
+    with patch.object(links, "connected_channel", return_value="active"), patch.object(
+        links, "connection_settings", return_value=((), "config")
+    ), patch.object(links, "whatsapp_by_email", return_value=[("w", "first@example.invalid")]), \
+            patch.object(links, "channel_links", return_value=cross) as expand:
+        result = links.register_dialogs(db, [a, b, c, d, e])
+        expand.assert_called_once()
+        assert db.execute.call_count == 3
+        assert [item["id"] for item in result[a.id]] == ["m", "w", "shared"]
+        assert result[b.id] == result[a.id]
+        assert [item["id"] for item in result[c.id]] == ["p", "shared"]
+        assert [item["id"] for item in result[d.id]] == ["n"]
+        assert e.id not in result
+        assert links.register_dialogs(db, []) == {}

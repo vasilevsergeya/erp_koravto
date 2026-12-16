@@ -18,7 +18,7 @@ from app.ems.tracking import confirmed_track
 from app.integrations.onec import OneCError, customer_endpoint
 from app.models import EmsDocument
 from app.services.onec_customers import connection_settings
-from app.services.order_dialogs import order_dialogs
+from app.services.order_dialogs import order_dialogs, register_dialogs
 
 
 def order_reader(user=Depends(current_user)):
@@ -28,6 +28,12 @@ def order_reader(user=Depends(current_user)):
 
 router = APIRouter(prefix="/api/onec-orders", dependencies=[Depends(order_reader)])
 DB = Annotated[Session, Depends(get_db)]
+
+
+class Dialog(BaseModel):
+    id: str
+    channel: Literal["email", "whatsapp"]
+    label: str
 
 
 class Summary(BaseModel):
@@ -47,6 +53,11 @@ class Summary(BaseModel):
     tracking: str = ""
     ems_tracking: str = ""
     ems_sync: str = ""
+    linked_dialogs: list[Dialog] = Field(default_factory=list)
+    client_emails: list[str] = Field(default_factory=list, exclude=True)
+    client_phones: list[str] = Field(default_factory=list, exclude=True)
+    recipient_email: str = Field(default="", exclude=True)
+    recipient_phone: str = Field(default="", exclude=True)
 
 
 class Choices(BaseModel):
@@ -100,18 +111,9 @@ class ExtraReceipt(BaseModel):
     received_qty: Decimal
 
 
-class Dialog(BaseModel):
-    id: str
-    channel: Literal["email", "whatsapp"]
-    label: str
-
-
 class Detail(Summary):
     receipt_status: Literal["ok", "forbidden", "unavailable", "legacy"] = "legacy"
     extra_received: list[ExtraReceipt] = Field(default_factory=list)
-    client_emails: list[str] = Field(default_factory=list, exclude=True)
-    client_phones: list[str] = Field(default_factory=list, exclude=True)
-    linked_dialogs: list[Dialog] = Field(default_factory=list)
     posted: bool
     closed: bool
     returns: bool
@@ -222,7 +224,7 @@ def orders(
     if (sort, direction) != ("date", "desc"):
         params.update(sort=sort, direction=direction)
     try:
-        result = Page.model_validate(fetch(db, params))
+        result = Page.model_validate(fetch(db, {**params, "contacts": 1}))
     except ValidationError:
         raise HTTPException(502, "Проверьте формат списка заказов в расширении 1С.") from None
     if result.filters is None and params.keys() - {"q", "page", "page_size"}:
@@ -244,6 +246,9 @@ def orders(
     ):
         raise HTTPException(502, "Получена некорректная страница заказов из 1С.")
     attach_ems_tracking(db, result.orders)
+    links = register_dialogs(db, result.orders)
+    for row in result.orders:
+        row.linked_dialogs = [Dialog(**item) for item in links.get(row.id, ())]
     return result
 
 

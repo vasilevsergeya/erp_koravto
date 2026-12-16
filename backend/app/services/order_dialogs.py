@@ -1,7 +1,9 @@
 """Resolve a buyer to existing CRM conversations, never to a partial phone or a name."""
 
+from collections import defaultdict
+
 import phonenumbers
-from sqlalchemy import and_, cast, func, or_, select
+from sqlalchemy import and_, cast, func, or_, select, true
 from sqlalchemy.dialects.postgresql import JSONB
 
 from app.integrations.onec import exact_phone
@@ -21,9 +23,11 @@ def contacts(order):
         if phone := exact_phone(number):
             phones.add(phone)
     if not emails and not phones:
-        if "@" in order.recipient.email:
-            emails.add(order.recipient.email.strip().casefold())
-        raw = order.recipient.phone.strip()
+        recipient = getattr(order, "recipient", None)
+        email = recipient.email if recipient else order.recipient_email
+        if "@" in email:
+            emails.add(email.strip().casefold())
+        raw = (recipient.phone if recipient else order.recipient_phone).strip()
         number = "+" + raw[2:] if raw.startswith("00") else raw
         if phone := exact_phone(number):
             phones.add(phone)
@@ -43,68 +47,102 @@ def whatsapp_by_email(db, emails, fingerprint):
     Works even when no email conversation exists for the buyer.
     """
     if not emails:
-        return set()
+        return []
     account = Conversation.onec_clients[0]
     addresses = func.coalesce(account["emails"], cast([], JSONB)).op("||")(
         func.jsonb_build_array(account["email"], account["matched_email"])
     )
     address = func.jsonb_array_elements_text(addresses).table_valued("value")
-    matched = select(1).select_from(address).where(
-        func.lower(func.btrim(address.c.value)).in_(emails)
-    ).correlate(Conversation).exists()
-    query = select(Conversation.id).where(
+    email = func.lower(func.btrim(address.c.value))
+    query = select(Conversation.id, email).select_from(Conversation).join(address, true()).where(
         Conversation.chat_type == "whatsapp",
         Conversation.onec_config == fingerprint,
         Conversation.onec_checked_at.is_not(None),
         Conversation.onec_phone != "",
         Conversation.onec_phone == func.regexp_replace(Conversation.phone, "[^0-9]", "", "g"),
         func.jsonb_array_length(Conversation.onec_clients) == 1,
-        matched,
+        email.in_(emails),
     )
-    return set(db.scalars(query))
+    return db.execute(query)
 
 
 def order_dialogs(db, order):
-    emails, phones = contacts(order)
+    return register_dialogs(db, [order]).get(order.id, [])
+
+
+def register_dialogs(db, orders):
+    """Match the whole page by buyer, with the same contact rules as the order card."""
+    emails, phones = defaultdict(set), defaultdict(set)
+    for order in orders:
+        addresses, numbers = contacts(order)
+        for email in addresses:
+            emails[email].add(order.id)
+        for phone in numbers:
+            phones[phone].add(order.id)
     if not emails and not phones:
-        return []
+        return {}
+
     mailbox = connected_channel(db)
     fingerprint = connection_settings(db)[1]
-    by_email = whatsapp_by_email(db, emails, fingerprint)
+    by_dialog, by_customer = defaultdict(set), defaultdict(set)
+    for dialog_id, email in whatsapp_by_email(db, list(emails), fingerprint):
+        by_dialog[dialog_id].update(emails[email])
+    identities = select(CustomerIdentity.customer_id, CustomerIdentity.value).where(or_(
+        and_(CustomerIdentity.type == "email", CustomerIdentity.value.in_(list(emails)),
+             CustomerIdentity.verified),
+        and_(CustomerIdentity.type == "phone", CustomerIdentity.value.in_(list(phones))),
+    ))
+    for customer_id, value in db.execute(identities):
+        by_customer[customer_id].update(emails.get(value) or phones[value])
+
     mail = and_(Conversation.chat_type == "email", Conversation.channel_id == mailbox)
     wa = Conversation.chat_type == "whatsapp"
-    customers = select(CustomerIdentity.customer_id).where(or_(
-        and_(CustomerIdentity.type == "email", CustomerIdentity.value.in_(emails),
-             CustomerIdentity.verified),
-        and_(CustomerIdentity.type == "phone", CustomerIdentity.value.in_(phones)),
-    ))
     active = select(Message.id).where(
         Message.conversation_id == Conversation.id,
         Message.direction.in_(("in", "out")),
         Message.is_private_note.is_(False),
         Message.author_type != "system",
+        Message.deleted.is_(False),
     ).exists()
     digits = {n[1:] for n in phones}
     matching = or_(
-        Conversation.id.in_(by_email),
-        and_(mail, Conversation.chat_id.in_(emails)),
-        and_(wa, or_(Conversation.phone.in_(phones | digits), Conversation.chat_id.in_(digits))),
-        Conversation.customer_id.in_(customers),
+        Conversation.id.in_(list(by_dialog)),
+        and_(mail, Conversation.chat_id.in_(list(emails))),
+        and_(wa, or_(Conversation.phone.in_(phones.keys() | digits), Conversation.chat_id.in_(digits))),
+        Conversation.customer_id.in_(list(by_customer)),
     )
     query = select(Conversation.id, Conversation.chat_type, Conversation.chat_id,
-                   Conversation.name, Conversation.phone).where(or_(mail, wa), active)
+                   Conversation.name, Conversation.phone, Conversation.customer_id).where(
+        or_(mail, wa), active
+    )
     direct = list(db.execute(query.where(matching)))
     if not direct:
-        return []
-    # Apply the same cross-channel links as the mail/WhatsApp header, including
-    # customer cards whose second channel has a different contact address.
+        return {}
+    # Expand only the direct matches. A shared secondary channel must never mix buyers.
     linked = channel_links(db, direct, fingerprint) if mailbox else {}
-    rows = {row.id: row for row in direct}
+    rows = {r.id: r for r in direct}
     more = {item["id"] for links in linked.values() for item in links} - rows.keys()
     if more:
-        rows.update((row.id, row) for row in db.execute(query.where(Conversation.id.in_(more))))
+        rows.update((r.id, r) for r in db.execute(query.where(Conversation.id.in_(more))))
+    result = defaultdict(dict)
+    for row in direct:
+        targets = by_dialog[row.id] | by_customer[row.customer_id]
+        if row.chat_type == "email":
+            targets.update(emails.get(row.chat_id, ()))
+        else:
+            targets.update(phones.get("+" + row.phone.removeprefix("+"), ()))
+            targets.update(phones.get("+" + row.chat_id, ()))
+        for order_id in targets:
+            result[order_id][row.id] = row
+            for other in linked.get(row.id, ()):
+                if other["id"] in rows:
+                    result[order_id][other["id"]] = rows[other["id"]]
+    return {key: dialog_labels(group.values()) for key, group in result.items()}
+
+
+def dialog_labels(rows):
     result = []
-    for row in rows.values():
+    for row in rows:
         label = row.chat_id if row.chat_type == "email" else " · ".join(
             dict.fromkeys(v for v in (row.name, row.phone or row.chat_id) if v)
         )

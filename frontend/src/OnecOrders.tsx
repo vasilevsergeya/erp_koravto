@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ActionIcon, Alert, Button, Drawer, Group, Loader, NativeSelect, Pagination, Select, TextInput,
 } from "@mantine/core";
@@ -27,6 +27,7 @@ type Order = {
   tracking: string;
   ems_tracking: string;
   ems_sync: string;
+  linked_dialogs?: Conversation["linked_dialogs"];
 };
 type Choices = { projects: string[]; countries: string[]; statuses: string[] };
 type OrderPage = { total: number; orders: Order[]; filters?: Choices | null };
@@ -114,7 +115,6 @@ type Detail = Order & {
   items: Item[];
   receipt_status?: "ok" | "forbidden" | "unavailable" | "legacy";
   extra_received?: {part: string; kind: string; description: string; received_qty: string}[];
-  linked_dialogs?: Conversation["linked_dialogs"];
   payment: string;
   shipping: string;
   discount: string;
@@ -193,6 +193,18 @@ function EstimateTable({ estimate }: { estimate: Estimate }) {
   );
 }
 
+function OrderLinks({ links = [] }: { links: Order["linked_dialogs"] }) {
+  const whatsapp = links.filter(link => link.channel === "whatsapp");
+  const email = links.filter(link => link.channel === "email");
+  if (!whatsapp.length && !email.length) return null;
+  return (
+    <span className="oc-channels" onClick={event => event.stopPropagation()}>
+      {!!whatsapp.length && <ChannelLink links={whatsapp} />}
+      {!!email.length && <ChannelLink links={email} />}
+    </span>
+  );
+}
+
 function OrderDetails({ order: o, onEms }: { order: Detail; onEms: () => void }) {
   const client = useQueryClient();
   const quote = useMutation({
@@ -203,9 +215,6 @@ function OrderDetails({ order: o, onEms }: { order: Detail; onEms: () => void })
     },
   });
   const r = o.recipient;
-  const links = o.linked_dialogs ?? [];
-  const whatsapp = links.filter(link => link.channel === "whatsapp");
-  const email = links.filter(link => link.channel === "email");
   const extras = o.extra_received ?? [];
   const known = o.receipt_status === "ok";
   const money = (s: string) => moneyFormat.format(Number(s));
@@ -216,8 +225,7 @@ function OrderDetails({ order: o, onEms }: { order: Detail; onEms: () => void })
         <div>
           <div className="oc-client-links">
             <strong>{display(o.client)}</strong>
-            {!!whatsapp.length && <ChannelLink links={whatsapp} />}
-            {!!email.length && <ChannelLink links={email} />}
+            <OrderLinks links={o.linked_dialogs} />
           </div>
           <span>{[o.client_code, o.project, o.status].filter(Boolean).join(" · ")}</span>
         </div>
@@ -423,16 +431,30 @@ export function DialogOrderDrawer({ order, onClose }: { order: DialogOrder; onCl
   );
 }
 
+type ListPosition = {
+  page: number; size: number; input: string; search: string;
+  filters: Filters; sorting: Sorting; expanded: boolean; scroll: number;
+};
+
 export function OnecOrders() {
-  const [page, setPage] = useState(1);
-  const [size, setSize] = useState(25);
-  const [input, setInput] = useState("");
-  const [search, setSearch] = useState("");
+  const saved: ListPosition | undefined = history.state?.orderList;
+  const [page, setPage] = useState(saved?.page ?? 1);
+  const [size, setSize] = useState(saved?.size ?? 25);
+  const [input, setInput] = useState(saved?.input ?? "");
+  const [search, setSearch] = useState(saved?.search ?? "");
   const [selected, setSelected] = useState<Order>();
-  const [filters, setFilters] = useState<Filters>(clearFilters);
-  const [sorting, setSorting] = useState<Sorting>(newest);
+  const [filters, setFilters] = useState<Filters>(saved?.filters ?? clearFilters);
+  const [sorting, setSorting] = useState<Sorting>(saved?.sorting ?? newest);
   const [choices, setChoices] = useState<Choices>({ projects: [], countries: [], statuses: [] });
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(saved?.expanded ?? false);
+  const scroll = useRef<HTMLDivElement>(null);
+  const restore = useRef(saved?.scroll);
+  const remember = () => {
+    const orderList: ListPosition = {
+      page, size, input, search, filters, sorting, expanded, scroll: scroll.current?.scrollTop ?? 0,
+    };
+    history.replaceState({ ...history.state, orderList }, "");
+  };
   const invalidRange = !!(filters.date_from && filters.date_to && filters.date_from > filters.date_to);
   const activeCount = Number(!!(filters.date_from || filters.date_to)) +
     [filters.project, filters.country, filters.status].filter(v => v !== null).length;
@@ -470,7 +492,11 @@ export function OnecOrders() {
   });
   useEffect(() => {
     if (data?.filters) setChoices(data.filters);
-  }, [data?.filters]);
+    if (data && scroll.current && restore.current != null) {
+      scroll.current.scrollTop = restore.current;
+      restore.current = undefined;
+    }
+  }, [data]);
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / size));
   useEffect(() => {
     if (data && page > pages) setPage(pages);
@@ -527,7 +553,7 @@ export function OnecOrders() {
       {error && <Alert role="alert" color="orange" m="sm">{error.message}</Alert>}
       {!data && isFetching && <div className="oc-empty"><Loader size="sm" /> Загружаем заказы из 1С…</div>}
       {data && <>
-        <div className="oc-scroll" key={query}>
+        <div className="oc-scroll" key={query} ref={scroll}>
           <table className="oc-table oc-register" aria-label="Список заказов">
             <thead><tr>
               {columns.map(keys => (
@@ -552,9 +578,16 @@ export function OnecOrders() {
             <tbody>{data.orders.map((o) => (
               <tr key={o.id} onClick={() => setSelected(o)}>
                 <td>
-                  <button className="oc-open" type="button" aria-label={"Открыть заказ " + orderNumber(o) + ", " + o.number}
-                    onClick={(e) => { e.stopPropagation(); setSelected(o); }}>{orderNumber(o)}</button>
-                  {o.channel && o.channel !== o.number && <small>{o.number}</small>}
+                  <div className="oc-order-cell">
+                    <div>
+                      <button className="oc-open" type="button" aria-label={"Открыть заказ " + orderNumber(o) + ", " + o.number}
+                        onClick={(e) => { e.stopPropagation(); setSelected(o); }}>{orderNumber(o)}</button>
+                      {o.channel && o.channel !== o.number && <small>{o.number}</small>}
+                    </div>
+                    {!!o.linked_dialogs?.length && <div onClickCapture={remember}>
+                      <OrderLinks links={o.linked_dialogs} />
+                    </div>}
+                  </div>
                 </td>
                 <td>{day(o.date)}<small>{time(o.date)}</small></td>
                 <td><b>{display(o.client)}</b><small>{o.client_code}</small></td>

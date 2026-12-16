@@ -134,11 +134,18 @@
 }
 
 .oc-client-links { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-.oc-client-links .crm-mark {
+.oc-order-cell { display: flex; align-items: center; justify-content: space-between; gap: 5px 8px; flex-wrap: wrap; }
+.oc-order-cell > :first-child { min-width: 0; }
+.oc-channels { display: flex; align-items: center; gap: 4px; }
+.oc-channels .crm-mark {
   display: inline-flex; cursor: pointer; justify-content: center; align-items: center;
-  width: 28px; height: 28px; border-radius: 6px; background: #e2eff7; color: #225d88;
+  width: 28px; height: 28px; border: 0; padding: 0; border-radius: 6px; background: #e2eff7; color: #225d88;
 }
-.oc-client-links .crm-mark:hover, .oc-client-links .crm-mark:focus-visible { background: #cee3f5; }
+.oc-channels .crm-mark:hover, .oc-channels .crm-mark:focus-visible { background: #cee3f5; }
+@media (max-width: 760px) {
+  .oc-order-cell { justify-content: flex-start; }
+  .oc-channels .crm-mark { width: 32px; height: 32px; }
+}
 .oc-receipt-note { color: #795425; font-size: 12px; margin: -2px 0 10px; }
 .oc-items .oc-table { min-width: 825px; }
 .oc-items td.oc-received { font-weight: 650; }
