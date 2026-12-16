@@ -28,6 +28,8 @@ import { Bell, GripVertical, Pencil, Plus, Settings2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api, uploadFile, type Conversation, type User } from "./api";
 import { taskLabel } from "./task-i18n";
+import type { DialogImage } from "./ImageViewer";
+import { TaskComments, type TaskComment } from "./TaskComments";
 import "./tasks.css";
 import { CustomerPicker } from "./CustomerPicker";
 import { openCustomer } from "./customer-api";
@@ -83,12 +85,8 @@ type Task = {
   overdue: boolean;
 };
 type Detail = Task & {
-  comments: {
-    id: string;
-    author_name: string;
-    text: string;
-    created_at: string;
-  }[];
+  comments: TaskComment[];
+  comment_emoji: string[];
   history: {
     id: string;
     user_name: string;
@@ -518,10 +516,7 @@ export function TaskDialogs({ user }: { user: User }) {
   const [conversation, setConversation] = useState<Conversation>();
   const [customer, setCustomer] = useState<{ id: string; name: string }>();
   const [editing, setEditing] = useState(false);
-  const [comment, setComment] = useState("");
-  const [mentions, setMentions] = useState<string[]>([]);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [openedImage, setOpenedImage] = useState<DialogImage | null>(null);
   const previousPath = useRef("/");
   const catalogs = useCatalogs();
   const zone = catalogs.config.data?.timezone || "Asia/Seoul";
@@ -538,9 +533,7 @@ export function TaskDialogs({ user }: { user: User }) {
         ? "/"
         : location.pathname;
       setEditing(false);
-      setError("");
-      setComment("");
-      setMentions([]);
+      setOpenedImage(null);
       setKey(d.key || null);
       setCreating(!d.key);
       setInitialBoardId(d.boardId);
@@ -549,6 +542,7 @@ export function TaskDialogs({ user }: { user: User }) {
       if (d.key) history.pushState({}, "", "/tasks/" + d.key);
     };
     const pop = () => {
+      setOpenedImage(null);
       setKey(currentTask());
       setCreating(false);
       setEditing(false);
@@ -561,6 +555,7 @@ export function TaskDialogs({ user }: { user: User }) {
     };
   }, []);
   function close() {
+    setOpenedImage(null);
     setKey(null);
     setCreating(false);
     setEditing(false);
@@ -572,24 +567,6 @@ export function TaskDialogs({ user }: { user: User }) {
     setKey(task.code);
     history.replaceState({}, "", "/tasks/" + task.code);
     refresh(query);
-  }
-  async function addComment() {
-    if (busy || !comment.trim()) return;
-    setBusy(true);
-    setError("");
-    try {
-      await api("/api/tasks/" + key + "/comments", "POST", {
-        text: comment,
-        mentions,
-      });
-      setComment("");
-      setMentions([]);
-      refresh(query);
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
   }
   const task = detail.data;
   const showValue = (field: string, v: unknown): string => {
@@ -629,6 +606,8 @@ export function TaskDialogs({ user }: { user: User }) {
       </Modal>
       <Drawer
         opened={!!key}
+        closeOnEscape={!openedImage}
+        trapFocus={!openedImage}
         onClose={close}
         position="right"
         size="lg"
@@ -734,46 +713,18 @@ export function TaskDialogs({ user }: { user: User }) {
                   </a>
                 ))}
               </div>
-              <h3>{t("comments")}</h3>
-              {task.comments.map((c) => (
-                <article className="task-comment" key={c.id}>
-                  <b>{c.author_name}</b>
-                  <small>{dateText(c.created_at, zone)}</small>
-                  <div dir="auto">{c.text}</div>
-                </article>
-              ))}
-              {error && <Alert color="red">{error}</Alert>}
-              <Textarea
-                label={t("comment")}
-                value={comment}
-                onKeyDown={(e) => {
-                  if (
-                    e.key === "Enter" &&
-                    (e.ctrlKey || e.metaKey) &&
-                    !e.nativeEvent.isComposing
-                  ) {
-                    e.preventDefault();
-                    if (!e.repeat) void addComment();
-                  }
-                }}
-                onChange={(e) => setComment(e.currentTarget.value)}
-                autosize
-                minRows={3}
+              <TaskComments
+                key={task.id}
+                taskId={task.id}
+                userId={user.id}
+                team={catalogs.team.data || []}
+                openedImage={openedImage}
+                setOpenedImage={setOpenedImage}
+                comments={task.comments}
+                emoji={task.comment_emoji}
+                formatDate={(value) => dateText(value, zone)}
+                onChange={() => refresh(query)}
               />
-              <MultiSelect
-                label={t("mention")}
-                data={memberOptions(catalogs.team.data)}
-                value={mentions}
-                onChange={setMentions}
-                searchable
-              />
-              <Button
-                onClick={() => void addComment()}
-                loading={busy}
-                disabled={!comment.trim()}
-              >
-                {t("addComment")}
-              </Button>
               <details>
                 <summary>
                   {t("history")} · {task.history.length}

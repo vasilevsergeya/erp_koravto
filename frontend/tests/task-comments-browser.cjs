@@ -1,0 +1,135 @@
+// Run against a local build. Network requests for task data are intercepted.
+const { chromium } = require("playwright");
+const assert = require("node:assert/strict");
+
+(async () => {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH || undefined,
+    args: ["--no-sandbox"],
+  });
+  const page = await browser.newPage({ viewport: { width: 1360, height: 980 } });
+  page.setDefaultTimeout(7500);
+  const errors = [];
+  page.on("pageerror", e => { errors.push(String(e)); console.error(e.message); });
+  await page.addInitScript(() => { window.WebSocket = class { close() {} send() {} addEventListener() {} }; });
+  const team = [{ id: "c345", name: "Сотрудник А" }, { id: "f198", name: "Сотрудник Б" }];
+  const [me, other] = team;
+  const stamp = i => new Date(Date.UTC(2026, 0, 10, 4, i)).toISOString();
+  const comment = (id, author, text, parent_id = null) => ({
+    id, author_id: author.id, author_name: author.name, text, parent_id, created_at: stamp(+id),
+    version: 1, mentions: [], attachments: [], reactions: [],
+  });
+  const comments = [
+    comment("1", other, "Проверьте, пожалуйста, наличие у поставщика."),
+    comment("2", me, "Отправил запрос. Жду подтверждения.", "1"),
+    comment("3", me, "Документы к заказу готовы."),
+    comment("4", other, "Поставщик подтвердил отгрузку?", "2"),
+  ];
+  comments[1].reactions = [{ user_id: other.id, name: other.name, emoji: "👍" }];
+  const task = {
+    id: "demo", code: "T-1", title: "Тестовая задача", status: { name: "В работе", color: "blue" },
+    priority: "normal", created_at: stamp(0), labels: [], watchers: [], history: [], attachments: [],
+    comments, comment_emoji: ["👍", "❤️", "😂", "😮", "😢", "🙏", "🤝", "👏", "🔥", "✅", "😊", "👎", "🎉", "👀", "🤔", "👌"],
+  };
+  const photos = ["a", "b"].map(id => ({
+    id, url: "/api/fixture/" + id, name: id + ".png", mime: "image/png", size: 100,
+  }));
+  comments[2].attachments = [...photos, {id: "c", url: "/api/fixture/c", name: "invoice.pdf", mime: "application/pdf", size: 1024}];
+  const photo = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XwrgMgAAAABJRU5ErkJggg==", "base64");
+  const calls = [];
+  await page.route("**/health", route => route.fulfill({ json: { ok: true } }));
+  await page.route("**/api/**", async route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    const method = req.method();
+    let data = [];
+    if (path === "/api/auth/me" || path === "/api/auth/refresh") data = { ...me, role: "staff", csrf_token: "test", display_name: me.name };
+    if (path === "/api/notifications" || path === "/api/tasks") data = { items: [], total: 0, unread: 0 };
+    if (path === "/api/me/notifications") data = { preferences: {} };
+    if (path.endsWith("task-filters")) data = { view: "all" };
+    if (path === "/api/team") data = team;
+    if (path === "/api/tasks-config") data = { timezone: "Asia/Seoul" };
+    if (path === "/api/tasks/T-1" || path === "/api/tasks/demo") data = task;
+    if (path.includes("/conversations/") && path.endsWith("/images")) errors.push("Fetched dialog images for a task");
+    if (path.startsWith("/api/fixture/")) return route.fulfill({ contentType: "image/png", body: photo });
+    if (path === "/api/task-uploads") data = { id: "sheet", filename: "test.xls", size: 100 };
+    if (path.startsWith("/api/tasks/demo/comments")) {
+      const body = method === "DELETE" ? {} : req.postDataJSON();
+      calls.push({ path, method, body });
+      const row = comments.find(c => c.id === path.split("/")[5]);
+      if (method === "PUT") row.reactions = body.emoji ? [{ emoji: body.emoji, user_id: me.id, name: me.name }] : [];
+      if (method === "PATCH") Object.assign(row, { text: body.text, edited_at: stamp(9), version: row.version + 1 });
+      if (method === "DELETE") Object.assign(row, {deleted: true, text: "", reactions: [], attachments: []});
+      if (method === "POST") {
+        const created = comment(String(comments.length + 1), me, body.text, body.parent_id);
+        if (body.attachment_ids.length) created.attachments = [{ id: "sheet", name: "test.xls", mime: "application/vnd.ms-excel", size: 100, url: "/api/fixture/sheet" }];
+        comments.push(created);
+      }
+      data = { ok: true };
+    }
+    await route.fulfill({ json: data });
+  });
+  try {
+    await page.goto(new URL("/tasks/T-1", process.env.CRM_TEST_BASE_URL || "http://127.0.0.1:5173/").href);
+    const thread = page.locator(".tc-thread");
+    const find = id => thread.locator('[data-comment-id="' + id + '"]');
+    const order = thread.locator("select");
+    const roots = () => thread.locator(".tc-roots > li > article").evaluateAll(els => els.map(el => el.dataset.commentId));
+    await find(4).waitFor();
+    assert.deepEqual(await roots(), ["1", "3"]);
+    assert.equal(await find(1).locator("[aria-label=Изменить],[aria-label=Удалить]").count(), 0);
+    await order.selectOption("newest");
+    assert.deepEqual(await roots(), ["3", "1"]);
+    await order.selectOption("recentActivity");
+    assert.deepEqual(await roots(), ["1", "3"]);
+    await order.selectOption("oldest");
+    assert.deepEqual(await roots(), ["1", "3"]);
+    const screen = async name => {
+      if (process.env.CRM_SCREEN_DIR) await thread.screenshot({path: process.env.CRM_SCREEN_DIR + "/" + name + ".jpg", quality: 78});
+    };
+    await screen("desktop");
+    assert.equal(await find(3).locator("a[download]").count(), 3);
+    await find(3).locator(".tc-photo").first().click();
+    const viewer = page.locator("dialog.crm-image-viewer[open]");
+    await viewer.locator(".gallery-frame img").waitFor({ state: "attached" });
+    await viewer.getByLabel("Увеличить").click();
+    await viewer.getByLabel("Повернуть вправо").click();
+    await page.keyboard.press("ArrowRight");
+    await viewer.getByText("b.png", {exact: true}).waitFor();
+    await page.keyboard.press("Escape");
+    await viewer.waitFor({state: "detached"});
+    await find(1).getByLabel("Добавить реакцию").click();
+    await page.locator(".tc-emojis").getByText("🤝").click();
+    await find(1).locator(".tc-pill").click();
+    await find(1).locator(".tc-pill").waitFor({state: "detached"});
+    await find(4).getByLabel("Ответить").click();
+    const reply = find(4).locator("textarea");
+    await reply.fill("Подтверждаю");
+    await reply.press("Control+Enter");
+    await find(5).waitFor();
+    assert.equal(calls.at(-1).body.parent_id, "4");
+    await find(5).getByLabel("Изменить").click();
+    await find(5).locator("textarea").fill("Изменённый ответ");
+    await find(5).getByRole("button", {name: "Сохранить"}).click();
+    await find(5).getByText("изменено", {exact: false}).first().waitFor();
+    assert.equal(calls.at(-1).body.version, 1);
+    const composer = thread.locator(":scope > .tc-compose");
+    await composer.locator("input[type=file]").setInputFiles({name: "test.xls", mimeType: "application/vnd.ms-excel", buffer: Buffer.from("example")});
+    await composer.getByRole("button", {name: "Добавить комментарий"}).click();
+    await find(6).getByText("test.xls").waitFor();
+    assert.deepEqual(calls.at(-1).body.attachment_ids, ["sheet"]);
+    await page.setViewportSize({width: 375, height: 810});
+    await find(5).getByLabel("Ответить").click();
+    await screen("mobile");
+    assert.ok(await thread.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "mobile overflow");
+    await find(5).getByText("Отмена").click();
+    page.once("dialog", dialog => dialog.accept());
+    await find(2).getByLabel("Удалить").click();
+    await find(2).getByText("Комментарий удалён").waitFor();
+    assert.ok(await find(5).isVisible());
+    assert.deepEqual(errors, []);
+    console.log("PASS task thread, sorting, shared viewer, reactions, reply, edit, files, mobile, deletion");
+  } finally {
+    await browser.close();
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

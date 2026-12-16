@@ -4,7 +4,7 @@ from sqlalchemy import text
 
 from app.core.db import engine
 
-EXPECTED_REVISION = "0032_supplier_onec"
+EXPECTED_REVISION = "0033_task_threads"
 
 
 def wait_schema():

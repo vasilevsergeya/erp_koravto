@@ -237,25 +237,6 @@
   margin: 4px 0;
   overflow-wrap: anywhere;
 }
-.task-comment {
-  padding: 14px;
-  background: #f4f7f5;
-  border-radius: 9px;
-}
-.task-comment b {
-  font-size: 12px;
-}
-.task-comment small {
-  display: block;
-  font-size: 10px;
-  color: #87968c;
-  margin: 5px 0;
-}
-.task-comment div {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: 13px;
-}
 .task-history {
   border-bottom: 1px solid #e7ece8;
   padding: 12px 0;

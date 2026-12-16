@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.api.auth import admin_user, current_user
-from app.api.inbox import upload
+from app.api.inbox import attachment_response, upload
 from app.core.db import get_db
 from app.core.security import file_signer
 from app.core.settings import get_setting
@@ -542,21 +542,8 @@ def export_tasks(query=Depends(filtered_tasks), db: Session = Depends(get_db)):
 def task_detail(key: str, user=Depends(current_user), db: Session = Depends(get_db)):
     task = task_row(db, key)
     result = describe(task, db)
-    result["comments"] = [
-        {
-            "id": c.id,
-            "author_id": c.author_id,
-            "author_name": person(db, c.author_id),
-            "text": c.body,
-            "mentions": c.mentions,
-            "created_at": c.created_at,
-        }
-        for c in db.scalars(
-            select(TaskComment)
-            .where(TaskComment.task_id == task.id)
-            .order_by(TaskComment.created_at)
-        )
-    ]
+    result["comments"] = describe_comments(db, task)
+    result["comment_emoji"] = COMMENT_EMOJI
     result["history"] = [
         {
             "id": h.id,
@@ -583,28 +570,194 @@ def task_detail(key: str, user=Depends(current_user), db: Session = Depends(get_
     return result
 
 
+COMMENT_EMOJI = ("👍", "❤️", "😂", "😮", "😢", "🙏", "🤝", "👏", "🔥", "✅", "😊", "👎", "🎉", "👀", "🤔", "👌")
+
+
+def describe_comments(db, task):
+    comments = db.scalars(
+        select(TaskComment)
+        .where(TaskComment.task_id == task.id)
+        .order_by(TaskComment.created_at, TaskComment.id)
+    ).all()
+    # Keep a deleted node only while it connects a visible reply to its ancestors.
+    by_id = {c.id: c for c in comments}
+    visible: set[str] = set()
+    for c in comments:
+        if c.deleted_at:
+            continue
+        while c and c.id not in visible:
+            visible.add(c.id)
+            c = by_id.get(c.parent_id)
+    members = {c.author_id for c in comments}
+    members.update(uid for c in comments for uid in c.reactions)
+    names = {u.id: u.name for u in db.scalars(select(User).where(User.id.in_(members)))}
+    ids = {aid for c in comments for aid in c.attachment_ids}
+    files = {a.id: a for a in db.scalars(select(Attachment).where(Attachment.id.in_(ids)))}
+    return [
+        {
+            "id": c.id,
+            "author_id": c.author_id,
+            "author_name": names.get(c.author_id, "Сотрудник"),
+            "parent_id": c.parent_id,
+            "text": c.body,
+            "mentions": c.mentions,
+            "created_at": c.created_at,
+            "edited_at": c.edited_at,
+            "deleted": bool(c.deleted_at),
+            "version": c.version,
+            "attachments": [
+                {
+                    "id": a.id, "name": a.filename, "size": a.size, "mime": a.mime,
+                    "url": f"/api/tasks/{task.id}/comments/{c.id}/files/{a.id}",
+                }
+                for aid in c.attachment_ids if (a := files.get(aid))
+            ],
+            "reactions": [
+                {"user_id": uid, "name": names.get(uid, "Сотрудник"), "emoji": emoji}
+                for uid, emoji in c.reactions.items()
+            ],
+        }
+        for c in comments if c.id in visible
+    ]
+
+
+def live_comment(db, task, comment_id, author=None):
+    item = db.get(TaskComment, comment_id)
+    if not item or item.task_id != task.id or item.deleted_at:
+        raise HTTPException(404, "Комментарий не найден или уже удалён")
+    if author is not None and item.author_id != author:
+        raise HTTPException(403, "Изменять и удалять комментарий может только его автор")
+    return item
+
+
+@router.get("/tasks/{key}/comments/{comment_id}/files/{file_id}")
+def comment_file(
+    key: str, comment_id: str, file_id: str, preview: int | None = Query(None, ge=1, le=640),
+    user=Depends(current_user), db: Session = Depends(get_db),
+):
+    item = live_comment(db, task_row(db, key), comment_id)
+    if file_id not in item.attachment_ids:
+        raise HTTPException(404, "Вложение не найдено")
+    return attachment_response(db, file_id, preview)
+
+
 class CommentInput(Input):
-    text: str = Field(min_length=1, max_length=10000)
+    text: str = Field("", max_length=10000)
     mentions: list[str] = Field(default_factory=list, max_length=50)
+    attachment_ids: list[str] = Field(default_factory=list, max_length=20)
+
+
+class NewComment(CommentInput):
+    parent_id: str | None = Field(None, min_length=1, max_length=36)
+
+
+class EditComment(CommentInput):
+    version: int = Field(ge=1)
+
+
+def comment_fields(db, body, actor, old=None):
+    mentions = list(dict.fromkeys(body.mentions))
+    files = list(dict.fromkeys(body.attachment_ids))
+    if old:
+        if "mentions" not in body.model_fields_set:
+            mentions = old.mentions
+        if "attachment_ids" not in body.model_fields_set:
+            files = old.attachment_ids
+    if not body.text and not files:
+        raise HTTPException(422, "Добавьте текст или файл")
+    for item in set(mentions) - set(old.mentions if old else []):
+        if not item:
+            raise HTTPException(400, "Выберите сотрудника")
+        member(db, item)
+    if files:
+        owned = db.scalars(select(Attachment.id).where(
+            Attachment.id.in_(files), Attachment.uploaded_by == actor
+        )).all()
+        if len(owned) != len(files):
+            raise HTTPException(400, "Недоступное вложение")
+    return {"body": body.text, "mentions": mentions, "attachment_ids": files}
 
 
 @router.post("/tasks/{key}/comments", status_code=201)
 def comment(
-    key: str, body: CommentInput, user=Depends(current_user), db: Session = Depends(get_db)
+    key: str, body: NewComment, user=Depends(current_user), db: Session = Depends(get_db)
 ):
     task = task_row(db, key, lock=True)
-    for item in body.mentions:
-        member(db, item)
-    db.add(TaskComment(task_id=task.id, author_id=user.id, body=body.text, mentions=body.mentions))
+    parent = live_comment(db, task, body.parent_id) if body.parent_id else None
+    item = TaskComment(
+        task_id=task.id, author_id=user.id, parent_id=body.parent_id,
+        **comment_fields(db, body, user.id),
+    )
+    db.add(item)
     task.updated_at = now()
     notify(
-        db,
-        task,
-        [task.author_id, task.assignee_id, *task.watchers, *body.mentions],
-        user.id,
-        "task.comment",
-        "Новый комментарий к задаче",
+        db, task,
+        [task.author_id, task.assignee_id, *task.watchers, *item.mentions,
+         parent.author_id if parent else None],
+        user.id, "task.comment",
+        "Новый ответ на комментарий" if parent else "Новый комментарий к задаче",
     )
+    db.commit()
+    publish_tasks()
+    return {"ok": True, "id": item.id}
+
+
+@router.patch("/tasks/{key}/comments/{comment_id}")
+def edit_comment(
+    key: str, comment_id: str, body: EditComment,
+    user=Depends(current_user), db: Session = Depends(get_db),
+):
+    task = task_row(db, key, lock=True)
+    item = live_comment(db, task, comment_id, user.id)
+    if body.version != item.version:
+        raise HTTPException(409, "Комментарий изменился. Откройте его для редактирования заново")
+    fields = comment_fields(db, body, user.id, item)
+    if all(getattr(item, k) == v for k, v in fields.items()):
+        return {"ok": True}
+    added = set(fields["mentions"]) - set(item.mentions)
+    for k, v in fields.items():
+        setattr(item, k, v)
+    item.version += 1
+    item.edited_at = task.updated_at = now()
+    notify(db, task, added, user.id, "task.comment", "Вас упомянули в комментарии")
+    db.commit()
+    publish_tasks()
+    return {"ok": True}
+
+
+@router.delete("/tasks/{key}/comments/{comment_id}")
+def delete_comment(
+    key: str, comment_id: str, user=Depends(current_user), db: Session = Depends(get_db),
+):
+    task = task_row(db, key, lock=True)
+    item = live_comment(db, task, comment_id, user.id)
+    item.body, item.mentions, item.attachment_ids, item.reactions = "", [], [], {}
+    item.deleted_at = task.updated_at = now()
+    db.commit()
+    publish_tasks()
+    return {"ok": True}
+
+
+class CommentReaction(Input):
+    emoji: str | None
+
+
+@router.put("/tasks/{key}/comments/{comment_id}/reaction")
+def react_to_comment(
+    key: str, comment_id: str, body: CommentReaction,
+    user=Depends(current_user), db: Session = Depends(get_db),
+):
+    # All mutations lock the same task first, including concurrent reactions.
+    task = task_row(db, key, lock=True)
+    item = live_comment(db, task, comment_id)
+    reactions = dict(item.reactions)
+    if body.emoji is None:
+        reactions.pop(user.id, None)
+    elif body.emoji in COMMENT_EMOJI:
+        reactions[user.id] = body.emoji
+    else:
+        raise HTTPException(422, "Выберите реакцию из списка")
+    item.reactions = reactions
     db.commit()
     publish_tasks()
     return {"ok": True}

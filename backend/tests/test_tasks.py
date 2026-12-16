@@ -426,6 +426,93 @@ class TasksAcceptance(unittest.TestCase):
         with SessionLocal() as db:
             self.assertEqual(db.get(Attachment, file.json()["id"]).uploaded_by, self.staff)
 
+    def test_thread_ownership_reply_notification_and_deletion(self):
+        task, _ = self.create()
+        other, _ = self.create()
+        path = "/api/tasks/" + task["code"]
+        url = path + "/comments"
+        with self.session(self.other) as manager:
+            parent = manager.post(url, json={"text": "Question"}).json()["id"]
+            edit = {"text": "Revised", "version": 1}
+            target = url + "/" + parent
+            other_url = "/api/tasks/" + other["code"] + "/comments"
+            self.assertEqual(self.client.patch(target, json=edit).status_code, 403)
+            self.assertEqual(self.client.delete(target).status_code, 403)
+            self.assertEqual(manager.patch(other_url + "/" + parent, json=edit).status_code, 404)
+            self.assertEqual(manager.patch(target, json=edit).status_code, 200)
+            self.assertEqual(manager.patch(target, json=edit).status_code, 409)
+            reply = {"text": "Reply", "parent_id": parent}
+            self.assertEqual(self.staff_client.post(other_url, json=reply).status_code, 404)
+            child = self.staff_client.post(url, json=reply).json()["id"]
+            grandchild = self.client.post(url, json={"parent_id": child, "text": "OK"}).json()["id"]
+            rows = self.client.get(path).json()["comments"]
+            self.assertEqual([r["parent_id"] for r in rows], [None, parent, child])
+            self.assertTrue(rows[0]["edited_at"])
+            self.assertEqual(rows[0]["text"], "Revised")
+            self.assertEqual(manager.get("/api/notifications").json()["unread"], 1)
+            self.assertEqual(manager.delete(target).status_code, 200)
+            self.assertEqual(manager.patch(target, json=edit).status_code, 404)
+            self.assertEqual(self.client.post(url, json=reply).status_code, 404)
+            self.assertEqual(manager.put(target + "/reaction", json={"emoji": "👍"}).status_code, 404)
+            rows = self.client.get(path).json()["comments"]
+            self.assertTrue(rows[0]["deleted"])
+            self.assertEqual(rows[0]["text"], "")
+            self.assertEqual(rows[1]["text"], "Reply")
+            self.assertEqual(self.staff_client.delete(url + "/" + child).status_code, 200)
+            self.assertEqual(len(self.client.get(path).json()["comments"]), 3)
+            self.assertEqual(self.client.delete(url + "/" + grandchild).status_code, 200)
+            self.assertEqual(self.client.get(path).json()["comments"], [])
+
+    def test_comment_files_are_private_and_bound_to_live_comment(self):
+        task, _ = self.create()
+        path = "/api/tasks/" + task["code"]
+        url = path + "/comments"
+        client = self.staff_client
+        files = [
+            client.post("/api/task-uploads", files={"file": (name, b"example")}).json()["id"]
+            for name in ["test.jpg", "test.pdf", "test.xls"]
+        ]
+        self.assertEqual(client.post(url, json={"text": " "}).status_code, 422)
+        self.assertEqual(self.client.post(url, json={"attachment_ids": files}).status_code, 400)
+        item = client.post(url, json={"attachment_ids": files}).json()["id"]
+        target = url + "/" + item
+        row = self.client.get(path).json()["comments"][0]
+        self.assertEqual([a["id"] for a in row["attachments"]], files)
+        self.assertEqual(row["attachments"][0]["mime"], "image/jpeg")
+        self.assertEqual(row["attachments"][1]["mime"], "application/pdf")
+        link = row["attachments"][1]["url"]
+        self.assertEqual(self.client.get(link).content, b"example")
+        anonymous = TestClient(app, base_url=config().public_url)
+        self.addCleanup(anonymous.close)
+        self.assertIn(anonymous.get(link).status_code, (401, 403))
+        self.assertEqual(client.patch(target, json={"text": "Caption", "version": 1}).status_code, 200)
+        self.assertEqual(client.get(link).status_code, 200)
+        self.assertEqual(client.patch(target, json={
+            "text": "Updated", "attachment_ids": [files[0]], "version": 2
+        }).status_code, 200)
+        self.assertEqual(client.get(link).status_code, 404)
+        self.assertEqual(client.delete(target).status_code, 200)
+        self.assertEqual(client.get(row["attachments"][0]["url"]).status_code, 404)
+
+    def test_reactions_are_per_user_and_do_not_reorder_comments(self):
+        task, _ = self.create()
+        path = "/api/tasks/" + task["code"]
+        comment = self.staff_client.post(path + "/comments", json={"text": "Hello"}).json()["id"]
+        url = path + "/comments/" + comment + "/reaction"
+        before = self.client.get(path).json()["comments"][0]
+        self.assertEqual(self.client.put(url, json={"emoji": "invalid"}).status_code, 422)
+        for emoji in ("😊", "🤝", "🤝"):
+            self.assertEqual(self.client.put(url, json={"emoji": emoji}).status_code, 200)
+        self.assertEqual(self.staff_client.put(url, json={"emoji": "👍"}).status_code, 200)
+        row = self.client.get(path).json()["comments"][0]
+        self.assertEqual({r["user_id"]: r["emoji"] for r in row["reactions"]},
+                         {self.admin: "🤝", self.staff: "👍"})
+        self.assertEqual(row["created_at"], before["created_at"])
+        self.assertIsNone(row["edited_at"])
+        self.assertEqual(self.client.put(url, json={"emoji": None}).status_code, 200)
+        remaining = self.client.get(path).json()["comments"][0]["reactions"]
+        self.assertEqual([r["user_id"] for r in remaining], [self.staff])
+
     def test_mentions_notifications_cannot_mark_another_users_notifications(self):
         task, _ = self.create()
         with SessionLocal() as db:

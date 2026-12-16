@@ -166,12 +166,16 @@ function ImageCanvas({ image }: { image: DialogImage }) {
   );
 }
 
+type GallerySource =
+  | { conversationId: string; images?: never }
+  | { images: DialogImage[]; conversationId?: never };
+
 export function ImageViewer({
   conversationId,
+  images: supplied,
   initialImage,
   onClose,
-}: {
-  conversationId: string;
+}: GallerySource & {
   initialImage: DialogImage;
   onClose: () => void;
 }) {
@@ -179,12 +183,13 @@ export function ImageViewer({
   const [activeId, setActiveId] = useState(initialImage.id);
   const gallery = useQuery({
     queryKey: ["conversation-images", conversationId],
+    enabled: !!conversationId,
     queryFn: () =>
       api<DialogImage[]>(`/api/conversations/${conversationId}/images`),
     gcTime: 0,
     refetchInterval: 4 * 60_000, // The file URLs expire after ten minutes.
   });
-  const images = gallery.data ?? [initialImage];
+  const images = supplied ?? gallery.data ?? [initialImage];
   const index = Math.max(
     0,
     images.findIndex((image) => image.id === activeId),
@@ -205,7 +210,7 @@ export function ImageViewer({
     <dialog
       ref={dialog}
       className="crm-image-viewer"
-      aria-label="Изображения диалога"
+      aria-label={supplied ? "Изображения задачи" : "Изображения диалога"}
       onCancel={(event) => {
         event.preventDefault();
         onClose();
@@ -238,7 +243,7 @@ export function ImageViewer({
               <ChevronLeft />
             </button>
             <span aria-live="polite">
-              {gallery.data
+              {supplied || gallery.data
                 ? `${image ? index + 1 : 0} / ${images.length}`
                 : "…"}
             </span>
@@ -269,7 +274,7 @@ export function ImageViewer({
         {image ? (
           <ImageCanvas key={image.id} image={image} />
         ) : (
-          <p role="status">В диалоге нет доступных изображений</p>
+          <p role="status">Нет доступных изображений</p>
         )}
       </div>
     </dialog>

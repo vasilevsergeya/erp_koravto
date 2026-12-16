@@ -1105,6 +1105,10 @@ def download_file(signature: str, db: Session = Depends(get_db), preview: int | 
         attachment_id = file_signer().loads(signature, max_age=600)
     except (BadSignature, SignatureExpired):
         raise HTTPException(404, "Ссылка недействительна") from None
+    return attachment_response(db, attachment_id, preview)
+
+
+def attachment_response(db: Session, attachment_id: str, preview: int | None):
     item = db.get(Attachment, attachment_id)
     if not item:
         raise HTTPException(404, "Файл не найден")
