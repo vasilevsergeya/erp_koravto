@@ -18,7 +18,6 @@ from app.core.db import SessionLocal
 from app.core.security import hash_password, token_hash
 from app.core.settings import invalidate_settings, put_setting
 from app.integrations.openai import AIError, OpenAIAdapter
-from app.integrations.parts import PartsClient
 from app.main import app
 from app.models import (
     AIDraft,
@@ -53,6 +52,7 @@ from app.services.notifications import DeliveryError, deliver_notification, prep
 from app.services.outbox import deliver_message
 from app.services.parts_pricing import FORMULA_KEY
 from app.workers.worker import process_webhook
+from tests.synthetic_mail import mailbox_id
 
 
 def output(value):
@@ -147,7 +147,7 @@ class PolicyTests(unittest.TestCase):
         import httpx
 
         records = []
-        adapter = OpenAIAdapter("synthetic-key", lambda *args: records.append(args))
+        adapter = OpenAIAdapter(uid(), lambda *args: records.append(args))
         response = httpx.Response(401, json={"error": {"message": "sensitive provider payload"}})
         with patch("httpx.AsyncClient.post", AsyncMock(return_value=response)):
             with self.assertRaisesRegex(AIError, "provider_http_401"):
@@ -169,21 +169,20 @@ class AIAcceptance(unittest.TestCase):
                 db.add(
                     User(
                         id=ident,
-                        email=ident + "@example.invalid",
+                        email=mailbox_id(),
                         role=role,
                         password_hash=hash_password(uid()),
                         must_change_password=False,
                     )
                 )
-            customer = Customer(name="Synthetic customer")
+            customer = Customer()
             db.add(customer)
             db.flush()
             c = Conversation(
                 id=self.cid,
                 customer_id=customer.id,
                 channel_id=uid(),
-                chat_id="12025550101",
-                phone="+12025550101",
+                chat_id=uid(),
                 assignee_id=self.user,
             )
             db.add(c)
@@ -204,7 +203,7 @@ class AIAcceptance(unittest.TestCase):
             db.flush()
             self.did = db.scalar(select(AIDraft.id).where(AIDraft.inbound_id == m.id))
             put_setting(db, "ai.config", self.cfg.model_dump(), False, self.user)
-            put_setting(db, "openai.api_key", "synthetic-not-a-real-key", True, self.user)
+            put_setting(db, "openai.api_key", uid(), True, self.user)
             db.commit()
         from app.services.sales_script import activate
         with SessionLocal.begin() as db:
@@ -258,7 +257,7 @@ class AIAcceptance(unittest.TestCase):
         labels=decision(facts=facts,prohibitions=[55] if intent=="return_complaint" else [],
                         parts=kw.get("parts",[]),price_request=kw.get("price_request","none"))
         reply="Please confirm that you would like our manager to check the available shipping options."
-        with patch.object(OpenAIAdapter,"response",AsyncMock(side_effect=[output(labels),output({"text":reply})])):
+        with patch.object(OpenAIAdapter,"response",AsyncMock(side_effect=[output(labels),output({"paragraphs":[reply]})])):
             asyncio.run(process_draft({}, self.did))
         with SessionLocal() as db:
             return db.get(AIDraft, self.did)
@@ -299,7 +298,7 @@ class AIAcceptance(unittest.TestCase):
 
     def test_supplier_quote_is_shown_without_entering_the_outbox(self):
         self.configure(modes={**self.cfg.modes,"availability_price":["auto","auto"]})
-        from tests.sales_acceptance import CASES,fixture
+        from tests.sales_acceptance import CASES, fixture
         _,context,lookup,_=fixture(CASES[57])
         from app.services.sales_drafts import assemble
         async def assemble_test(adapter,cfg,collected,checking):
@@ -644,7 +643,7 @@ class AIAcceptance(unittest.TestCase):
             )
             db.add(old)
             put_setting(db, "smtp.host", "smtp.example.invalid", False, self.user)
-            put_setting(db, "smtp.from_email", "test@example.invalid", False, self.user)
+            put_setting(db, "smtp.from_email", mailbox_id(), False, self.user)
             db.commit()
         invalidate_settings()
         r = self.client.put("/api/me/notifications", json={"email": True})

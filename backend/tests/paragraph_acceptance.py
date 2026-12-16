@@ -9,11 +9,11 @@ from app.services.reply_templates import render
 from app.services.sales_drafts import assemble
 from app.services.supplier_facts import CatalogAnswer, CatalogKind
 from app.services.translations import translate_wire
-from tests.sales_acceptance import CASES, PREVIOUS, ROOT, fixture, new_cards
+from tests.sales_acceptance import CASES, ROOT, approved_cards, fixture
 
 
 def examples():
-    cards = new_cards(PREVIOUS)
+    cards = approved_cards()
     part = CatalogAnswer("865112S000", CatalogKind.AVAILABLE, "120.50", "COVER-FR BUMPER")
     second = CatalogAnswer("0445110126", CatalogKind.NOT_FOUND)
     rows = [[{"part_no": "865112S000", "description": "COVER-FR BUMPER"}],

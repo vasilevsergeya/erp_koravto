@@ -10,15 +10,31 @@ from app.services.ai_config import AIConfig
 from app.services.draft_assembly import features
 from app.services.parts_pricing import DEFAULT_FORMULA
 from app.services.sales_drafts import assemble
+from app.template_data.editions_0027 import DATA, previous_editions
+from app.template_data.editions_0030 import approved_cards, rule_21
 
 ROOT = Path(__file__).resolve().parents[1]
-CASES = json.loads((ROOT / "tests/fixtures/sales_cases_v32.json").read_text())
-from app.template_data.editions_0027 import DATA, new_cards, previous_editions
 
+
+def cases_0030():
+    cases = json.loads((ROOT / "tests/fixtures/sales_cases_v32.json").read_text())
+    for case in cases:
+        # Keep the historical suite immutable. Apply the approved VIN policy here.
+        if case["id"] == 34:
+            case.update(kind="template", codes=["T77"])
+        if case["id"] == 95:
+            case["message"] = "Test contact " + " ".join("0" * n for n in (3, 4, 4)) + ", I need a front bumper"
+    return cases
+
+
+CASES = cases_0030()
 PREVIOUS = previous_editions()
-CARDS = {code: {**card, "version": PREVIOUS[code][0] + 1 if code in PREVIOUS else 1}
-         for code, card in new_cards(PREVIOUS).items() if card["mode"] in ("fact", "base")}
+CARDS = {code: {**card, "version": PREVIOUS[code][0] + (1 if code == "T16" else 2) if code in PREVIOUS else (2 if code <= "T69" else 1)}
+         for code, card in approved_cards().items() if card["mode"] in ("fact", "base")}
 SCRIPT = json.loads((DATA / "sales_script_v1.json").read_text())
+
+
+SCRIPT["general"][20]["rule"] = rule_21()
 
 
 def fixture(case):
@@ -63,7 +79,7 @@ def fixture(case):
                     "scope": "Все вопросы о наклейке на коробке",
                 },
             )
-    rules["general"] = dict(version=1, content={"rules": SCRIPT["general"]})
+    rules["general"] = dict(version=2, content={"rules": SCRIPT["general"]})
     cfg = AIConfig(tracking_enabled=i != 40)
     ctx = dict(
         block=block,
@@ -89,9 +105,9 @@ def fixture(case):
         ]
     if "prior" in case:
         from app.services.reply_templates import render
-        prior = new_cards(PREVIOUS)[case["prior"]]
+        prior = approved_cards()[case["prior"]]
         text = render(prior["code"], prior["body"], dict(tracking="TEST0001", order_no="7001",
-                      part_no="865112S000", amount="120.50", description="COVER-FR BUMPER"), [])
+                      part_no="865112S000", product_link="https://crdi.online/search?q=865112S000", amount="120.50", description="COVER-FR BUMPER"), [])
         ctx["previous"] = [{"role": "out", "kind": "text", "text": text}]
     ctx.update(manual_requested=97 <= i <= 109 and i != 102,
                review_sent=case.get("review_sent", False), client_language=case.get("language", ctx["client_language"]))
@@ -225,11 +241,19 @@ async def run_case(case, adapter):
                         fact["number"] in line and fact["value"] in line
                         for line in r["text"].splitlines()
                     )
-            good &= all(word in r["text"].lower() for word in ("supplier", "confirm", "order"))
+            good &= all(word in r["text"].lower() for word in ("supplier", "order"))
+            if i == 62:
+                good &= "confirm" in r["text"].lower()
+            else:
+                good &= "You can order the available parts on our website" in r["text"]
     if i in (35, 37, 55, 56, 57, 60, 64):
         good &= r.get("manager_note") == "запросить поставщиков: " + queries[0]
-    if i in (36, 37, 55, 56):
-        good &= "FILTER" in r["text"] and {36:"299.00",37:"300.00",55:"100.00",56:"100.00"}[i] in r["text"]
+    if i == 34:
+        good &= bool(queries) and "VIN" in r.get("manager_note", "") and "27.50" in r["text"]
+    if i == 36:
+        good &= "FILTER" in r["text"] and "299.00" not in r["text"]
+    if i in (37, 55, 56):
+        good &= "FILTER" in r["text"] and {37:"300.00",55:"100.00",56:"100.00"}[i] in r["text"]
     if i in (39, 63):
         good &= r.get("supplier_numbers") == queries and r.get("not_found_numbers") == queries
     if i == 60:
@@ -355,26 +379,30 @@ def acceptance_decisions(case, result, numbers):
     listed = [line for line in body.splitlines() if line.startswith("•")]
     if len(listed) != len(numbers):
         return False
-    texts = ("available from our suppliers", "currently not available from Hyundai", "most likely not available",
+    texts = ("available from our suppliers", "currently unavailable from our suppliers", "most likely not available",
              "we need to check availability", "not found in our catalogs, we will check with our suppliers", "we will check the price and availability")
-    if not all(n in line and texts[k-1] in line and ("USD " in line) == (k <= 4)
+    if not all(n in line and texts[k-1] in line and ("USD " in line) == (k in (1,3,4))
                for n, k, line in zip(numbers, kinds, listed, strict=True)):
         return False
     phrases = CARDS["T61"]["body"].splitlines()[-6:]
-    include = (any(k <= 4 for k in kinds), 1 in kinds, bool({3,4,5,6}.intersection(kinds)), 2 in kinds, 5 in kinds, 1 in kinds)
+    include = (any(k in (1,3,4) for k in kinds), 1 in kinds, bool({3,4,5,6}.intersection(kinds)), 2 in kinds, 5 in kinds, 1 in kinds)
     return [line for line in body.splitlines()[body.splitlines().index(listed[-1]) + 1:] if line] == [p for p, yes in zip(phrases, include) if yes]
 
 
-async def run_live():
+async def run_live(*, budget_usd="1", cases=CASES, runner=run_case):
     """Run on a test environment with TEST_OPENAI_API_KEY. Emit only case IDs and counters."""
     import os
     from decimal import Decimal
+
     from app.integrations.openai import AIError, OpenAIAdapter
 
     key = os.environ.get("TEST_OPENAI_API_KEY")
     if not key:
         raise SystemExit("Set TEST_OPENAI_API_KEY in the test environment")
     counters = {"in": 0, "out": 0, "calls": 0}
+    budget = Decimal(budget_usd)
+    if not Decimal(0) < budget <= Decimal(1):
+        raise ValueError("Invalid test budget")
     spent = Decimal(0)
     input_rate, output_rate = Decimal("0.10"), Decimal("0.50")
     million = Decimal(1000000)
@@ -393,7 +421,7 @@ async def run_live():
                 (len(json.dumps(body).encode()) + 256) * input_rate
                 + body["max_output_tokens"] * output_rate
             ) / million
-            if spent + hold > 1:
+            if spent + hold > budget:
                 raise AIError("test_budget")
             spent += hold
             result = await super().request(endpoint, body, purpose)
@@ -413,17 +441,17 @@ async def run_live():
         async def run_one(case):
             async with limit:
                 try:
-                    result = await run_case(case, adapter)
+                    result = await runner(case, adapter)
                 except Exception as exc:
                     result = {"id": case["id"], "pass": False, "error": str(exc) if isinstance(exc, AIError) else type(exc).__name__}
                 print(json.dumps({"run": pass_number, **result}), flush=True)
                 return result
 
-        results = await asyncio.gather(*(run_one(case) for case in CASES))
+        results = await asyncio.gather(*(run_one(case) for case in cases))
         failed = [r["id"] for r in results if not r["pass"]]
         print(
             json.dumps(
-                {"pass_number": pass_number, "cases": len(CASES), "failed_ids": failed, **counters}
+                {"pass_number": pass_number, "cases": len(cases), "failed_ids": failed, "reserved_usd": str(spent), **counters}
             ),
             flush=True,
         )

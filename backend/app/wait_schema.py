@@ -4,7 +4,7 @@ from sqlalchemy import text
 
 from app.core.db import engine
 
-EXPECTED_REVISION = "0029_checkout_shipping"
+EXPECTED_REVISION = "0030_sales_replies"
 
 
 def wait_schema():

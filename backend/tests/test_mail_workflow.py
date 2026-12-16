@@ -9,20 +9,33 @@ from app.api.inbox import MessageInput, enqueue
 from app.core.db import SessionLocal
 from app.integrations.mail_delivery import reply_message, rfc_message_id
 from app.integrations.mail_import import imap_batch
-from app.models import AIDraft, AuditEvent, Conversation, Customer, CustomerIdentity, MailSync, Message, User, now, uid
+from app.models import (
+    AIDraft,
+    AuditEvent,
+    Conversation,
+    Customer,
+    CustomerIdentity,
+    MailSync,
+    Message,
+    User,
+    now,
+    uid,
+)
 from app.services.customers import structure_lock
 from app.services.mail_dialogs import channel_for, channel_links, contact_dialog, import_letter
 from app.services.outbox import deliver_message
+from tests.synthetic_mail import mailbox_id, message_ref
 
 
 class MailReplyTests(unittest.TestCase):
     def test_mime_reply_has_one_recipient_and_one_attachment(self):
-        letter = reply_message("manager@example.test", "buyer@example.test", "<123@example.test>",
-                               {"subject": "Re: Order", "rfc_id": "<parent@x>", "references": "<root@x>"},
+        root, parent = message_ref(), message_ref()
+        letter = reply_message(mailbox_id(), mailbox_id(), message_ref(),
+                               {"subject": "Re: Order", "rfc_id": parent, "references": root},
                                "Текст ответа", ("прайс.pdf", "application/pdf", b"synthetic"))
         self.assertEqual(letter["Subject"], "Re: Order")
-        self.assertEqual(letter["References"], "<root@x> <parent@x>")
-        self.assertEqual(letter["In-Reply-To"], "<parent@x>")
+        self.assertEqual(letter["References"], f"{root} {parent}")
+        self.assertEqual(letter["In-Reply-To"], parent)
         self.assertIsNone(letter["Cc"])
         self.assertEqual(letter.get_body().get_content().strip(), "Текст ответа")
         self.assertEqual(next(letter.iter_attachments()).get_filename(), "прайс.pdf")
@@ -31,7 +44,7 @@ class MailReplyTests(unittest.TestCase):
         client = MagicMock()
         client.search.return_value = []
         info = {b"UIDVALIDITY": 1, b"UIDNEXT": 551}
-        _, state = imap_batch(client, info, "test@example.test", {}, True)
+        _, state = imap_batch(client, info, mailbox_id(), {}, True)
         self.assertEqual((state["high"], state["older"]), (550, 294))
         _, new = imap_batch(client, {**info, b"UIDNEXT": 558}, "", state, True)
         self.assertEqual(new["high"], 557)
@@ -41,18 +54,21 @@ class MailReplyTests(unittest.TestCase):
 @unittest.skipUnless(os.getenv("CRM_INTEGRATION_TEST") == "1", "Needs isolated Postgres and Redis")
 class MailWorkflowTests(unittest.IsolatedAsyncioTestCase):
     async def test_direct_gmail_reply_and_later_inbound(self):
-        mailbox, buyer = "box@example.test", uid() + "@example.test"
+        mailbox, buyer = mailbox_id(), mailbox_id()
         channel = channel_for(mailbox)
         letter = dict(contacts=[{"email": buyer}], text="Mail", unread=True)
-        start = 1794840000000
+        start = 1_794_840_000_000
         with SessionLocal() as db:
             def receive(ident, seconds, sent=False, live=True):
                 import_letter(db, channel, mailbox, dict(letter, provider_id=ident, outgoing=sent,
                               at=start + seconds * 1000), live)
 
+            from app.services.ai import enqueue_draft, latest_inbound
             receive("a0", 0)
             receive("a2", 2)
             dialog = db.scalars(select(Conversation).where(Conversation.chat_id == buyer)).one()
+            self.assertIsNone(db.scalar(select(AIDraft).where(AIDraft.conversation_id == dialog.id)))
+            enqueue_draft(db, latest_inbound(db, dialog.id), manual=True)
             draft = db.scalars(select(AIDraft).where(
                 AIDraft.conversation_id == dialog.id, AIDraft.decision == "pending")).one()
             receive("a1", 1, sent=True)  # Delayed Sent copy, followed by a newer question.
@@ -73,8 +89,8 @@ class MailWorkflowTests(unittest.IsolatedAsyncioTestCase):
     async def test_delayed_gmail_reply_preserves_manual_flag(self):
         from app.services.mail_dialogs import clear_gmail_reply_flag
 
-        channel, buyer = uid(), uid() + "@example.test"
-        letter = dict(contacts=[{"email": buyer}], text="Mail", at=1794840000000, unread=True)
+        channel, buyer = uid(), mailbox_id()
+        letter = dict(contacts=[{"email": buyer}], text="Mail", at=1_794_840_000_000, unread=True)
         with SessionLocal() as db:
             import_letter(db, channel, "", dict(letter, provider_id="a1", outgoing=False), True)
             dialog = db.scalars(select(Conversation).where(Conversation.chat_id == buyer)).one()
@@ -86,9 +102,10 @@ class MailWorkflowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_exact_onec_email_links_separate_cards_in_both_directions(self):
         channel, fingerprint = uid(), uid()
-        buyer = uid() + "@example.test"
-        account = {"email": "primary@example.test", "emails": [" " + buyer.upper() + " "],
-                   "phones": ["0912345678"]}
+        mock_id = str(len(fingerprint))
+        buyer = mailbox_id()
+        account = {"email": mailbox_id(), "emails": [" " + buyer.upper() + " "],
+                   "phones": []}
         with (SessionLocal() as db,
               patch("app.services.mail_dialogs.connected_channel", return_value=channel)):
             mail = contact_dialog(db, channel, {"email": buyer}, now())
@@ -97,8 +114,8 @@ class MailWorkflowTests(unittest.IsolatedAsyncioTestCase):
             db.add(card)
             db.flush()
             wa = Conversation(customer_id=card.id, channel_id=uid(), chat_id=uid(),
-                              chat_type="whatsapp", phone="+886912345678",
-                              onec_phone="886912345678", onec_config=fingerprint,
+                              chat_type="whatsapp", phone="test-" + mock_id,
+                              onec_phone=mock_id, onec_config=fingerprint,
                               onec_checked_at=now(), onec_clients=[account])
             db.add(wa)
             db.flush()
@@ -115,10 +132,10 @@ class MailWorkflowTests(unittest.IsolatedAsyncioTestCase):
             db.flush()
             self.assertEqual(channel_links(db, [mail], fingerprint), {})
             wa.onec_clients = [{"email": buyer.upper()}]
-            wa.onec_phone = "12025550123"
+            wa.onec_phone = str(len(fingerprint) + 1)
             db.flush()
             self.assertEqual(channel_links(db, [mail], fingerprint), {})
-            wa.onec_phone = "886912345678"
+            wa.onec_phone = mock_id
             db.flush()
             self.assertEqual(channel_links(db, [mail], fingerprint)[mail.id][0]["id"], wa.id)
             db.get(CustomerIdentity, mail.customer_identity_id).verified = True
@@ -128,7 +145,7 @@ class MailWorkflowTests(unittest.IsolatedAsyncioTestCase):
     async def test_first_page_commits_checkpoint_with_first_message(self):
         from app.services.mail_dialogs import sync_page
 
-        box, buyer = uid() + "@example.test", uid() + "@example.test"
+        box, buyer = mailbox_id(), mailbox_id()
         gmail = AsyncMock()
         gmail.address.return_value = box
 
@@ -136,7 +153,7 @@ class MailWorkflowTests(unittest.IsolatedAsyncioTestCase):
         async def mailbox(_):
             yield gmail
 
-        letter = dict(contacts=[{"email": buyer}], provider_id="first", at=1710000000000,
+        letter = dict(contacts=[{"email": buyer}], provider_id="first", at=1_710_000_000_000,
                       text="First letter", outgoing=False, unread=False)
         with (patch("app.api.mail.mailbox", mailbox),
               patch("app.services.mail_dialogs.direct_secret", return_value="synthetic"),
@@ -149,10 +166,11 @@ class MailWorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(db.scalar(select(Message.id).where(Message.channel_id == sync.channel_id)))
 
     async def test_import_reply_idempotency_and_sent_echo(self):
-        buyer, mailbox = uid() + "@example.test", "mailbox@example.test"
+        buyer, mailbox = mailbox_id(), mailbox_id()
         channel, token = channel_for(mailbox), uid()
-        letter = dict(contacts=[{"email": buyer, "name": "Buyer"}], provider_id="a1", at=1794840000000,
-                      subject="Order", rfc_id="<parent@example.test>", thread_id="abcd", text="Question",
+        parent_ref = message_ref()
+        letter = dict(contacts=[{"email": buyer}], provider_id="a1", at=1_794_840_000_000,
+                      subject="Order", rfc_id=parent_ref, thread_id="abcd", text="Question",
                       unread=True, outgoing=False, attachments=[], sender={"email": buyer}, recipients=[])
         with SessionLocal() as db:
             structure_lock(db)
@@ -161,11 +179,11 @@ class MailWorkflowTests(unittest.IsolatedAsyncioTestCase):
             dialog = db.scalar(select(Conversation).where(Conversation.chat_id == buyer))
             self.assertEqual(dialog.unread_count, 1)
             received = db.scalar(select(Message).where(Message.conversation_id == dialog.id))
-            user = User(email=uid()+"@example.test", password_hash="unused", role="admin")
+            user = User(email=mailbox_id(), password_hash=uid(), role="admin")
             db.add(user)
             db.flush()
             wa = Conversation(chat_type="whatsapp", customer_id=dialog.customer_id, channel_id="test",
-                              chat_id=uid(), phone="+12025550123")
+                              chat_id=uid())
             db.add(wa)
             db.flush()
             db.add(Message(conversation_id=wa.id, channel_id="test", external_id=uid(), direction="in", author_type="client"))
@@ -184,7 +202,7 @@ class MailWorkflowTests(unittest.IsolatedAsyncioTestCase):
             await deliver_message(ctx, token)
             await deliver_message(ctx, token)
             submit.assert_awaited_once()
-            self.assertEqual(submit.call_args.args[4]["rfc_id"], "<parent@example.test>")
+            self.assertEqual(submit.call_args.args[4]["rfc_id"], parent_ref)
         with SessionLocal() as db:
             structure_lock(db)
             import_letter(db, channel, mailbox, {**letter, "provider_id": "a2", "outgoing": True,
@@ -200,12 +218,13 @@ class MailWorkflowTests(unittest.IsolatedAsyncioTestCase):
 class EmployeeTransferTests(unittest.TestCase):
     def test_requires_replacement_and_preserves_closed_work_on_restore(self):
         from fastapi import HTTPException
+
         from app.api.team_admin import Access, access, assignments
         from app.models import Board, Task, TaskType, now
 
         with SessionLocal() as db:
             admin, leaving, target = [
-                User(email=uid()+"@example.test", role=role, password_hash="unused")
+                User(email=mailbox_id(), role=role, password_hash=uid())
                 for role in ("admin", "manager", "manager")
             ]
             board, kind = Board(name=uid(), position=0, statuses=[]), TaskType(name=uid())

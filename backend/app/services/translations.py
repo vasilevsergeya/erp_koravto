@@ -13,11 +13,11 @@ from app.core.db import SessionLocal
 from app.core.settings import get_setting
 from app.integrations.openai import AIError, OpenAIAdapter, output_json
 from app.models import Conversation, Customer, Message, MessageTranslation, now, uid
-from app.services.reply_templates import has_unfilled
 from app.services.ai_config import settings
 from app.services.catalog_quotes import STOCK_LABELS
 from app.services.dialog_languages import client_language, incoming_enabled, manager_language
 from app.services.outbox import emit
+from app.services.reply_templates import has_unfilled
 
 
 def languages(message, customer):
@@ -226,7 +226,38 @@ def restore_paragraphs(original, translated):
         "\n" if translated.endswith("\n") else "")
 
 
+# Keep the amount and its currency together. In particular Arabic dual forms can
+# otherwise drop the literal "2", and a translated interval can lose its range.
+_CATALOG_VALUES = re.compile(r"(?<![\w/–-])(?:USD [0-9]+\.[0-9]{2}|(?:5–10|2) business days)\b")
+_BUSINESS_DAYS = {
+    "ru": ("5–10 рабочих дней", "2 рабочих дня"),
+    "es": ("5–10 días hábiles", "2 días hábiles"),
+    "ar": ("5–10 أيام عمل", "2 من أيام العمل"),
+}
+
+
+def protect_catalog_values(value, source, target):
+    days = _BUSINESS_DAYS.get(target.split("-")[0])
+    slots: dict[str, str] = {}
+    if source != "en" or not days or "https://crdi.online" not in value or "\n\n" not in value:
+        return value, slots
+    prefix = uuid4().hex[:12]
+
+    def slot(match):
+        key = f"[[{prefix}_{len(slots)}]]"
+        slots[key] = {"5–10 business days": days[0], "2 business days": days[1]}.get(match[0], match[0])
+        return key
+
+    return _CATALOG_VALUES.sub(slot, value), slots
+
+
 async def translate_wire(adapter,model,value,source,target):
+    value, slots = protect_catalog_values(value, source, target)
+    preserve = (
+        "Each placeholder represents a complete price or duration including its unit. "
+        "Keep these placeholders in the same order. Do not add a unit, currency or amount beside them. "
+        if slots else ""
+    )
     response = await adapter.request(
         "responses",
         {
@@ -241,7 +272,7 @@ async def translate_wire(adapter,model,value,source,target):
                 "Do not replace numbers with spelled-out words or words with digits. Keep a number with "
                 "its meaning. 'Won' alongside a price means Korean won (KRW). Translate units naturally. "
                 "Copy each [[...]] placeholder exactly once. Keep each price with its item and its currency. "
-                "If already in the target language, preserve it. Never add explanations."
+                "If already in the target language, preserve it. Never add explanations." + preserve
             ),
             "input": [{"role": "user", "content": value}],
             "max_output_tokens": 16000,
@@ -266,7 +297,14 @@ async def translate_wire(adapter,model,value,source,target):
     translated = output_json(response.get("output", [])).get("text")
     if not isinstance(translated, str) or not translated.strip() or len(translated) > 10000:
         raise AIError("invalid_translation")
-    return restore_paragraphs(value, translated)
+    translated = restore_paragraphs(value, translated)
+    if slots:
+        positions = [translated.find(marker) for marker in slots]
+        if positions != sorted(positions) or any(translated.count(marker) != 1 for marker in slots):
+            raise AIError("invalid_translation")
+        for marker, literal in slots.items():
+            translated = translated.replace(marker, literal)
+    return translated
 
 
 async def translate_one():

@@ -29,7 +29,8 @@ UNITS = {
     "AUD": r"AUD|AU\$",
     "percent": r"%|per\s+cent|percent(?:age)?|pour\s+cent|por\s+ciento|процент(?:ов|а|ы)?",
     "digits": r"digits?|chiffres?|d[ií]gitos?|значн[а-яё]*|цифр[а-яё]*",
-    "days": r"days?|jours?|d[ií]as?|день|дня|дней|дневн[а-яё]*|сут(?:ки|ок)",
+    "days": (r"(?:business\s+)?days?|jours?|d[ií]as?|(?:рабоч(?:их|ие|его|ий)\s+)?(?:день|дня|дней)|"
+             r"дневн[а-яё]*|сут(?:ки|ок)|(?:من\s+)?أيام(?:\s+العمل)?|يوم(?:ين|ًا|اً)?"),
     "weeks": r"weeks?|semaines?|semanas?|недел(?:ь|и|я|ю)",
     "hours": r"hours?|heures?|horas?|час(?:ов|а|ы)?",
 }

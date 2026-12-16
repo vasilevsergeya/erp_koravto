@@ -9,10 +9,10 @@ from sqlalchemy.orm import Session
 from app.api.auth import admin_user, current_user
 from app.core.db import get_db
 from app.integrations.openai import AIError
-from app.services.translations import translate_text
 from app.models import AuditEvent, Conversation, Customer, QuickReply, QuickReplyRevision
 from app.services.outbox import emit
 from app.services.reply_templates import BRACKET, UNFILLED, import_templates, layout, render
+from app.services.translations import translate_text
 
 router = APIRouter(prefix="/api/reply-templates", tags=["reply templates"])
 
@@ -83,7 +83,7 @@ def history(code: str, user=Depends(admin_user), db: Session = Depends(get_db)):
 
 def publish(code, row, data, user, db):
     record = data.model_dump(mode="json", exclude={"version"})
-    if record["mode"] != "fact":
+    if record["mode"] != "fact" and code != "T70":
         record["manager_note"] = ""
     record.update(code=code, body=record["body"].replace("\r\n", "\n").rstrip("\n") + "\n")
     try:
@@ -147,16 +147,23 @@ async def fill(code: str, data: RenderInput, user=Depends(current_user), db: Ses
     if not conversation:
         raise HTTPException(404, "Диалог не найден")
     customer = db.get(Customer, conversation.customer_id) if conversation.customer_id else None
+    values = data.values.copy()
+    body = revision.snapshot["body"]
+    revision_number = revision.version
+    name = customer.name if customer and customer.name_manual else ""
+    sender_name, user_id = user.name, user.id
+    db.rollback()
     try:
-        result = render(code, revision.snapshot["body"], data.values, data.groups,
-                        customer.name if customer and customer.name_manual else "", user.name)
+        if code in ("T33", "T77") and "[PRODUCT LINK]" in body:
+            from app.services.reply_templates import value_for
+            from app.services.site_prices import quick_link
+            values["product_link"] = await quick_link(value_for("part_no", values))
+        result = render(code, body, values, data.groups, name, sender_name)
         if len(result) > 10000:
             raise ValueError("Текст превышает лимит сообщения")
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     from app.services.translation_values import render_proof
-    revision_number = revision.version
-    db.rollback()
     if data.language != "en":
         try:
             translated = await translate_text(result, "en", data.language)
@@ -166,5 +173,5 @@ async def fill(code: str, data: RenderInput, user=Depends(current_user), db: Ses
         if UNFILLED.search(translated) or changed(result, translated):
             raise HTTPException(422, {"code":"translation_values", "source":result, "translation":translated})
         result = translated
-    proof = render_proof(user.id, data.conversation_id, code, revision_number, result)
+    proof = render_proof(user_id, data.conversation_id, code, revision_number, result)
     return {"text": result, "language": data.language, "template_proof": proof}

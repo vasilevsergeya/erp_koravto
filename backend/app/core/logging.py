@@ -27,6 +27,9 @@ class SafeJSONFormatter(logging.Formatter):
             value = getattr(record, key, None)
             if value is not None:
                 output[key] = value
+        if event == "catalog.price_mismatch" and record.name == "crm":
+            for key in ("part_number", "catalog_usd", "site_usd"):
+                output[key] = getattr(record, key, None)
         return json.dumps(output, ensure_ascii=False)
 
 

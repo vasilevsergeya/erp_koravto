@@ -47,6 +47,8 @@ class AIConfig(BaseModel):
     catalog_year_limit: int = Field(2012, ge=1900, le=2100)
     catalog_price_limit: float = Field(300, gt=0, allow_inf_nan=False)
     catalog_ttl_hours: int = Field(48, ge=1, le=720)
+    auto_prepare_email: bool = False
+    use_higher_site_price: bool = False
     auto_prepare_thanks: bool = False
     confirm_draft_value_changes: bool = True
     tracking_enabled: bool = True

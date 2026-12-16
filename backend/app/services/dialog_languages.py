@@ -6,6 +6,8 @@ from typing import Annotated
 from fastapi import HTTPException
 from pydantic import Field
 
+from app.services.reply_text import site_text
+
 Language = Annotated[str, Field(pattern=r"^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$")]
 
 
@@ -89,7 +91,7 @@ def text_language(body):
     from langdetect import DetectorFactory, detect_langs
     from langdetect.lang_detect_exception import LangDetectException
 
-    clean = NON_WORD_REFERENCE.sub(" ", (body or "")[:4000]).casefold()
+    clean = NON_WORD_REFERENCE.sub(" ", site_text(body or "")[1][:4000]).casefold()
     words = [w for w in re.findall(r"[^\W\d_]+", clean) if w not in VEHICLE_WORDS]
     if not words:
         return None
@@ -124,33 +126,46 @@ def text_language(body):
     return lang if lang in SUPPORTED_LANGUAGES else None
 
 
-def remember_first_language(db, conversation, message):
-    """Claim the first live text in the same transaction as the inbound message."""
-    from sqlalchemy import update
-    from app.models import Customer, now
+def profile_language(body):
+    if not body:
+        return None
+    clean = NON_WORD_REFERENCE.sub(" ", site_text(body)[1])
+    if sum(c.isalpha() for c in clean) < 15:
+        return None
+    return text_language(clean)
 
-    if (
-        not conversation.customer_id
-        or message.deleted
-        or message.is_private_note
-        or message.kind in ("geo", "vcard")
-    ):
+
+def remember_first_language(db, conversation, message):
+    """First suitable text, then two consecutive confident texts in another language."""
+    from sqlalchemy import select
+
+    from app.models import Conversation, Customer, Message, now
+
+    if (not conversation.customer_id or message.deleted or message.is_private_note
+            or message.kind in ("geo", "vcard") or not message.body):
         return
-    customer = db.get(Customer, conversation.customer_id)
-    if not customer or customer.language_origin != "default":
+    code = profile_language(message.body)
+    if not code:
         return
-    code = text_language(message.body)
-    if code:
-        db.execute(
-            update(Customer)
-            .where(Customer.id == customer.id, Customer.language_origin == "default")
-            .values(
-                language=code,
-                language_origin="detected",
-                version=Customer.version + 1,
-                updated_at=now(),
-            )
-        )
+    customer = db.scalar(select(Customer).where(Customer.id == conversation.customer_id)
+                         .with_for_update().execution_options(populate_existing=True))
+    if not customer or customer.translation_client_language not in ("auto", ""):
+        return
+    if customer.language_origin != "default":
+        if customer.language == code:
+            return
+        recent = db.execute(select(Message.id, Message.body).join(Conversation)
+            .where(Conversation.customer_id == customer.id, Message.direction == "in",
+                   ~Message.deleted, ~Message.is_private_note, Message.body != "",
+                   ~Message.kind.in_(["geo","vcard"]))
+            .order_by(Message.timeline_at.desc(),Message.created_at.desc(),Message.id.desc())
+            .limit(2)).all()
+        if len(recent) != 2 or recent[0].id != message.id or profile_language(recent[1].body) != code:
+            return
+    customer.language = code
+    customer.language_origin = "detected"
+    customer.version += 1
+    customer.updated_at = now()
 
 
 def source_for_send(body, declared, target, choice):
