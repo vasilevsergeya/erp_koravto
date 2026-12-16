@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from app.api import nomenclature, onec_orders
 from app.api.auth import current_user
 from app.api.onec_orders import DB, order_reader
+from app.services.onec_suppliers import fetch_suppliers
 from app.services.supply_excel import supply_excel
 
 router = APIRouter(prefix="/api/procurement", dependencies=[Depends(order_reader)])
@@ -99,7 +100,7 @@ def suppliers(db: DB):
     result = rows(
         db,
         """
-        SELECT s.id,s.version,s.name,s.details,count(DISTINCT r.id) requests,
+        SELECT s.id,s.version,s.name,s.onec_id,s.details,count(DISTINCT r.id) requests,
                coalesce(sum(l.received * l.price),0) received_value,
                count(*) filter (where l.received>0 and l.price is null) unpriced
         FROM supply_supplier s
@@ -110,6 +111,46 @@ def suppliers(db: DB):
     )
     defaults = rows(db, "SELECT buyer,phone FROM supply_defaults")
     return {"items": result, "defaults": defaults[0] if defaults else {}}
+
+
+@router.post("/suppliers/refresh")
+def refresh_suppliers(db: DB, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        current = fetch_suppliers(db)
+    except HTTPException as error:
+        # Keep local records and existing requests usable during an outage.
+        return {**suppliers(db), "onec_error": error.detail}
+
+    if current:
+        # Only the key and label are needed for historical requests. A stable
+        # ordering prevents concurrent refreshes from locking in opposite order.
+        db.execute(
+            text("""
+                WITH incoming AS (
+                    SELECT id, name FROM jsonb_to_recordset(CAST(:batch AS jsonb))
+                        AS v(id uuid, name text)
+                )
+                INSERT INTO supply_supplier (onec_id, name, details)
+                SELECT i.id, i.name, CAST(:defaults AS jsonb)
+                FROM incoming i LEFT JOIN supply_supplier s ON s.onec_id=i.id
+                WHERE s.name IS DISTINCT FROM i.name ORDER BY i.id
+                ON CONFLICT (onec_id) DO UPDATE SET name=excluded.name,
+                    version=supply_supplier.version+1
+                WHERE supply_supplier.name IS DISTINCT FROM excluded.name
+            """),
+            {
+                "batch": json.dumps([{"id": str(v.id), "name": v.label} for v in current.values()]),
+                "defaults": Supplier(name="_").model_dump_json(exclude={"version", "name"}),
+            },
+        )
+    result = suppliers(db)
+    for item in result["items"]:
+        entry = current.get(item["onec_id"])
+        if entry:
+            item["onec"] = entry.model_dump(exclude={"id", "name"})
+    db.commit()
+    return result
 
 
 @router.post("/suppliers")
@@ -125,9 +166,14 @@ def save_supplier(body: Supplier, db: DB, supplier_id: int | None = None):
             )
         else:
             old = one(
-                db, "SELECT version FROM supply_supplier WHERE id=:id FOR UPDATE", id=supplier_id
+                db,
+                "SELECT version,onec_id,name FROM supply_supplier WHERE id=:id FOR UPDATE",
+                id=supplier_id,
             )
             check_version(old, body.version)
+            if old["onec_id"]:
+                if body.name != old["name"][:120].strip() or body.phone or body.address or body.contact:
+                    raise HTTPException(409, "Название и контакты поставщика изменяются в 1С.")
             result = one(
                 db,
                 """UPDATE supply_supplier SET name=:name, details=CAST(:details AS jsonb),

@@ -36,13 +36,27 @@ type Vendor = {
   id: number;
   version: number;
   name: string;
+  onec_id: string | null;
+  onec?: {
+    code: string;
+    first_name: string;
+    last_name: string;
+    address1: string;
+    phones: string[];
+    notes: string;
+  };
   details: typeof emptySupplier;
   requests: number;
   received_value: number;
   unpriced: number;
 };
 type Header = { buyer: string; phone: string; brand: string; vendor: string };
-type Directory = { items: Vendor[]; defaults: Partial<Header> };
+type Directory = {
+  items: Vendor[];
+  defaults: Partial<Header>;
+  onec_error?: string;
+};
+const selectable = (v: Vendor) => !v.onec_id || !!v.onec;
 type Totals = {
   asked: number;
   promised: number;
@@ -175,6 +189,7 @@ function VendorEdit({
   onSave: (id: number) => void;
 }) {
   const { busy, run, error } = useAction();
+  const linked = !!vendor?.onec_id;
   const values = vendor?.details || emptySupplier;
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -222,7 +237,13 @@ function VendorEdit({
     <Modal
       opened
       onClose={onClose}
-      title={vendor ? "Изменить поставщика" : "Новый поставщик"}
+      title={
+        linked
+          ? "Условия закупки в ERP"
+          : vendor
+            ? "Изменить поставщика"
+            : "Новый поставщик"
+      }
       size="lg"
       centered
     >
@@ -232,7 +253,8 @@ function VendorEdit({
             <input
               required
               name="name"
-              defaultValue={vendor?.name}
+              readOnly={linked}
+              defaultValue={vendor?.name.slice(0, 120)}
               maxLength={120}
             />
           </Field>
@@ -244,9 +266,13 @@ function VendorEdit({
           ])}
           {field("brand", "Марка для Excel")}
           {field("city", "Город")}
-          {field("contact", "Контактное лицо")}
-          {field("phone", "Телефон")}
-          {field("address", "Адрес")}
+          {!linked && (
+            <>
+              {field("contact", "Контактное лицо")}
+              {field("phone", "Телефон")}
+              {field("address", "Адрес")}
+            </>
+          )}
           {field("method", "Условия расчёта", [
             "По счёту",
             "Аванс",
@@ -285,82 +311,180 @@ function VendorList({
   items,
   open,
   create,
+  refresh,
+  loading,
 }: {
   items: Vendor[];
   open: (id: number) => void;
   create: () => void;
+  refresh: () => void;
+  loading: boolean;
 }) {
   const [q, setQ] = useState("");
-  const found = items.filter((v) =>
-    [
+  const [local, setLocal] = useState(false);
+  const [page, setPage] = useState(0);
+  const directory = items.filter((v) => (local ? !v.onec_id : !!v.onec));
+  const query = q.trim().toLowerCase();
+  const digits = /^[+()\d.\s-]+$/.test(query) ? query.replace(/\D/g, "") : "";
+  const found = directory.filter((v) => {
+    const data = v.onec;
+    const phones = data?.phones ?? [v.details.phone];
+    const fields = [
       v.name,
-      v.details.contact,
-      v.details.phone,
       v.details.brand,
       v.details.city,
       v.details.kind,
-    ]
-      .join(" ")
-      .toLowerCase()
-      .includes(q.trim().toLowerCase()),
-  );
+      v.details.contact,
+      v.details.address,
+      data?.code,
+      data?.first_name,
+      data?.last_name,
+      data?.address1,
+      data?.notes,
+      ...phones,
+    ];
+    return (
+      fields.join(" ").toLowerCase().includes(query) ||
+      (digits &&
+        phones.some((phone) => phone.replace(/\D/g, "").includes(digits)))
+    );
+  });
+  const pageSize = 50;
+  const last = Math.max(0, Math.ceil(found.length / pageSize) - 1);
+  const current = Math.min(page, last);
   return (
     <>
       <div className="pr-tools">
+        <select
+          aria-label="Источник поставщиков"
+          value={local ? "erp" : "onec"}
+          onChange={(e) => {
+            setLocal(e.target.value === "erp");
+            setPage(0);
+            setQ("");
+          }}
+        >
+          <option value="onec">Поставщики из 1С</option>
+          <option value="erp">Добавленные в ERP</option>
+        </select>
         <input
           type="search"
-          placeholder="Название, город, телефон или марка"
+          aria-label="Поиск поставщика"
+          placeholder={
+            local
+              ? "Название, город, телефон или марка"
+              : "Имя, фамилия, адрес, телефон или заметки"
+          }
           value={q}
-          onChange={(e) => setQ(e.target.value)}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setPage(0);
+          }}
         />
-        <Button leftSection={<Plus size={16} />} onClick={create}>
-          Новый поставщик
+        <small>
+          {found.length} из {directory.length}
+        </small>
+        <Button
+          variant="default"
+          leftSection={<RefreshCw size={15} />}
+          loading={loading}
+          onClick={refresh}
+        >
+          Обновить
         </Button>
+        {local && (
+          <Button leftSection={<Plus size={16} />} onClick={create}>
+            Новый поставщик
+          </Button>
+        )}
       </div>
       <div className="pr-card pr-scroll">
-        <table>
+        <table className="pr-suppliers">
           <thead>
             <tr>
               <th>Поставщик</th>
-              <th>Марка</th>
-              <th>Город</th>
-              <th>Контакт / телефон</th>
-              <th>Оплата</th>
+              {(local
+                ? ["Марка", "Город", "Контакт / телефон", "Оплата"]
+                : ["First name", "Last name", "Address1", "Телефон", "Заметки"]
+              ).map((title) => (
+                <th key={title}>{title}</th>
+              ))}
               <th>Заявок</th>
             </tr>
           </thead>
           <tbody>
-            {found.map((v) => (
-              <tr key={v.id}>
-                <td>
-                  <button className="pr-link" onClick={() => open(v.id)}>
-                    {v.name}
-                  </button>
-                  <small>{v.details.kind}</small>
-                </td>
-                <td>{v.details.brand || "—"}</td>
-                <td>{v.details.city || "—"}</td>
-                <td>
-                  {v.details.contact}
-                  <small>{v.details.phone || "—"}</small>
-                </td>
-                <td>
-                  {v.details.method}
-                  <small>{v.details.pay}</small>
-                </td>
-                <td>{v.requests}</td>
-              </tr>
-            ))}
+            {found
+              .slice(current * pageSize, (current + 1) * pageSize)
+              .map((v) => (
+                <tr key={v.id}>
+                  <td>
+                    <button className="pr-link" onClick={() => open(v.id)}>
+                      {v.name}
+                    </button>
+                    <small>{v.onec?.code ?? v.details.kind}</small>
+                  </td>
+                  {v.onec ? (
+                    <>
+                      <td>{v.onec.first_name || "—"}</td>
+                      <td>{v.onec.last_name || "—"}</td>
+                      <td className="pr-address">{v.onec.address1 || "—"}</td>
+                      <td className="pr-phones">
+                        {v.onec.phones.join("\n") || "—"}
+                      </td>
+                      <td className="pr-notes">{v.onec.notes || "—"}</td>
+                    </>
+                  ) : (
+                    <>
+                      <td>{v.details.brand || "—"}</td>
+                      <td>{v.details.city || "—"}</td>
+                      <td>
+                        {v.details.contact}
+                        <small>{v.details.phone || "—"}</small>
+                      </td>
+                      <td>
+                        {v.details.method}
+                        <small>{v.details.pay}</small>
+                      </td>
+                    </>
+                  )}
+                  <td>{v.requests}</td>
+                </tr>
+              ))}
           </tbody>
         </table>
         {!found.length && (
           <p>
-            {items.length
+            {directory.length
               ? "Нет совпадений"
-              : "Добавьте первого поставщика, чтобы создать заявку."}
+              : local
+                ? "В ERP пока нет местных записей."
+                : "Список поставщиков из 1С пуст."}
           </p>
         )}
       </div>
+      {last > 0 && (
+        <div className="pr-tools">
+          <Button
+            size="xs"
+            variant="default"
+            disabled={!current}
+            onClick={() => setPage(current - 1)}
+          >
+            Назад
+          </Button>
+          <span>
+            {current + 1} из {last + 1}
+          </span>
+          <Button
+            size="xs"
+            variant="default"
+            disabled={current >= last}
+            onClick={() => setPage(current + 1)}
+          >
+            Далее
+          </Button>
+        </div>
+      )}
     </>
   );
 }
@@ -371,16 +495,20 @@ function VendorInfo({ vendor: v, edit }: { vendor: Vendor; edit: () => void }) {
       <div className="pr-tools">
         <h3>{v.name}</h3>
         <Button size="xs" variant="default" onClick={edit}>
-          Изменить поставщика
+          {v.onec_id ? "Условия закупки в ERP" : "Изменить поставщика"}
         </Button>
       </div>
       <div className="pr-stats">
         {[
           ["Тип", d.kind],
           ["Марка", d.brand],
-          ["Адрес", [d.city, d.address].filter(Boolean).join(", ")],
-          ["Контакт", [d.contact, d.phone].filter(Boolean).join(" · ")],
-          ["Оплата", d.method + " · " + d.pay],
+          ...(v.onec_id
+            ? [["Город", d.city]]
+            : [
+                ["Адрес", [d.city, d.address].filter(Boolean).join(", ")],
+                ["Контакт", [d.contact, d.phone].filter(Boolean).join(" · ")],
+              ]),
+          ["Оплата", [d.method, d.pay].filter(Boolean).join(" · ")],
         ].map(([k, val]) => (
           <div key={k}>
             <small>{k}</small>
@@ -388,6 +516,25 @@ function VendorInfo({ vendor: v, edit }: { vendor: Vendor; edit: () => void }) {
           </div>
         ))}
       </div>
+      {v.onec && (
+        <>
+          <h4>Данные из 1С · {v.onec.code}</h4>
+          <div className="pr-stats pr-source">
+            {[
+              ["First name", v.onec.first_name],
+              ["Last name", v.onec.last_name],
+              ["Address1", v.onec.address1],
+              ["Телефон", v.onec.phones.join("\n")],
+              ["Заметки", v.onec.notes],
+            ].map(([label, value]) => (
+              <div key={label}>
+                <small>{label}</small>
+                {value || "—"}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
       <details>
         <summary>Взаиморасчёты</summary>
         <div className="pr-stats">
@@ -982,7 +1129,7 @@ function Editor({
   cancel: () => void;
 }) {
   const [sid, setSid] = useState(
-    doc?.supplier_id || vendor?.id || dir.items[0]?.id,
+    doc?.supplier_id || vendor?.id || dir.items.find(selectable)?.id || 0,
   );
   const supplier = dir.items.find((v) => v.id === sid);
   const [chosen, setChosen] = useState<SelectionMap>(
@@ -991,7 +1138,9 @@ function Editor({
   const [brand, setBrand] = useState(
     doc?.header.brand || supplier?.details.brand || "",
   );
-  const [name, setName] = useState(doc?.header.vendor || supplier?.name || "");
+  const [name, setName] = useState(
+    doc?.header.vendor || supplier?.name.slice(0, 120) || "",
+  );
   const { error, busy, run } = useAction();
   const selected = Array.from(chosen.values());
   const submit = (e: FormEvent<HTMLFormElement>) => {
@@ -1046,14 +1195,21 @@ function Editor({
                 setSid(value);
                 const s = dir.items.find((v) => v.id === value);
                 setBrand(s?.details.brand || "");
-                setName(s?.name || "");
+                setName(s?.name.slice(0, 120) || "");
               }}
             >
-              {dir.items.map((v) => (
-                <option value={v.id} key={v.id}>
-                  {v.name}
-                </option>
-              ))}
+              {dir.items
+                .filter((v) => selectable(v) || v.id === sid)
+                .map((v) => (
+                  <option value={v.id} key={v.id}>
+                    {v.name}
+                    {v.onec?.code
+                      ? " · " + v.onec.code
+                      : v.onec_id
+                        ? " · нет в списке 1С"
+                        : " · ERP"}
+                  </option>
+                ))}
             </select>
           </Field>
           <Field label="Дата заявки">
@@ -1403,7 +1559,8 @@ export function Procurement({
     [editing, setEditing] = useState(false);
   const vendors = useQuery({
     queryKey: ["supply", "suppliers", user.id],
-    queryFn: () => api<Directory>(root + "/suppliers"),
+    queryFn: () => api<Directory>(root + "/suppliers/refresh", "POST"),
+    refetchOnWindowFocus: false,
     retry: false,
     gcTime: 0,
   });
@@ -1424,7 +1581,7 @@ export function Procurement({
     setEditing(false);
   };
   const start = () => {
-    if (!vendors.data?.items.length) {
+    if (!vendors.data?.items.some(selectable)) {
       setEditVendor(true);
       return;
     }
@@ -1433,7 +1590,15 @@ export function Procurement({
   const doc = request.data;
   if (!vendors.data)
     return vendors.error ? (
-      <Notice error={vendors.error} />
+      <div className="pr">
+        <Notice error={vendors.error} />
+        <Button
+          onClick={() => void vendors.refetch()}
+          loading={vendors.isFetching}
+        >
+          Повторить
+        </Button>
+      </div>
     ) : (
       <Loader size="sm" />
     );
@@ -1453,6 +1618,24 @@ export function Procurement({
     );
   return (
     <div className="pr">
+      <Notice error={vendors.error} />
+      {dir.onec_error && (
+        <Alert color="orange" role="alert">
+          {dir.onec_error}{" "}
+          {directory && !vendor ? (
+            ""
+          ) : (
+            <Button
+              size="xs"
+              variant="subtle"
+              loading={vendors.isFetching}
+              onClick={() => void vendors.refetch()}
+            >
+              Повторить
+            </Button>
+          )}
+        </Alert>
+      )}
       {editing ? (
         <Editor
           {...{ user, dir, vendor, doc }}
@@ -1475,6 +1658,8 @@ export function Procurement({
       ) : directory && !vendor ? (
         <VendorList
           items={dir.items}
+          loading={vendors.isFetching}
+          refresh={() => void vendors.refetch()}
           open={setVendorId}
           create={() => setEditVendor(true)}
         />
@@ -1494,10 +1679,10 @@ export function Procurement({
               <VendorInfo vendor={vendor} edit={() => setEditVendor(true)} />
             </>
           )}
-          {!dir.items.length && (
+          {!dir.items.some(selectable) && !dir.onec_error && (
             <Alert>
-              Для первой заявки добавьте поставщика. Его название и марка
-              подставятся в Excel.
+              Добавьте поставщика в 1С или создайте его в ERP при оформлении
+              заявки.
             </Alert>
           )}
           <RequestList

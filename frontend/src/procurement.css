@@ -281,3 +281,32 @@
     min-width: 150px;
   }
 }
+.pr .pr-suppliers td {
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  min-width: 90px;
+}
+.pr .pr-suppliers td:first-child {
+  min-width: 145px;
+}
+.pr .pr-suppliers td:last-child {
+  min-width: 60px;
+}
+.pr .pr-suppliers .pr-address,
+.pr .pr-suppliers .pr-notes {
+  white-space: pre-wrap;
+  min-width: 165px;
+  max-width: 320px;
+}
+.pr .pr-suppliers .pr-phones,
+.pr .pr-source {
+  white-space: pre-line;
+}
+.pr .pr-suppliers .pr-phones {
+  min-width: 135px;
+}
+.pr .pr-suppliers .pr-link {
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
