@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
+import { EmsFee, type PostalFee } from "./EmsFee";
 import "./ems.css";
 
 type Address = {
@@ -73,6 +74,7 @@ type Invoice = {
   carrier: string;
   demo: boolean;
   blocked: string[];
+  current_tracking?: string;
   issues: string[];
   revision: string;
   region_source?: "onec" | "geonames" | "empty" | "manual" | "pending";
@@ -86,7 +88,13 @@ type Config = {
   missing: string[];
   configured?: Record<string, boolean>;
 };
-type Doc = {
+type Doc = PostalFee & {
+  reservation?: string;
+  previous_id?: string;
+  replaced_by?: string;
+  country?: string;
+  invoice_id?: string;
+  channel?: string;
   id: string;
   reference?: string;
   existing?: boolean;
@@ -102,6 +110,12 @@ type Doc = {
   issues?: string[];
 };
 const endpoint = "/api/ems";
+const regionNames = new Intl.DisplayNames(["ru"], { type: "region", fallback: "none" });
+function countryName(code: string) {
+  const iso = code.trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(iso) ? regionNames.of(iso) || "" : "";
+}
+const countryText = (code: string) => [countryName(code), code].filter(Boolean).join(" · ");
 const demo = "00000000-0000-4000-8000-000000000001";
 const labels: Record<keyof Sender, string> = {
   name: "Имя или компания",
@@ -129,7 +143,7 @@ const states: Record<string, string> = {
 const usd = (cents: number) => (cents / 100).toFixed(2) + " USD";
 
 type IssueMode = Config["mode"];
-type Request = { mode: IssueMode };
+type Request = { mode: IssueMode; previous?: Doc };
 
 function ShippingDialog({ request, invoice, close, submit }: {
   request: Request;
@@ -139,7 +153,9 @@ function ShippingDialog({ request, invoice, close, submit }: {
 }) {
   const dev = request.mode === "dev";
   const live = request.mode === "production";
-  const source = invoice.parcel;
+  const { previous } = request;
+  const [accepted, setAccepted] = useState(false);
+  const source = previous?.options ?? invoice.parcel;
   const number = invoice.number;
   const [service, setService] = useState(source?.service ?? "31");
   const [category, setCategory] = useState(source?.category ?? "Sample");
@@ -187,16 +203,23 @@ function ShippingDialog({ request, invoice, close, submit }: {
         <Text size="sm" fw={500} c="teal.9">요금후납 · Постоплата по договору</Text>
         {live ? (
           <Alert color="orange" title="Реальная заявка на забор посылки">
+            <Text size="sm" fw={700} mb="xs">
+              {previous ? "Перевыпустить квитанцию с новым треком?" : "Оформить квитанцию в Korea Post?"}
+            </Text>
             <Text size="sm" fw={600}>
               {service === "32" ? "EMS Premium" : "EMS"} · {category} · {invoice.parcel.gross} г
             </Text>
             <Text size="sm">
-              {invoice.parcel.recipient.name} · {invoice.parcel.recipient.city} · {invoice.parcel.country}
+              {invoice.parcel.recipient.name} · {invoice.parcel.recipient.city} · {countryText(invoice.parcel.country)}
             </Text>
             <Text size="sm" mt="xs">
               Проверьте адрес, тип вложения, описание и код HS. После подтверждения
               Korea Post получит данные отправителя, получателя и товаров.
             </Text>
+            {previous && <Text size="sm" mt="xs" fw={600}>
+              Korea Post получит ещё одну заявку на забор. Новый трек станет основным в ERP
+              и заменит {previous.tracking} в 1С. Старая заявка не отменится.
+            </Text>}
           </Alert>
         ) : (
           <Alert color="orange">
@@ -204,14 +227,16 @@ function ShippingDialog({ request, invoice, close, submit }: {
             товаров и выбранные параметры. Реальная отправка не создаётся.
           </Alert>
         )}
+        {previous && <Checkbox checked={accepted} onChange={(e) => setAccepted(e.currentTarget.checked)}
+          label="Подтверждаю новую заявку. Прежняя заявка останется действующей." />}
         <Group justify="flex-end" gap="xs">
           <Button variant="default" onClick={close}>Отмена</Button>
-          <Button disabled={invalid || demoExport} onClick={() => submit({
+          <Button disabled={invalid || demoExport || (!!previous && !accepted)} onClick={() => submit({
             service, category, export_required: required,
             export_number: standardExport ? declaration : "",
             export_split: standardExport && split,
           })}>
-            {live ? "Зарегистрировать в Korea Post" : "Передать в тестовый API"}
+            {previous ? "Получить новый трек" : live ? "Зарегистрировать в Korea Post" : "Передать в тестовый API"}
           </Button>
         </Group>
       </Stack>
@@ -287,9 +312,20 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
       setBusy(false);
     }
   };
+  const [offset, setOffset] = useState<number | null>(null);
   const recent = async (id?: string) => {
     const list = await api<Doc[]>(documentsPath(invoiceId ?? id));
     setDocs(list.filter((d) => d.mode !== "preview"));
+    setOffset(list.length === 20 ? 20 : null);
+  };
+  const more = async () => {
+    if (!offset) return;
+    const list = await api<Doc[]>(documentsPath() + "?offset=" + offset);
+    setDocs((previous) => [
+      ...previous,
+      ...list.filter((d) => d.mode !== "preview" && !previous.some((row) => row.id === d.id)),
+    ]);
+    setOffset(list.length === 20 ? offset + 20 : null);
   };
   useEffect(() => {
     let mounted = true;
@@ -301,7 +337,12 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
       api<Config>(endpoint + "/settings")
         .then((c) => { if (mounted) setCfg(c); }).catch(report),
       api<Doc[]>(documentsPath(invoiceId))
-        .then((d) => { if (mounted) setDocs(d.filter((item) => item.mode !== "preview")); }).catch(report),
+        .then((d) => {
+          if (mounted) {
+            setDocs(d.filter((item) => item.mode !== "preview"));
+            setOffset(d.length === 20 ? 20 : null);
+          }
+        }).catch(report),
       invoiceId && readInvoice(invoiceId)
         .then((v) => { if (mounted) setInvoice(v); }).catch(report),
     ]).finally(() => { if (mounted) setBusy(false); });
@@ -343,7 +384,12 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
     }, 350);
     return () => { active = false; window.clearTimeout(timer); };
   }, [addressId, country, postal, pending]);
-  const registered = invoice && docs.find((d) => d.mode === "production" && d.state !== "rejected");
+  const registered = invoice && docs.find((d) => d.mode === "production" && d.printable && !d.replaced_by);
+  const waiting = invoice && docs.some((d) => d.mode === "production" &&
+    (d.state === "requesting" || d.state === "uncertain"));
+  const mismatch = invoice && !invoice.blocked.length && !waiting &&
+    (registered ? registered.onec_sync === "synced" && registered.tracking !== invoice.current_tracking
+      : !!invoice.current_tracking);
   const update = (patch: Partial<Parcel>) => {
     if (invoice) {
       const before = invoice.parcel;
@@ -372,19 +418,24 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
     if (invoice) refreshOrders(invoice.id);
     else void queries.invalidateQueries({ queryKey: ["onec-orders"] });
     await recent(invoice?.id);
+    if (invoice && result.onec_sync === "synced") setInvoice(await readInvoice(invoice.id));
     setNote(result.onec_sync === "synced" ? "Трек записан в 1С." :
       result.onec_sync === "conflict" ? "Сверьте накладную в 1С." :
       "1С пока не подтвердила запись. ERP повторит попытку автоматически.");
   };
-  const issue = async (mode: IssueMode, options: Options) => {
+  const issue = async ({ mode, previous }: Request, options: Options) => {
     if (!invoice || !p) return;
     const parcel = { ...p, ...options };
     update(options);
     const d = await api<Doc>(
       endpoint + "/invoices/" + invoice.id + "/documents",
       "POST",
-      { mode, parcel, revision: invoice.revision, confirm: true },
-    );
+      { mode, parcel, revision: invoice.revision, confirm: true,
+        ...(previous && { reissue_of: previous.id, confirm_reissue: true }) },
+    ).catch(async (err) => {
+      await recent(invoice.id).catch(() => undefined);
+      throw err;
+    });
     if (d.mode === "production" && d.tracking) refreshOrders(invoice.id);
     setInvoice({ ...invoice, parcel, issues: d.issues || [] });
     setNote(
@@ -395,6 +446,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
         : "Проверьте результат запроса в списке документов.",
     );
     await recent(invoice.id);
+    if (d.mode === "production" && d.tracking) setInvoice(await readInvoice(invoice.id));
   };
   return (
     <section className="ems-panel surface">
@@ -403,7 +455,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
           close={() => setRequest(undefined)}
           submit={(options) => {
             setRequest(undefined);
-            void run(() => issue(request.mode, options));
+            void run(() => issue(request, options));
           }} />
       )}
       <fieldset disabled={busy}>
@@ -569,7 +621,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                 key={m.id}
                 onClick={() => void run(() => open(m.id))}
               >
-                {[m.number, m.channel, m.date, m.project, m.country]
+                {[m.number, m.channel, m.date, m.project, countryText(m.country)]
                   .filter(Boolean)
                   .join(" · ")}
               </Button>
@@ -598,7 +650,14 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                   change={(recipient) => update({ recipient })}
                 />
                 <TextInput
-                  label="Страна · ISO"
+                  label="Страна получателя"
+                  size="xs"
+                  readOnly
+                  value={countryName(p.country)}
+                  placeholder="Укажите код страны"
+                />
+                <TextInput
+                  label="Код страны"
                   size="xs"
                   maxLength={2}
                   value={p.country}
@@ -677,11 +736,13 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                       <td>{invoice.declaration.grams || "—"}</td>
                       <td>{invoice.declaration.hs}</td>
                       <td>
-                        {invoice.declaration.origin ||
+                        {countryText(invoice.declaration.origin) ||
                           (new Set(invoice.originalOrigins.filter(Boolean))
                             .size > 1 ? (
                             <span>Разные страны</span>
                           ) : (
+                            <>
+                            <span>{countryName(p.items.find((_, i) => !invoice.originalOrigins[i])?.origin || "")}</span>
                             <TextInput
                               size="xs"
                               aria-label="Страна производства CAR PARTS"
@@ -704,6 +765,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                                 });
                               }}
                             />
+                            </>
                           ))}
                       </td>
                       <td>{usd(invoice.declaration.cents)}</td>
@@ -738,26 +800,38 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                 </p>
               )}
               {invoice.demo && !live && <p>Для теста API оставьте вымышленные данные без правок.</p>}
-              {invoice.blocked.length > 0 && !registered && (
+              {invoice.blocked.length > 0 && (
                 <Alert color="orange" title="Оформление недоступно">
                   {invoice.blocked.join(" ")}
                 </Alert>
               )}
+              {waiting && <Alert color="orange">
+                Заявка уже передана. До подтверждения результата новая регистрация заблокирована.
+              </Alert>}
+              {mismatch && <Alert color="orange">
+                В 1С и ERP нет совпадающего основного трека EMS. Сверьте накладную перед оформлением.
+              </Alert>}
               {registered && (
-                <Alert color={registered.printable ? "teal" : "orange"}>
-                  {registered.printable
-                    ? "Квитанция уже оформлена. Трек " + registered.tracking + ". Для печати откройте бланк ниже."
-                    : "Заявка уже передана на обработку. Проверьте её статус в списке документов."}
+                <Alert color="teal">
+                  Основной трек <strong>{registered.tracking}</strong><EmsFee fee={registered} />
+                  <Text size="sm">Для повторной печати откройте бланк из истории ниже.</Text>
                 </Alert>
               )}
               <Group mt="md">
-                {!(live && invoice.demo) && <Button
+                {live && registered ? <Button
+                  variant="light" leftSection={<RefreshCw size={16} />}
+                  disabled={pending || !!cfg.missing.length || !!invoice.blocked.length || !!waiting ||
+                    registered.state !== "ready" || registered.onec_sync !== "synced" || !!mismatch}
+                  onClick={() => setRequest({ mode: "production", previous: registered })}
+                >
+                  Перевыпустить квитанцию
+                </Button> : !(live && invoice.demo) && <Button
                   variant={live ? "filled" : "light"}
                   color={live ? "teal" : undefined}
                   leftSection={<PackageCheck size={16} />}
                   disabled={
                     pending || !cfg?.mode || !!cfg.missing.length || !!invoice.blocked.length ||
-                    (live && !!registered)
+                    !!waiting || !!invoice.current_tracking
                   }
                   onClick={() => cfg && setRequest({ mode: cfg.mode })}
                 >
@@ -782,13 +856,19 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
         <div className="ems-section">
           <Group justify="space-between">
             <h3>
-              {invoiceId || invoice ? "Документы накладной" : "Последние документы EMS"}
+              {invoiceId || invoice ? "История квитанций накладной" : "История квитанций EMS"}
             </h3>
             <Button
               size="compact-xs"
               variant="subtle"
               leftSection={<RefreshCw size={13} />}
-              onClick={() => void run(() => recent(invoice?.id))}
+              onClick={() => void run(async () => {
+                await recent(invoice?.id);
+                if (invoice && (waiting || registered)) {
+                  const fresh = await readInvoice(invoice.id);
+                  if (fresh.revision !== invoice.revision) setInvoice(fresh);
+                }
+              })}
             >
               Обновить
             </Button>
@@ -797,14 +877,24 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
           {docs.map((d) => (
             <div key={d.id} className="ems-doc">
               <Group gap="sm">
-                <b>{d.number}</b>
+                {!invoiceId && !invoice && d.invoice_id ? (
+                  <Button size="compact-xs" variant="light" onClick={() => void run(() => open(d.invoice_id!))}>
+                    {[d.number, d.channel].filter(Boolean).join(" · ")}
+                  </Button>
+                ) : <b>{[d.number, d.channel].filter(Boolean).join(" · ")}</b>}
+                {d.country && <span>{countryText(d.country)}</span>}
                 <span>{new Date(d.created).toLocaleString("ru-RU")}</span>
                 <span>{d.mode === "production" ? "Заявка Korea Post" : "Тест EMS"}</span>
                 {d.options && <span>
                   {d.options.service === "32" ? "EMS Premium" : "EMS"} · {d.options.category}
                   {d.options.export_required && " · 수출면장건"}
                 </span>}
-                {d.tracking && <strong>{d.tracking}</strong>}
+                {d.reservation && <span>№ {d.reservation}</span>}
+                {d.tracking && <span><strong>{d.tracking}</strong><EmsFee fee={d} /></span>}
+                {d.mode === "production" && d.printable && (
+                  d.replaced_by ? <Badge color="gray">Предыдущая · без отмены</Badge> :
+                  <Badge color="blue">Основная</Badge>
+                )}
                 <Badge color={d.state === "ready" ? "teal" : "orange"}>
                   {states[d.state] || d.state}
                 </Badge>
@@ -833,8 +923,8 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                     </Button>
                   </>
                 )}
-                {d.onec_sync === "synced" && <Badge color="teal">Трек в 1С</Badge>}
-                {d.onec_sync === "pending" && (
+                {!d.replaced_by && d.onec_sync === "synced" && <Badge color="teal">Трек в 1С</Badge>}
+                {!d.replaced_by && d.onec_sync === "pending" && (
                   <Button size="xs" variant="light" onClick={() => void run(() => syncTrack(d))}>
                     Повторить запись трека в 1С
                   </Button>
@@ -867,6 +957,9 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
               {d.reference && !d.printable && <p>Номер для сверки с Korea Post · {d.reference}</p>}
             </div>
           ))}
+          {!invoiceId && !invoice && offset && (
+            <Button size="xs" variant="light" onClick={() => void run(more)}>Показать ещё</Button>
+          )}
         </div>
       </fieldset>
     </section>

@@ -204,3 +204,12 @@ def order_rates(parcel: dict):
     from order_rates import estimate
 
     return estimate(parcel, settings())
+
+
+@app.get("/order-usd-rate")
+def order_usd_rate():
+    """Same USD per KRW as /order-rates. Never expose the partner configuration."""
+    partner = settings().get("partner", {})
+    if partner.get("currency") != "USD" or not partner.get("exchange_rate"):
+        raise HTTPException(503, "Delivery exchange rate unavailable")
+    return {"usd_per_krw": str(partner["exchange_rate"])}

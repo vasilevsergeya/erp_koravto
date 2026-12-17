@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.api.auth import current_user
 from app.core.db import get_db
+from app.ems.money import amounts
 from app.ems.tracking import confirmed_track
 from app.integrations.onec import OneCError, customer_endpoint
 from app.models import EmsDocument
@@ -53,6 +54,8 @@ class Summary(BaseModel):
     tracking: str = ""
     ems_tracking: str = ""
     ems_sync: str = ""
+    fee_krw: str = ""
+    fee_usd: str = ""
     linked_dialogs: list[Dialog] = Field(default_factory=list)
     client_emails: list[str] = Field(default_factory=list, exclude=True)
     client_phones: list[str] = Field(default_factory=list, exclude=True)
@@ -144,21 +147,27 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
     for row in rows:
         row.ems_tracking = ""
         row.ems_sync = ""
+        row.fee_krw = row.fee_usd = ""
     stmt = select(EmsDocument.invoice_id, EmsDocument.receipt).where(
         EmsDocument.invoice_id.in_(by_id.keys()),
         EmsDocument.mode == "production",
         EmsDocument.state.in_(("saving", "ready")),
-    )
+    ).order_by(EmsDocument.created_at.desc())
     for invoice_id, receipt in db.execute(stmt):
         track = confirmed_track(receipt)
-        if not track:
+        if not track or receipt.get("replaced_by") or by_id[invoice_id].ems_tracking:
             continue
         order = by_id[invoice_id]
         order.ems_tracking = track
         order.ems_sync = receipt.get("onec_sync", "")
+        fees = amounts(receipt)
+        order.fee_krw = fees.get("fee_krw", "")
+        order.fee_usd = fees.get("fee_usd", "")
         if not order.tracking.strip():
             order.tracking = track
-        elif order.tracking.strip() != track:
+        elif order.tracking.strip() != track and not (
+            receipt.get("previous_id") and order.ems_sync == "pending"
+        ):
             order.ems_sync = "conflict"
 
 

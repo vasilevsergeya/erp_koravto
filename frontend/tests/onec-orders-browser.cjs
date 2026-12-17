@@ -77,13 +77,21 @@ async function run() {
             return send(documents[0]);
           }
           if (body.mode !== "production" || !body.confirm || !p.includes(rows[25].id)) errors.push("wrong registration");
-          Object.assign(rows[25], { tracking: "EG000000001KR", ems_tracking: "EG000000001KR", ems_sync: "pending" });
-          documents.unshift({ id: body.mode, mode: body.mode, options: body.parcel, state: "ready",
-            tracking: rows[25].tracking, onec_sync: "pending",
+          const replacement = !!body.reissue_of;
+          if (replacement) {
+            if (!body.confirm_reissue || body.reissue_of !== documents[0].id) errors.push("wrong previous receipt");
+            documents[0].replaced_by = "second";
+          }
+          const tracking = replacement ? "EG000000002KR" : "EG000000001KR";
+          const fees = replacement ? {fee_krw:"50000", fee_usd:"37.50"} : {fee_krw:"40000", fee_usd:"30.00"};
+          Object.assign(rows[25], { tracking, ems_tracking: tracking, ems_sync: replacement ? "synced" : "pending", ...fees });
+          documents.unshift({ id: replacement ? "second" : "first", mode: body.mode, options: body.parcel, state: "ready",
+            tracking, ...fees, onec_sync: rows[25].ems_sync,
             number: rows[25].number, printable: true, created: new Date().toISOString() });
           return send(documents[0]);
         }
-        return send({ ...rows[25], sender: {}, blocked: [], issues: [], revision: "sample", region_source: "geonames",
+        return send({ ...rows[25], current_tracking: rows[25].ems_tracking || "",
+          sender: {}, blocked: [], issues: [], revision: "sample", region_source: "geonames",
           declaration: { description: "CAR PARTS", hs: "1111", qty: 1, grams: 1500, origin: "KR", cents: 10000 },
           parcel: { recipient, gross: 1500, country: "AU", items: [item], service: "31", tax_id: "" } });
       }
@@ -146,7 +154,9 @@ async function run() {
     const register = button("Оформить EMS с трек-номером");
     const region = page.getByLabel("Регион (Province code)", {exact:true});
     const zip = page.getByLabel("Индекс", {exact:true});
-    const country = page.getByLabel("Страна · ISO", {exact:true});
+    const country = page.getByLabel("Код страны", {exact:true});
+    const destination = page.getByLabel("Страна получателя", {exact:true});
+    assert.equal(await destination.inputValue(), "Австралия");
     await text("GeoNames").waitFor();
     assert.equal(await region.inputValue(), "NSW");
     await zip.fill("2620");
@@ -155,6 +165,7 @@ async function run() {
     await zip.fill("2000");
     await text("GeoNames").waitFor();
     await country.fill("NZ");
+    assert.equal(await destination.inputValue(), "Новая Зеландия");
     assert.equal(await region.inputValue(), "");
     await page.getByText(/Не удалось однозначно определить регион/).waitFor();
     await country.fill("AU");
@@ -189,7 +200,8 @@ async function run() {
     await text("Бланк EMS · A4").waitFor();
     assert.equal(await button("Перегенерировать").count(), 0);
     assert.equal(submissions[0].mode, "production");
-    assert.ok(await register.isDisabled());
+    const replace = button("Перевыпустить квитанцию");
+    assert.ok(await replace.isDisabled());
     assert.ok(submissions[0].confirm);
     assert.equal(submissions[0].parcel.category, "Merchandise");
     assert.equal(submissions[0].parcel.export_number, "AAA00000000001");
@@ -198,13 +210,34 @@ async function run() {
     await button("Повторить запись трека в 1С").click();
     await text("Трек в 1С").waitFor();
     assert.equal(emsCalls.filter(p=>p.endsWith("/documents")).length, 1);
+    await replace.click();
+    await dialog.getByText("Перевыпустить квитанцию с новым треком?").waitFor();
+    const issueAgain = button("Получить новый трек");
+    const accept = dialog.getByRole("checkbox", { name: /Подтверждаю новую заявку/ });
+    assert.ok(await issueAgain.isDisabled());
+    await accept.check();
+    await dialog.getByText("Отмена").click();
+    assert.equal(submissions.length, 2); // initial application and sync
+    await replace.click();
+    assert.ok(await issueAgain.isDisabled());
+    await accept.check();
+    await issueAgain.click();
+    await text("Предыдущая · без отмены").waitFor();
+    assert.equal(submissions.length, 3);
+    assert.ok(submissions[2].confirm_reissue && submissions[2].reissue_of === "first");
+    assert.equal(await text("Бланк EMS · A4").count(), 2);
+    assert.equal(await text("PDF с инвойсом").count(), 2);
+    assert.equal(await text("Трек в 1С").count(), 1);
+    const history = page.locator(".ems-doc");
+    assert.match(await history.first().innerText(), /EG000000002KR.*\$37.50.*50\s000 ₩/);
+    assert.match(await history.last().innerText(), /EG000000001KR.*\$30.00.*40\s000 ₩/);
     await button("К заказу").click();
-    await page.locator(".oc-detail dd").filter({hasText:"EG000000001KR"}).waitFor();
+    await page.locator(".oc-detail dd").filter({hasText:/EG000000002KR.*\$37.50/}).waitFor();
     await text("Подтверждена").waitFor();
     await button("Квитанция EMS").waitFor();
     await button("Закрыть заказ").click();
     await text("26–50 из 60").waitFor();
-    await page.locator(".oc-register .oc-track").filter({hasText:"EG000000001KR"}).waitFor();
+    await page.locator(".oc-register .oc-track").filter({hasText:/EG000000002KR.*\$37.50/}).waitFor();
     const sortButton = label => button("Сортировать по полю «" + label + "»");
     const choose = async (label, option) => {
       await page.getByRole("textbox", { name: label, exact: true }).click();

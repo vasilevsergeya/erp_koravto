@@ -26,7 +26,30 @@ def confirmed_track(receipt: dict) -> str:
     return track if any(valid_track(s, track, production=True) for s in ("31", "32")) else ""
 
 
-def write_tracking(connection, invoice_id: str, number: str, track: str) -> str:
+def check_replacement(db) -> bool:
+    """Check capabilities before requesting another real pickup."""
+    (base, username, password), _ = connection_settings(db)
+    db.commit()
+    if not all((base, username, password)):
+        return False
+    try:
+        url = customer_endpoint(base).rsplit("/", 1)[0] + "/ems-tracking"
+        with httpx.Client(
+            auth=(username, password), trust_env=False, follow_redirects=False,
+            timeout=httpx.Timeout(8, connect=3),
+        ) as client:
+            response = client.get(url)
+        obj = response.json()
+        return (
+            response.status_code == 200 and isinstance(obj, dict)
+            and obj.get("ems_tracking_write") is True
+            and obj.get("ems_tracking_replace") is True
+        )
+    except (OneCError, httpx.HTTPError, ValueError):
+        return False
+
+
+def write_tracking(connection, invoice_id: str, number: str, track: str, previous: str = "") -> str:
     base, username, password = connection
     if not all(connection):
         return "pending"
@@ -36,7 +59,10 @@ def write_tracking(connection, invoice_id: str, number: str, track: str) -> str:
             auth=(username, password), trust_env=False, follow_redirects=False,
             timeout=httpx.Timeout(8, connect=3),
         ) as client:
-            response = client.post(url, json=dict(id=invoice_id, number=number, tracking=track))
+            payload = dict(id=invoice_id, number=number, tracking=track)
+            if previous:
+                payload["previous_tracking"] = previous
+            response = client.post(url, json=payload)
         if response.status_code == 409:
             return "conflict"
         if response.status_code == 404 and b"invoice_not_found" in response.content:
@@ -61,6 +87,7 @@ def sync_tracking(db, record, actor=None):
         registration_mode() != "production"
         or record.mode != "production"
         or record.state not in ("ready", "saving")
+        or record.receipt.get("replaced_by")
         or record.receipt.get("onec_sync") != "pending"
     ):
         return record
@@ -73,7 +100,11 @@ def sync_tracking(db, record, actor=None):
     connection, _ = connection_settings(db)
     document_id, invoice_id = record.id, record.invoice_id
     db.commit()  # No pooled connection held during the request to 1C.
-    status = write_tracking(connection, invoice_id, snapshot["number"], track)
+    previous = snapshot.get("previous_tracking", "")
+    status = (
+        write_tracking(connection, invoice_id, snapshot["number"], track, previous)
+        if previous else write_tracking(connection, invoice_id, snapshot["number"], track)
+    )
     current = db.get(EmsDocument, document_id, populate_existing=True, with_for_update=True)
     if current.receipt.get("onec_sync") == "pending" and confirmed_track(current.receipt) == track:
         current.receipt = {**current.receipt, "onec_sync": status}

@@ -8,9 +8,10 @@ import { api, type Conversation } from "./api";
 import { ChannelLink } from "./CustomerMarks";
 import type { DialogOrder } from "./OneCCustomerDetails";
 import { Ems } from "./Ems";
+import { EmsFee, type PostalFee } from "./EmsFee";
 import "./order-register.css";
 
-type Order = {
+type Order = PostalFee & {
   id: string;
   number: string;
   channel: string;
@@ -270,9 +271,10 @@ function OrderDetails({ order: o, onEms }: { order: Detail; onEms: () => void })
           <h3>Доставка</h3>
           <dl>
             <dt>Перевозчик</dt><dd>{display(o.carrier)}</dd>
-            <dt>Трек-номер</dt><dd>{display(o.tracking)}</dd>
-            {o.ems_tracking && o.tracking !== o.ems_tracking &&
-              <><dt>Трек EMS</dt><dd>{o.ems_tracking}</dd></>}
+            <dt>Трек-номер</dt><dd>{display(o.ems_tracking || o.tracking)}
+              {o.ems_tracking && <EmsFee fee={o} />}</dd>
+            {o.ems_tracking && o.tracking && o.tracking !== o.ems_tracking &&
+              <><dt>Трек в 1С</dt><dd>{o.tracking}</dd></>}
             {o.ems_tracking && o.ems_sync && <><dt>Запись в 1С</dt>
               <dd>{o.ems_sync === "synced" ? "Подтверждена" : o.ems_sync === "conflict"
                 ? "Требуется сверка" : "Ожидает подтверждения"}</dd></>}
@@ -598,7 +600,8 @@ export function OnecOrders() {
                   {o.status ? <span className="oc-status">{o.status}</span> : "—"}
                   {(o.ems_tracking || o.tracking) && (
                     <small className="oc-track">
-                      {o.ems_tracking ? "EMS" : "Трек"} · {o.ems_tracking || o.tracking}
+                      {o.ems_tracking ? "EMS" : "Трек"} · <span>{o.ems_tracking || o.tracking}</span>
+                      {o.ems_tracking && <EmsFee fee={o} />}
                     </small>
                   )}
                   {o.ems_sync === "pending" && <small>Ожидает записи в 1С</small>}

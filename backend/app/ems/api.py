@@ -21,10 +21,10 @@ from app.core.config import config
 from app.core.db import get_db
 from app.core.security import decrypt, encrypt
 from app.core.settings import direct_secret, put_setting
-from app.ems import invoices, koreapost, regions, registration_mode
+from app.ems import invoices, koreapost, money, regions, registration_mode
 from app.ems.documents import render
 from app.ems.parcel import Address, Input, Line, Parcel, Sender, ShippingOptions, errors
-from app.ems.tracking import confirmed_track, sync_tracking
+from app.ems.tracking import check_replacement, confirmed_track, sync_tracking
 from app.models import AuditEvent, EmsDocument, now, uid
 from app.services.storage import s3_client
 
@@ -83,6 +83,10 @@ def describe(record):
         "state": record.state,
         "created": record.created_at,
         "tracking": record.receipt.get("tracking", ""),
+        "reservation": record.receipt.get("reservation") or record.receipt.get("receipt", ""),
+        "previous_id": record.receipt.get("previous_id", ""),
+        "replaced_by": record.receipt.get("replaced_by", ""),
+        **money.amounts(record.receipt),
         "onec_sync": record.receipt.get("onec_sync", ""),
         "reference": order_reference(record.id) if record.mode == "production" else "",
         "error": record.error,
@@ -91,19 +95,26 @@ def describe(record):
 
 
 @router.get("/documents")
-def recent(db: DB, user=Depends(writer), invoice_id: UUID | None = None):
+def recent(db: DB, user=Depends(writer), invoice_id: UUID | None = None, offset: int = 0):
+    if offset < 0:
+        raise HTTPException(422, "Проверьте страницу истории.")
     stmt = select(EmsDocument)
     if registration_mode() == "production":
         stmt = stmt.where(EmsDocument.mode == "production")
     if invoice_id:
-        # Keep the active registration at the top of the invoice history.
-        active = (EmsDocument.mode == "production") & (EmsDocument.state != "rejected")
-        stmt = stmt.where(EmsDocument.invoice_id == str(invoice_id)).order_by(active.desc())
+        stmt = stmt.where(EmsDocument.invoice_id == str(invoice_id))
+    stmt = stmt.order_by(EmsDocument.created_at.desc(), EmsDocument.id.desc())
+    # An invoice always includes its whole history, even beyond the global page size.
+    if not invoice_id:
+        stmt = stmt.limit(20).offset(offset)
     documents = []
-    for r in db.scalars(stmt.order_by(EmsDocument.created_at.desc()).limit(20)):
+    for r in db.scalars(stmt):
         saved = decrypt(r.snapshot, r.id)
         options = saved_parcel(saved).options()
-        documents.append(dict(describe(r), number=saved["number"], options=options))
+        documents.append(dict(
+            describe(r), number=saved["number"], channel=saved.get("channel", ""),
+            invoice_id=r.invoice_id, country=saved["parcel"]["country"], options=options,
+        ))
     return documents
 
 
@@ -174,14 +185,17 @@ def order(db, ident):
         )
     inv, p = invoices.load(db, ident)
     blocked = []
-    if inv.closed or inv.tracking:
-        blocked.append("В 1С уже есть трек или накладная закрыта.")
+    if inv.closed:
+        blocked.append("Накладная в 1С закрыта.")
     if inv.returns:
         blocked.append("В 1С есть возвраты. Проверьте состав отправки.")
     if inv.carrier and not re.search(r"ems|korea\s*post", inv.carrier, re.I):
         blocked.append("В 1С выбран другой перевозчик.")
+    # Keep a track separate from hard blocks. Only an explicit replacement may use it.
+    tracking = inv.tracking.strip()
     return dict(
         number=inv.number,
+        current_tracking=tracking,
         channel=inv.channel,
         carrier=inv.carrier,
         date=inv.date,
@@ -243,6 +257,8 @@ class Issue(Input):
     mode: Literal["preview", "dev", "production"]
     parcel: Parcel
     confirm: bool = Field(default=False, strict=True)
+    reissue_of: UUID | None = None
+    confirm_reissue: bool = Field(default=False, strict=True)
 
 
 def saved_parcel(data):
@@ -328,9 +344,15 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         raise HTTPException(409, "Режим EMS изменился. Обновите страницу.")
     if register and not body.confirm:
         raise HTTPException(422, "Подтвердите передачу заявки в Korea Post.")
+    previous_id = str(body.reissue_of) if body.reissue_of else ""
+    if bool(previous_id) != body.confirm_reissue or (previous_id and not production):
+        raise HTTPException(422, "Подтвердите перевыпуск с новым треком без отмены старой заявки.")
     source = order(db, ident)
     if signature(source) != body.revision:
         raise HTTPException(409, "Накладная или отправитель изменились. Откройте накладную заново.")
+    current_tracking = source.get("current_tracking", "")
+    if register and current_tracking and not previous_id:
+        raise HTTPException(409, "В 1С уже есть трек. Проверьте историю квитанций.")
     original = source["parcel"]
     p = body.parcel
     if [(i.part, i.qty, i.cents) for i in p.items] != [
@@ -376,6 +398,22 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         reference=reference,
         stamp=now().astimezone(ZoneInfo("Asia/Seoul")).date().isoformat(),
     )
+    link = {}
+    if previous_id:
+        if not current_tracking or not check_replacement(db):
+            raise HTTPException(409, "1С не подтвердила возможность замены трека. Заявка не отправлена.")
+        previous = db.get(EmsDocument, previous_id, populate_existing=True, with_for_update=True)
+        if (
+            not previous or previous.invoice_id != str(ident) or previous.mode != "production"
+            or previous.state != "ready" or not previous.storage_key
+            or previous.receipt.get("replaced_by") or previous.receipt.get("onec_sync") != "synced"
+            or confirmed_track(previous.receipt) != current_tracking
+            or decrypt(previous.snapshot, previous.id)["number"] != source["number"]
+        ):
+            raise HTTPException(409, "Сверьте основной трек и накладную в 1С. Заявка не отправлена.")
+        data["previous_tracking"] = current_tracking
+        link["previous_id"] = previous_id
+        fp = signature(["production", str(ident), previous_id])
     created = db.scalar(
         insert(EmsDocument)
         .values(
@@ -383,6 +421,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             invoice_id=str(ident),
             fingerprint=fp,
             mode=body.mode,
+            receipt=link,
             snapshot=encrypt(data, record_id),
             state="requesting" if register else "saving",
         )
@@ -407,12 +446,16 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             reference = order_reference(record_id)
             snapshot["reference"] = reference
             old.snapshot = encrypt(snapshot, record_id)
-    db.add(AuditEvent(user_id=user.id, action="ems." + body.mode, target=record_id))
+    action = "ems.reissue" if previous_id else "ems." + body.mode
+    db.add(AuditEvent(user_id=user.id, action=action, target=record_id))
     db.commit()
     if register:
+        fx = money.delivery_rate() if production else ""
         try:
             apply = koreapost.apply_production if production else koreapost.apply_dev
             receipt = apply(creds, p, sender, reference)
+            if previous_id and (not confirmed_track(receipt) or receipt["tracking"] == current_tracking):
+                raise ValueError("No new EMS tracking number")
         except (koreapost.Rejection, koreapost.ContractError) as exc:
             record = db.get(EmsDocument, record_id)
             record.state = "rejected"
@@ -436,7 +479,14 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             db.commit()
             return describe(record)
         record = db.get(EmsDocument, record_id)
-        record.receipt = {**receipt, "onec_sync": "pending"} if production else receipt
+        if production:
+            if previous_id:
+                # The carrier accepted the new application. Keep the old PDF and postal
+                # application intact, and switch the ERP pointer in this transaction.
+                previous = db.get(EmsDocument, previous_id, populate_existing=True, with_for_update=True)
+                previous.receipt = {**previous.receipt, "replaced_by": record_id}
+            receipt = {**receipt, **link, "onec_sync": "pending", "usd_per_krw": fx}
+        record.receipt = receipt
         record.state = "saving"
         db.commit()
         if production:
@@ -449,6 +499,7 @@ def retry_tracking(ident: UUID, db: DB, user=Depends(writer)):
     record = db.get(EmsDocument, str(ident))
     if (
         registration_mode() != "production" or not record or record.mode != "production"
+        or record.receipt.get("replaced_by")
         or record.state not in ("ready", "saving") or not confirmed_track(record.receipt)
         or record.receipt.get("onec_sync") not in ("pending", "synced")
     ):

@@ -19,7 +19,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.api.auth import current_user
 from app.core.db import get_db
-from app.ems import api, invoices, koreapost, tracking
+from app.ems import api, invoices, koreapost, money, tracking
 from app.ems.documents import render
 from app.ems.parcel import ShippingOptions, errors, fields
 from app.models import AuditEvent, EmsDocument, Setting, User
@@ -561,6 +561,7 @@ def test_production_receipts_require_matching_postpaid_response(parcel, service,
 
 
 def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
+    monkeypatch.setattr(money, "delivery_rate", lambda: "0.00075")
     engine = create_engine(
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
     )
@@ -654,6 +655,88 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
             assert client.post("/api/ems/documents/" + d["id"] + "/sync-tracking").status_code == 409
         assert sync.call_count == 2
         dev.assert_not_called()
+
+        # Only an explicit replacement for this exact invoice and current track.
+        source["current_tracking"] = receipt["tracking"]
+        second = body | dict(revision=api.signature(source), reissue_of=issued["id"], confirm_reissue=True)
+        assert submit(second | {"confirm_reissue": False}).status_code == 422
+        assert submit(second | {"confirm": False}).status_code == 422
+        assert submit(body | {"revision": second["revision"]}).status_code == 409
+        monkeypatch.setattr(api, "check_replacement", lambda db: False)
+        assert submit(second).status_code == 409
+        monkeypatch.setattr(api, "check_replacement", lambda db: True)
+        assert submit(second, other_url).status_code == 409
+        source["blocked"] = ["closed"]
+        assert submit(second | {"revision": api.signature(source)}).status_code == 422
+        source["blocked"] = []
+        source["current_tracking"] = "EG000000003KR"
+        assert submit(second | {"revision": api.signature(source)}).status_code == 409
+        source["current_tracking"] = receipt["tracking"]
+        assert send.call_count == 3
+        original = client.get(base + "/pdf").content
+        send.side_effect = koreapost.Rejection("refused")
+        denied = submit(second).json()
+        assert denied["state"] == "rejected" and not denied["tracking"]
+        send.side_effect = None
+        send.return_value = receipt | dict(tracking="EG000000002KR", fee="50000", reservation="12345")
+        result = submit(second).json()
+        assert result["state"] == "ready" and result["id"] != issued["id"]
+        assert result["previous_id"] == issued["id"] and result["reservation"] == "12345"
+        assert result["fee_usd"] == "37.50" and result["fee_krw"] == "50000"
+        assert sync.call_args.args[1:] == (url.split("/")[-1], "INV", result["tracking"], receipt["tracking"])
+        assert submit(second).status_code == 409
+        assert send.call_count == 5 and sync.call_count == 3
+        assert client.post(base + "/sync-tracking").status_code == 409
+        assert client.get(base + "/pdf").content == original and len(s3.items) == 2
+        assert client.get("/api/ems/documents/" + result["id"] + "/pdf").content != original
+        source["current_tracking"] = result["tracking"]
+        third = second | dict(revision=api.signature(source), reissue_of=result["id"])
+        send.side_effect = TimeoutError
+        assert submit(third).json()["state"] == "uncertain"
+        assert submit(third).json()["existing"]
+        assert send.call_count == 6 and sync.call_count == 3
+        monkeypatch.setattr(money, "delivery_rate", lambda: "0.00080")
+        history = "/api/ems/documents?invoice_id=" + url.split("/")[-1]
+        all_docs = client.get(history).json()
+        assert len(all_docs) == 5
+        current, previous = [d for d in all_docs if d["printable"]]
+        assert current["id"] == result["id"] and current["fee_usd"] == "37.50"
+        assert previous["replaced_by"] == current["id"] and not current["replaced_by"]
+        assert client.get("/api/ems/documents?offset=-1").status_code == 422
+        assert len(client.get("/api/ems/documents?offset=2").json()) == 4
+
+
+def test_postal_fee_and_rounding(monkeypatch):
+    monkeypatch.setattr(money, "delivery_rate", lambda: "")
+    assert money.amounts({"fee": "15000"}) == {"fee_usd": "", "fee_krw": "15000"}
+    assert money.amounts({"fee": "15000", "usd_per_krw": "0.000751"})["fee_usd"] == "11.27"
+    for bad in (None, "NaN", "", "-15", "invalid"):
+        assert money.amounts({"fee": bad}) == {}
+
+
+def test_onec_replacement_contract(monkeypatch):
+    import json
+
+    conn = ("https://example.test/base", "u", "p")
+    ident = str(uuid4())
+    old, new = "EG000000001KR", "UP000000002KR"
+    cls = httpx.Client
+    flags = {"ems_tracking_write": True}
+
+    def reply(request):
+        assert request.url.path == "/base/hs/koravto/ems-tracking"
+        if request.method == "GET":
+            return httpx.Response(200, json=flags)
+        assert json.loads(request.content) == dict(id=ident, number="INV", tracking=new, previous_tracking=old)
+        return httpx.Response(200, json={"id": ident, "tracking": new})
+
+    monkeypatch.setattr(tracking.httpx, "Client", lambda **kw: cls(transport=httpx.MockTransport(reply), **kw))
+    monkeypatch.setattr(tracking, "connection_settings", lambda db: (conn, None))
+    db = SimpleNamespace(commit=lambda: None)
+    assert not tracking.check_replacement(db)
+    flags["ems_tracking_replace"] = True
+    assert tracking.check_replacement(db)
+    assert tracking.write_tracking(conn, ident, "INV", new, old) == "synced"
 
 
 @pytest.mark.parametrize("status,expected", [

@@ -21,8 +21,12 @@ def enable_production(connection):
             ADD CONSTRAINT ems_documents_production_mode_check
                 CHECK (mode IN ('preview','dev','production'))
         """))
-    # Claim the invoice before sending. Only an explicit rejection releases it.
+    # One initial request per invoice, then one confirmed successor per predecessor.
+    # A refused request can be corrected. Uncertain requests never release the lock.
+    connection.execute(text("SET LOCAL lock_timeout = '5s'"))
     connection.execute(text("""
-        CREATE UNIQUE INDEX IF NOT EXISTS uq_ems_live_invoice ON ems_documents (invoice_id)
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_ems_invoice_successor
+        ON ems_documents (invoice_id, (COALESCE(receipt->>'previous_id', '')))
         WHERE mode = 'production' AND state <> 'rejected'
     """))
+    connection.execute(text("DROP INDEX IF EXISTS uq_ems_live_invoice"))

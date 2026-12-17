@@ -292,7 +292,11 @@ def test_order_tracking_by_uuid_and_storage_failure(client):
         ]):
             db.add(EmsDocument(invoice_id=order["id"], mode=mode, state=state,
                 fingerprint=str(i), snapshot="unused",
-                receipt={"tracking": track, "prcpaymethcd": pay, "onec_sync": "pending"}))
+                receipt={"tracking": track, "prcpaymethcd": pay, "onec_sync": "pending",
+                         "fee": "40000", "usd_per_krw": "0.00075"}))
+        db.add(EmsDocument(invoice_id=a["id"], mode="production", state="ready",
+            fingerprint="old", snapshot="unused", receipt={"tracking": "EG000000005KR",
+            "prcpaymethcd": "12", "onec_sync": "synced", "replaced_by": "next"}))
         db.commit()
 
     page = dict(page=1, page_size=25, total=3, orders=[a, b, c])
@@ -300,6 +304,8 @@ def test_order_tracking_by_uuid_and_storage_failure(client):
         data = client.get(url).json()["orders"]
         assert [o["tracking"] for o in data] == ["EG000000001KR", "UP000000001KR", ""]
         assert data[0]["ems_sync"] == "pending" and data[2]["ems_sync"] == ""
+        assert data[0]["fee_krw"] == "40000" and data[0]["fee_usd"] == "30.00"
+        assert data[2]["fee_krw"] == data[2]["fee_usd"] == ""
         assert fetch.call_count == 1
         fetch.return_value = detail() | a | {"tracking": ""}
         d = client.get(url + "/" + a["id"]).json()
