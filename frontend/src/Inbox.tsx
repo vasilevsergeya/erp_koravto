@@ -516,7 +516,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
   useLayoutEffect(() => {
     if (stickToBottom.current && pane.current)
       pane.current.scrollTop = pane.current.scrollHeight;
-  }, [message, file, quoted, note]);
+  }, [message, file, quoted, note, current.data?.needs_human, current.data?.human_reason]);
   const lastId = messages.data?.at(-1)?.id;
   useEffect(() => {
     const element = pane.current;
@@ -1726,6 +1726,20 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
               ))}
               <div ref={end} />
             </div>
+            {c?.needs_human && (
+              <div className="crm-manager-notice">
+                <span role="status">{c.human_reason || "Нужен человек"}</span>
+                {canWrite && (
+                  <Button
+                    size="xs"
+                    variant="light"
+                    onClick={() => void change({ needs_human: false })}
+                  >
+                    Снять отметку
+                  </Button>
+                )}
+              </div>
+            )}
             <div className="crm-assistant-row">
               {/* Sibling keys must be distinct, including for the same dialog. */}
               <DraftPanel
@@ -1759,9 +1773,6 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                   );
                 }}
               />
-              {c?.needs_human && <div><span>{c.human_reason || "Нужен человек"}</span>
-                {canWrite && <Button size="xs" variant="light" onClick={() => void change({needs_human:false})}>Снять отметку</Button>}
-              </div>}
               {canWrite && c && (
                 <QuickReplyPicker
                   key={"quick-replies:" + c.id}

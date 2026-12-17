@@ -338,7 +338,28 @@
   }
 }
 
-/* AI and composer share three compact service rows. */
+.crm-manager-notice {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 5px 8px;
+  border-top: 1px solid #f1df99;
+  background: #fff9db;
+  color: #69480b;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.crm-manager-notice > span {
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.crm-manager-notice > .mantine-Button-root {
+  flex: none;
+  margin-left: auto;
+}
 .crm-assistant-row {
   height: 36px;
   flex-shrink: 0;

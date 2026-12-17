@@ -20,7 +20,13 @@ const { chromium } = require("playwright");
       else if (path.endsWith("/position")) json = { position: 0 };
       else if (path.endsWith("/counts")) json = { all: 1 };
       else if (path === "/api/conversations") json = [chat];
-      else if (path === "/api/conversations/album") json = chat;
+      else if (path === "/api/conversations/album") {
+        if (route.request().method() === "PATCH") {
+          assert.deepEqual(route.request().postDataJSON(), { needs_human: false });
+          chat.needs_human = false;
+        }
+        json = chat;
+      }
       else if (path.endsWith("/customer")) json = { status: "not_found", clients: [] };
       else if (path.endsWith("/draft")) json = { configured: true, enabled: true, item };
       else if (path.endsWith("/draft/regenerate") && route.request().method() === "POST") {
@@ -65,6 +71,26 @@ const { chromium } = require("playwright");
       await panel.getByText("Готовится ответ AI…", { exact: true }).waitFor();
     }
     assert.equal(requests, 4);
+    chat.needs_human = true;
+    chat.human_reason = "Проверьте совместимость детали по каталогу и дополните ответ перед отправкой.";
+    item = { id: "draft", state: "ready", decision: "pending", body: "Draft", policy: {} };
+    await page.goto(url);
+    const notice = page.locator(".crm-manager-notice");
+    const assistant = page.locator(".crm-assistant-row");
+    await notice.getByText(chat.human_reason, { exact: true }).waitFor();
+    await assistant.getByText("Черновик готов").waitFor();
+    for (const width of [1366, 390, 320]) {
+      await page.setViewportSize({ width, height: 768 });
+      const box = await notice.boundingBox();
+      const row = await assistant.boundingBox();
+      assert.ok(box.y + box.height <= row.y + 0.5, "Warning must sit above the assistant");
+      assert.ok(await notice.evaluate(el => el.scrollWidth <= el.clientWidth));
+      assert.ok(await assistant.evaluate(el => el.scrollWidth <= el.clientWidth));
+    }
+    await notice.getByRole("button", { name: "Снять отметку" }).click();
+    await notice.waitFor({ state: "detached" });
+    assert.equal(chat.needs_human, false);
+    await assistant.getByText("Черновик готов").waitFor();
     console.log("Prepare passed for pending and superseded drafts in queued, generating, and off states.");
   } finally {
     await browser.close();
