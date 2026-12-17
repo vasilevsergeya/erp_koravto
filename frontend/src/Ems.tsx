@@ -75,6 +75,7 @@ type Invoice = {
   blocked: string[];
   issues: string[];
   revision: string;
+  region_source?: "onec" | "geonames" | "empty" | "manual" | "pending";
   sender: Sender;
   parcel: Parcel;
   declaration: Omit<Line, "part">;
@@ -316,12 +317,50 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
   };
   const p = invoice?.parcel;
   const live = cfg?.mode === "production";
+  const addressId = invoice?.id;
+  const country = p?.country;
+  const postal = p?.recipient.postal;
+  const pending = invoice?.region_source === "pending";
+  useEffect(() => {
+    if (!pending || !country || !postal) return;
+    let active = true;
+    const apply = (region: string) => {
+      if (!active) return;
+      setInvoice((current) => {
+        if (!current || current.id !== addressId || current.region_source !== "pending" ||
+            current.parcel.country !== country || current.parcel.recipient.postal !== postal) return current;
+        const recipient = { ...current.parcel.recipient, region };
+        return {
+          ...current,
+          region_source: region ? "geonames" : "empty",
+          parcel: { ...current.parcel, recipient },
+        };
+      });
+    };
+    const timer = window.setTimeout(() => {
+      void api<{ region: string }>(endpoint + "/region", "POST", { country, postal })
+        .then((r) => apply(r.region), () => apply(""));
+    }, 350);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [addressId, country, postal, pending]);
   const registered = invoice && docs.find((d) => d.mode === "production" && d.state !== "rejected");
   const update = (patch: Partial<Parcel>) => {
     if (invoice) {
+      const before = invoice.parcel;
+      const parcel = { ...before, ...patch };
+      let source = invoice.region_source;
+      if (parcel.recipient.region !== before.recipient.region) {
+        source = "manual";
+      } else if (source && source !== "onec" && source !== "manual" &&
+                 (parcel.country !== before.country || parcel.recipient.postal !== before.recipient.postal)) {
+        // Never submit an old suggestion for an edited country or postal code.
+        parcel.recipient = { ...parcel.recipient, region: "" };
+        source = parcel.country.trim().length === 2 && parcel.recipient.postal.trim() ? "pending" : "empty";
+      }
       setInvoice({
         ...invoice,
-        parcel: { ...invoice.parcel, ...patch },
+        region_source: source,
+        parcel,
         issues: [],
       });
       setNote("");
@@ -574,6 +613,19 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                   onChange={(e) => update({ tax_id: e.currentTarget.value })}
                 />
               </div>
+              {pending && <small role="status">Ищем регион по индексу…</small>}
+              {invoice.region_source === "geonames" && (
+                <small>
+                  Регион определён по индексу. Проверьте его перед отправкой.{" "}
+                  <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a>
+                  {" · "}
+                  <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
+                  {p.country === "GB" && " · Contains Royal Mail data © Royal Mail copyright and database right 2022."}
+                </small>
+              )}
+              {invoice.region_source === "empty" && (
+                <small>Не удалось однозначно определить регион. Укажите его вручную.</small>
+              )}
               <h3>Посылка</h3>
               <div className="ems-grid">
                 {(
@@ -704,7 +756,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                   color={live ? "teal" : undefined}
                   leftSection={<PackageCheck size={16} />}
                   disabled={
-                    !cfg?.mode || !!cfg.missing.length || !!invoice.blocked.length ||
+                    pending || !cfg?.mode || !!cfg.missing.length || !!invoice.blocked.length ||
                     (live && !!registered)
                   }
                   onClick={() => cfg && setRequest({ mode: cfg.mode })}

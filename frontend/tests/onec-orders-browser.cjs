@@ -64,6 +64,10 @@ async function run() {
         emsCalls.push(p + url.search);
         if (p.endsWith("/settings")) return send({ missing: [], mode: "production" });
         if (p === "/api/ems/documents") return send(documents);
+        if (p === "/api/ems/region") {
+          const {country, postal} = route.request().postDataJSON();
+          return send({region: country === "AU" && postal === "2000" ? "NSW" : ""});
+        }
         if (route.request().method() === "POST") {
           const body = route.request().postData() ? route.request().postDataJSON() : {};
           submissions.push(body);
@@ -79,7 +83,7 @@ async function run() {
             number: rows[25].number, printable: true, created: new Date().toISOString() });
           return send(documents[0]);
         }
-        return send({ ...rows[25], sender: {}, blocked: [], issues: [], revision: "sample",
+        return send({ ...rows[25], sender: {}, blocked: [], issues: [], revision: "sample", region_source: "geonames",
           declaration: { description: "CAR PARTS", hs: "1111", qty: 1, grams: 1500, origin: "KR", cents: 10000 },
           parcel: { recipient, gross: 1500, country: "AU", items: [item], service: "31", tax_id: "" } });
       }
@@ -140,6 +144,24 @@ async function run() {
     await text("Рабочий режим").waitFor();
     assert.equal(await button("Предпросмотр PDF").count(), 0);
     const register = button("Оформить EMS с трек-номером");
+    const region = page.getByLabel("Регион (Province code)", {exact:true});
+    const zip = page.getByLabel("Индекс", {exact:true});
+    const country = page.getByLabel("Страна · ISO", {exact:true});
+    await text("GeoNames").waitFor();
+    assert.equal(await region.inputValue(), "NSW");
+    await zip.fill("2620");
+    assert.equal(await region.inputValue(), "");
+    await page.getByText(/Не удалось однозначно определить регион/).waitFor();
+    await zip.fill("2000");
+    await text("GeoNames").waitFor();
+    await country.fill("NZ");
+    assert.equal(await region.inputValue(), "");
+    await page.getByText(/Не удалось однозначно определить регион/).waitFor();
+    await country.fill("AU");
+    await region.fill("Manual");
+    await page.waitForTimeout(500);
+    assert.equal(await region.inputValue(), "Manual");
+    await region.fill("NSW");
     await register.click();
     const dialog = page.getByRole("dialog").filter({ hasText: "Параметры EMS" });
     const radio = name => dialog.getByRole("radio", {name, exact:true});

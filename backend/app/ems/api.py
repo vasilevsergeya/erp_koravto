@@ -21,7 +21,7 @@ from app.core.config import config
 from app.core.db import get_db
 from app.core.security import decrypt, encrypt
 from app.core.settings import direct_secret, put_setting
-from app.ems import invoices, koreapost, registration_mode
+from app.ems import invoices, koreapost, regions, registration_mode
 from app.ems.documents import render
 from app.ems.parcel import Address, Input, Line, Parcel, Sender, ShippingOptions, errors
 from app.ems.tracking import confirmed_track, sync_tracking
@@ -205,13 +205,34 @@ def order_reference(record_id: str) -> str:
     return "ERP" + base64.b32encode(UUID(record_id).bytes).decode("ascii").rstrip("=")
 
 
+class PostalAddress(Input):
+    country: str = Field(max_length=2)
+    postal: str = Field(max_length=20)
+
+
+@router.post("/region")
+def postal_region(address: PostalAddress, user=Depends(writer)):
+    return {"region": regions.lookup(address.country.upper(), address.postal)}
+
+
 @router.get("/invoices/{ident}")
 def invoice(ident: UUID, db: DB, user=Depends(writer)):
     result = order(db, ident)
+    # Sign the unmodified 1C data. Never re-infer or replace an edited region at submission.
+    revision = signature(result)
+    p = result["parcel"]
+    origin = "onec"
+    if not p.recipient.region and ident != DEMO:
+        value = regions.lookup(p.country, p.recipient.postal)
+        origin = "geonames" if value else "empty"
+        if value:
+            recipient = p.recipient.model_copy(update={"region": value})
+            result["parcel"] = p.model_copy(update={"recipient": recipient})
     return dict(
         result,
         id=ident,
-        revision=signature(result),
+        region_source=origin,
+        revision=revision,
         declaration=result["parcel"].declaration,
         issues=errors(result["parcel"], result["sender"]),
     )
