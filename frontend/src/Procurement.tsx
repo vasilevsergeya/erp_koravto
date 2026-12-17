@@ -44,6 +44,7 @@ type Vendor = {
     address1: string;
     phones: string[];
     notes: string;
+    product_types?: { code: string; name: string }[] | null;
   };
   details: typeof emptySupplier;
   requests: number;
@@ -56,7 +57,22 @@ type Directory = {
   defaults: Partial<Header>;
   onec_error?: string;
 };
-const selectable = (v: Vendor) => !v.onec_id || !!v.onec;
+const productTypes = (v?: Vendor) =>
+  v?.onec?.product_types?.filter((t) => t.code) ?? [];
+const typeNames = (v: Vendor) =>
+  productTypes(v)
+    .map((t) => t.name || t.code)
+    .join(", ");
+const selectable = (v: Vendor) => productTypes(v).length > 0;
+function typeHint(v?: Vendor) {
+  if (!v?.onec_id) return "Для подбора выберите поставщика из 1С.";
+  if (!v.onec) return "Поставщик недоступен. Обновите список из 1С.";
+  if (!v.onec.product_types)
+    return "Для подбора по типам товаров обновите расширение «Коравто» в 1С.";
+  if (!selectable(v))
+    return "В 1С откройте карточку контрагента, заполните «Типы товаров поставщика» и запишите изменения.";
+  return "";
+}
 type Totals = {
   asked: number;
   promised: number;
@@ -111,7 +127,7 @@ type Invoice = {
   date: string;
   channel: string;
 };
-type Order = Invoice & { lines: Available[] };
+type Order = Invoice & { lines: Available[]; excluded_count: number };
 type Selection = Part & { asked: number };
 type SelectionMap = Map<string, Selection>;
 const groupKey = (v: Part) => JSON.stringify([v.part, v.kind]);
@@ -341,6 +357,7 @@ function VendorList({
       data?.last_name,
       data?.address1,
       data?.notes,
+      ...productTypes(v).flatMap((t) => [t.code, t.name]),
       ...phones,
     ];
     return (
@@ -373,7 +390,7 @@ function VendorList({
           placeholder={
             local
               ? "Название, город, телефон или марка"
-              : "Имя, фамилия, адрес, телефон или заметки"
+              : "Поставщик, тип товара, адрес, телефон или заметки"
           }
           value={q}
           onChange={(e) => {
@@ -405,7 +422,14 @@ function VendorList({
               <th>Поставщик</th>
               {(local
                 ? ["Марка", "Город", "Контакт / телефон", "Оплата"]
-                : ["First name", "Last name", "Address1", "Телефон", "Заметки"]
+                : [
+                    "Типы товаров",
+                    "First name",
+                    "Last name",
+                    "Address1",
+                    "Телефон",
+                    "Заметки",
+                  ]
               ).map((title) => (
                 <th key={title}>{title}</th>
               ))}
@@ -425,6 +449,15 @@ function VendorList({
                   </td>
                   {v.onec ? (
                     <>
+                      <td className="pr-types">
+                        {typeNames(v) || (
+                          <small className="pr-warning" title={typeHint(v)}>
+                            {v.onec.product_types
+                              ? "Не указаны"
+                              : "Обновите расширение 1С"}
+                          </small>
+                        )}
+                      </td>
                       <td>{v.onec.first_name || "—"}</td>
                       <td>{v.onec.last_name || "—"}</td>
                       <td className="pr-address">{v.onec.address1 || "—"}</td>
@@ -500,7 +533,7 @@ function VendorInfo({ vendor: v, edit }: { vendor: Vendor; edit: () => void }) {
       </div>
       <div className="pr-stats">
         {[
-          ["Тип", d.kind],
+          ["Тип поставщика", d.kind],
           ["Марка", d.brand],
           ...(v.onec_id
             ? [["Город", d.city]]
@@ -519,6 +552,9 @@ function VendorInfo({ vendor: v, edit }: { vendor: Vendor; edit: () => void }) {
       {v.onec && (
         <>
           <h4>Данные из 1С · {v.onec.code}</h4>
+          <p className={selectable(v) ? "" : "pr-warning"}>
+            {typeHint(v) || "Типы товаров · " + typeNames(v)}
+          </p>
           <div className="pr-stats pr-source">
             {[
               ["First name", v.onec.first_name],
@@ -716,11 +752,13 @@ function RequestList({
 function Picker({
   doc,
   supplier,
+  enabled,
   chosen,
   setChosen,
 }: {
   doc?: Doc;
   supplier: number;
+  enabled: boolean;
   chosen: SelectionMap;
   setChosen: (v: SelectionMap) => void;
 }) {
@@ -739,11 +777,13 @@ function Picker({
   });
   const list = useQuery({
     queryKey: ["supply", "orders", params.toString()],
+    enabled,
     queryFn: () =>
       api<{ orders: Invoice[]; total: number }>("/api/onec-orders?" + params),
     gcTime: 0,
     retry: false,
   });
+  if (!enabled) return null;
   const show = (id: string) =>
     setOpened([id, ...opened.filter((v) => v !== id)]);
   const close = (id: string) => {
@@ -908,8 +948,17 @@ function PickOrder({
   close: () => void;
 }) {
   const { data, error, refetch } = useQuery({
-    queryKey: ["supply", "pick", id, exclude],
-    queryFn: () => api<Order>(root + "/orders/" + id + "?exclude=" + exclude),
+    queryKey: ["supply", "pick", id, exclude, supplier],
+    queryFn: () =>
+      api<Order>(
+        root +
+          "/orders/" +
+          id +
+          "?exclude=" +
+          exclude +
+          "&supplier_id=" +
+          supplier,
+      ),
     retry: false,
     gcTime: 0,
     refetchOnWindowFocus: false,
@@ -923,16 +972,18 @@ function PickOrder({
         ? "Нет свободного остатка"
         : "");
   const filtered =
-    data?.lines.filter(
-      (l) =>
-        (!q ||
-          [l.name, l.part, l.kind, data.number, data.client]
-            .join(" ")
-            .toLowerCase()
-            .includes(q.trim().toLowerCase())) &&
-        (mode === "all" ||
-          (mode === "chosen" ? chosen.has(rowKey(l)) : !block(l))),
-    ) || [];
+    (!error &&
+      data?.lines.filter(
+        (l) =>
+          (!q ||
+            [l.name, l.part, l.kind, data.number, data.client]
+              .join(" ")
+              .toLowerCase()
+              .includes(q.trim().toLowerCase())) &&
+          (mode === "all" ||
+            (mode === "chosen" ? chosen.has(rowKey(l)) : !block(l))),
+      )) ||
+    [];
   const active = filtered.filter((l) => !block(l));
   const pick = (lines: Available[], n?: number) => {
     const copy = new Map(chosen);
@@ -983,9 +1034,18 @@ function PickOrder({
       </div>
       <Notice error={error} />
       {!data && !error && <Loader size="sm" />}
+      {data && !error && !data.lines.length && (
+        <p>
+          В этом заказе нет товаров подходящих типов для выбранного поставщика.
+        </p>
+      )}
+      {!error && !!data?.lines.length && data.excluded_count > 0 && (
+        <small>Скрыто позиций по типу товара · {data.excluded_count}</small>
+      )}
       {missing.map((l) => (
-        <div key={rowKey(l)}>
-          {l.part} — строка изменилась в 1С.{" "}
+        <div className="pr-warning" key={rowKey(l)}>
+          {l.part} · {l.kind} — позиция изменилась в 1С или не подходит
+          поставщику.{" "}
           <button
             type="button"
             className="pr-link"
@@ -999,7 +1059,7 @@ function PickOrder({
           </button>
         </div>
       ))}
-      {data && (
+      {!!filtered.length && (
         <div className="pr-scroll">
           <table>
             <thead>
@@ -1120,6 +1180,8 @@ function Editor({
   user,
   done,
   cancel,
+  reload,
+  loading,
 }: {
   doc?: Doc;
   vendor?: Vendor;
@@ -1127,11 +1189,18 @@ function Editor({
   user: User;
   done: (id: number) => void;
   cancel: () => void;
+  reload: () => void;
+  loading: boolean;
 }) {
   const [sid, setSid] = useState(
-    doc?.supplier_id || vendor?.id || dir.items.find(selectable)?.id || 0,
+    doc?.supplier_id ||
+      vendor?.id ||
+      dir.items.find(selectable)?.id ||
+      dir.items.find((v) => v.onec)?.id ||
+      0,
   );
   const supplier = dir.items.find((v) => v.id === sid);
+  const hint = typeHint(supplier);
   const [chosen, setChosen] = useState<SelectionMap>(
     () => new Map(doc?.lines.map((l) => [rowKey(l), l])),
   );
@@ -1145,6 +1214,7 @@ function Editor({
   const selected = Array.from(chosen.values());
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (hint || !chosen.size || loading) return;
     const f = Object.fromEntries(new FormData(e.currentTarget));
     void run(async () => {
       const saved = await api<{ id: number }>(
@@ -1192,14 +1262,23 @@ function Editor({
               value={sid}
               onChange={(e) => {
                 const value = Number(e.target.value);
+                if (
+                  chosen.size &&
+                  !confirm(
+                    "Сменить поставщика и очистить выбранные позиции? Открытые заказы будут проверены заново.",
+                  )
+                )
+                  return;
+                setChosen(new Map());
                 setSid(value);
                 const s = dir.items.find((v) => v.id === value);
                 setBrand(s?.details.brand || "");
                 setName(s?.name.slice(0, 120) || "");
               }}
             >
+              {!sid && <option value={0}>Выберите поставщика из 1С</option>}
               {dir.items
-                .filter((v) => selectable(v) || v.id === sid)
+                .filter((v) => !!v.onec || v.id === sid)
                 .map((v) => (
                   <option value={v.id} key={v.id}>
                     {v.name}
@@ -1208,6 +1287,7 @@ function Editor({
                       : v.onec_id
                         ? " · нет в списке 1С"
                         : " · ERP"}
+                    {v.onec && !selectable(v) && " · нет типов"}
                   </option>
                 ))}
             </select>
@@ -1236,6 +1316,20 @@ function Editor({
               maxLength={120}
             />
           </Field>
+        </div>
+        <div className="pr-tools pr-type-info">
+          <span role="status" className={hint ? "pr-warning" : ""}>
+            {hint || (supplier && "Типы товаров · " + typeNames(supplier))}
+          </span>
+          <Button
+            size="xs"
+            variant="subtle"
+            loading={loading}
+            onClick={reload}
+            leftSection={<RefreshCw size={14} />}
+          >
+            Обновить из 1С
+          </Button>
         </div>
         <h4>Шапка Excel</h4>
         <div className="pr-fields pr-four">
@@ -1273,7 +1367,7 @@ function Editor({
           </Field>
         </div>
       </div>
-      <Picker {...{ doc, chosen, setChosen }} supplier={sid} />
+      <Picker {...{ doc, chosen, setChosen }} supplier={sid} enabled={!hint} />
       <div className="pr-foot">
         <Notice error={error} />
         <div className="pr-tools">
@@ -1283,7 +1377,11 @@ function Editor({
             {sum(selected, (r) => r.asked)} шт.
           </b>
           <span>{amount(selected)}</span>
-          <Button type="submit" disabled={!chosen.size} loading={busy}>
+          <Button
+            type="submit"
+            disabled={!chosen.size || !!hint || loading}
+            loading={busy}
+          >
             {doc ? "Сохранить подбор" : "Сохранить черновик"}
           </Button>
         </div>
@@ -1580,13 +1678,7 @@ export function Procurement({
     setDocId(0);
     setEditing(false);
   };
-  const start = () => {
-    if (!vendors.data?.items.some(selectable)) {
-      setEditVendor(true);
-      return;
-    }
-    setEditing(true);
-  };
+  const start = () => setEditing(true);
   const doc = request.data;
   if (!vendors.data)
     return vendors.error ? (
@@ -1639,6 +1731,14 @@ export function Procurement({
       {editing ? (
         <Editor
           {...{ user, dir, vendor, doc }}
+          loading={vendors.isFetching}
+          reload={() => {
+            void vendors
+              .refetch()
+              .then(() =>
+                cache.invalidateQueries({ queryKey: ["supply", "pick"] }),
+              );
+          }}
           done={async (id) => {
             if (docId) await request.refetch();
             setDocId(id);
@@ -1681,8 +1781,9 @@ export function Procurement({
           )}
           {!dir.items.some(selectable) && !dir.onec_error && (
             <Alert>
-              Добавьте поставщика в 1С или создайте его в ERP при оформлении
-              заявки.
+              {dir.items.some((v) => v.onec && !v.onec.product_types)
+                ? "Обновите расширение «Коравто» в 1С для подбора по типам товаров."
+                : "Для подбора заполните «Типы товаров поставщика» в карточке контрагента в 1С."}
             </Alert>
           )}
           <RequestList

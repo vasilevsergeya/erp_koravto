@@ -10,6 +10,13 @@ from app.integrations.onec import OneCError, customer_endpoint
 from app.services.onec_customers import connection_settings
 
 
+class ProductType(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    code: str
+    name: str
+
+
 class OneCSupplier(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -21,6 +28,9 @@ class OneCSupplier(BaseModel):
     address1: str
     phones: list[str]
     notes: str
+    # Older versions of the extension omit this field. Do not allow picking
+    # until the supplier's types can be verified.
+    product_types: list[ProductType] | None = None
 
     @property
     def label(self) -> str:

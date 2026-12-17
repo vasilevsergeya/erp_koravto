@@ -310,3 +310,19 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.pr .pr-suppliers .pr-types {
+  min-width: 115px;
+  max-width: 240px;
+  color: #086e77;
+  white-space: normal;
+}
+.pr-type-info {
+  background: #f3f8fa;
+  border-radius: 8px;
+  padding: 6px 12px;
+}
+.pr-type-info > span {
+  flex: 1 1 260px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

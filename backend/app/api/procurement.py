@@ -198,6 +198,21 @@ def read_order(db, invoice):
     return order
 
 
+def supplier_types(db, supplier_id):
+    supplier = one(db, "SELECT onec_id FROM supply_supplier WHERE id=:id", id=supplier_id)
+    if not supplier["onec_id"]:
+        raise HTTPException(409, "Для подбора выберите поставщика из 1С.")
+    entry = fetch_suppliers(db).get(supplier["onec_id"])
+    if not entry:
+        raise HTTPException(409, "Поставщик недоступен в 1С. Обновите список поставщиков.")
+    if entry.product_types is None:
+        raise HTTPException(409, "Для подбора по типам товаров обновите расширение «Коравто» в 1С.")
+    codes = {t.code for t in entry.product_types if t.code}
+    if not codes:
+        raise HTTPException(409, "Заполните «Типы товаров поставщика» в карточке контрагента в 1С.")
+    return codes
+
+
 def invoice_lines(order):
     # 1C supplies no stable line IDs. Fold repeats by invoice, article and type,
     # independent of display order. Different types may share the same part number.
@@ -218,6 +233,7 @@ def invoice_lines(order):
                 number=order.number,
                 part=part,
                 kind=kind,
+                type_code=item.kind.strip(),
                 name=item.description.strip() or part,
                 qty=0,
                 onec=0,
@@ -225,6 +241,10 @@ def invoice_lines(order):
                 price=None,
             ),
         )
+        # A legacy allocation key cannot separate identical article/name
+        # pairs with distinct 1C codes. Never allocate their combined quantity.
+        if line["type_code"] != item.kind.strip():
+            line["type_code"] = ""
         line["qty"] += int(item.qty)
         line["onec"] += int(item.received_qty or 0)
         if not part or item.qty <= 0 or item.qty != int(item.qty):
@@ -296,9 +316,11 @@ def availability(line, history):
 
 
 @router.get("/orders/{invoice}")
-def pick_order(invoice: UUID, db: DB, exclude: int = 0):
+def pick_order(invoice: UUID, db: DB, supplier_id: int, exclude: int = 0):
+    codes = supplier_types(db, supplier_id)
     order = read_order(db, invoice)
-    items = invoice_lines(order)
+    all_items = invoice_lines(order)
+    items = {key: line for key, line in all_items.items() if line["type_code"] in codes}
     catalog(items.values())
     history = allocation_history(db, invoice, exclude)
     return dict(
@@ -306,17 +328,26 @@ def pick_order(invoice: UUID, db: DB, exclude: int = 0):
         number=order.number,
         client=order.client,
         status=order.status,
+        excluded_count=len(all_items) - len(items),
         lines=[availability(line, history[key]) for key, line in items.items()],
     )
 
 
-def snapshots(db, selections):
-    # fetch() commits to release the connection. Do all 1C reads BEFORE taking locks.
+def snapshots(db, selections, supplier_id):
+    # Both external reads release the DB connection. Check the latest supplier
+    # settings after reading invoices and before taking any write locks.
     ids = sorted({line.invoice for line in selections})
     if len(ids) > 50:
         raise HTTPException(422, "В одну заявку можно включить до 50 заказов.")
     result = {key: invoice_lines(read_order(db, key)) for key in ids}
-    catalog(line for items in result.values() for line in items.values())
+    codes = supplier_types(db, supplier_id)
+    for selection in selections:
+        item = result[selection.invoice].get((selection.part, selection.kind))
+        if not item or item["type_code"] not in codes:
+            raise HTTPException(
+                409, f"{selection.part} · {selection.kind} недоступен для этого поставщика. Обновите подбор."
+            )
+    catalog(result[s.invoice][s.part, s.kind] for s in selections)
     return result
 
 
@@ -396,10 +427,9 @@ def request_info(key: int, db: DB):
 
 @router.post("/requests")
 def draft(body: Draft, db: DB, actor: User, key: int | None = None):
-    source = snapshots(db, body.lines)
+    source = snapshots(db, body.lines, body.supplier_id)
     if key is not None:
         check_version(document(db, key, True), body.version, "draft")
-    one(db, "SELECT id FROM supply_supplier WHERE id=:id", id=body.supplier_id)
     validate(db, source, body.lines, body.supplier_id, key or 0)
     params = dict(
         sid=body.supplier_id,
@@ -435,9 +465,10 @@ def draft(body: Draft, db: DB, actor: User, key: int | None = None):
 
 @router.post("/requests/{key}/sent")
 def mark_sent(key: int, body: Version, db: DB, actor: User):
-    check_version(document(db, key), body.version, "draft")
+    original = document(db, key)
+    check_version(original, body.version, "draft")
     lines = [Selection(**{k: row[k] for k in Selection.model_fields}) for row in lines_for(db, key)]
-    source = snapshots(db, lines)
+    source = snapshots(db, lines, original["supplier_id"])
     doc = document(db, key, True)
     check_version(doc, body.version, "draft")
     validate(db, source, lines, doc["supplier_id"], key)
@@ -488,7 +519,12 @@ def excel(key: int, db: DB):
     doc = document(db, key)
     if doc["stage"] == "cancelled":
         raise HTTPException(409, "Заявка отменена.")
-    data = supply_excel(doc["header"], doc["day"], lines_for(db, key))
+    lines = lines_for(db, key)
+    if doc["stage"] == "draft":
+        selections = [Selection(**{k: row[k] for k in Selection.model_fields}) for row in lines]
+        snapshots(db, selections, doc["supplier_id"])
+        check_version(document(db, key), doc["version"], "draft")
+    data = supply_excel(doc["header"], doc["day"], lines)
     return Response(
         data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

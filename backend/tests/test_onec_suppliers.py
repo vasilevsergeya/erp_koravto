@@ -15,7 +15,7 @@ from app.services import onec_suppliers as service
 
 def example(**kwargs):
     return dict(
-        id=str(uuid4()), code="001", name="Example", first_name="가", last_name="",
+        id=str(uuid4()), product_types=[dict(code="01", name="A")], code="001", name="Example", first_name="가", last_name="",
         address1="서울", phones=["001", "002"], notes="Строка 1\nСтрока 2",
     ) | kwargs
 
@@ -44,12 +44,23 @@ class TransportTest(unittest.TestCase):
         self.assertEqual(value, item.model_dump(mode="json"))
         self.assertFalse(self.fetch({"suppliers": []}))
 
+    def test_types_and_legacy(self):
+        old = example()
+        del old["product_types"]
+        current = example(product_types=[dict(code=" 01 ", name=" A "), dict(code="02", name="B")])
+        result = self.fetch({"suppliers": [old, current, example(product_types=[])]})
+        legacy, linked, empty = result.values()
+        self.assertIsNone(legacy.product_types)
+        self.assertEqual([(t.code, t.name) for t in linked.product_types], [("01", "A"), ("02", "B")])
+        self.assertEqual(empty.product_types, [])
+
     def test_rejects_bad_responses(self):
         a = example()
         for data, status, expected in [
             ({}, 404, 503), ({}, 403, 403), ({}, 500, 502), ({}, 200, 502),
             ({"suppliers": [a, a]}, 200, 502),
             ({"suppliers": [example(id="bad")]}, 200, 502),
+            ({"suppliers": [example(product_types=[{"name": "A"}])]}, 200, 502),
         ]:
             with self.assertRaises(HTTPException) as error:
                 self.fetch(data, status)
@@ -74,6 +85,8 @@ class TransportTest(unittest.TestCase):
             self.assertNotEqual(row["id"], local["id"])
             self.assertEqual(row["onec"]["phones"], a.phones)
             self.assertEqual(row["onec"]["notes"], a.notes)
+            self.assertEqual(row["onec"]["product_types"], [dict(code="01", name="A")])
+            self.assertNotIn("product_types", row["details"])
             self.assertNotIn("notes", row["details"])
             self.assertFalse(row["details"]["phone"])
             self.assertEqual(read(a, b)[a.id]["version"], row["version"])
