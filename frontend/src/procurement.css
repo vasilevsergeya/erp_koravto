@@ -326,3 +326,37 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.pr-vendor-types {
+  border: 1px solid #dce5ed;
+  border-radius: 9px;
+  background: #f7fafc;
+  padding: 10px 12px;
+}
+.pr-card > .pr-vendor-types {
+  margin-bottom: 14px;
+}
+.pr-vendor-types .pr-tools {
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-bottom: 6px;
+}
+.pr-vendor-types h4 {
+  margin: 0;
+}
+.pr-vendor-types ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pr-vendor-types li {
+  background: #e0f3f0;
+  color: #09635d;
+  padding: 3px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}

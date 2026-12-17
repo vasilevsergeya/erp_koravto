@@ -195,6 +195,53 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
     </label>
   );
 }
+function VendorTypes({
+  vendor,
+  refresh,
+  loading,
+}: {
+  vendor: Vendor;
+  refresh?: () => void;
+  loading?: boolean;
+}) {
+  const types = productTypes(vendor);
+  return (
+    <section className="pr-vendor-types" aria-label="Типы номенклатуры">
+      <div className="pr-tools">
+        <h4>Типы номенклатуры</h4>
+        {refresh ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="subtle"
+            loading={loading}
+            onClick={refresh}
+            leftSection={<RefreshCw size={14} />}
+          >
+            Обновить из 1С
+          </Button>
+        ) : (
+          <small>Настраиваются в 1С</small>
+        )}
+      </div>
+      {types.length ? (
+        <ul>
+          {types.map((t) => (
+            <li key={t.code} title={"Код в 1С · " + t.code}>
+              {t.name || t.code}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <small className="pr-warning">
+          {vendor.onec?.product_types
+            ? "Не указаны в 1С. Заполните «Типы товаров поставщика» в карточке контрагента."
+            : typeHint(vendor)}
+        </small>
+      )}
+    </section>
+  );
+}
 function VendorEdit({
   vendor,
   onClose,
@@ -264,6 +311,7 @@ function VendorEdit({
       centered
     >
       <form onSubmit={submit} className="pr">
+        {vendor?.onec_id && <VendorTypes vendor={vendor} />}
         <div className="pr-fields">
           <Field label="Название">
             <input
@@ -521,7 +569,17 @@ function VendorList({
     </>
   );
 }
-function VendorInfo({ vendor: v, edit }: { vendor: Vendor; edit: () => void }) {
+function VendorInfo({
+  vendor: v,
+  edit,
+  refresh,
+  loading,
+}: {
+  vendor: Vendor;
+  edit: () => void;
+  refresh: () => void;
+  loading: boolean;
+}) {
   const d = v.details;
   return (
     <div className="pr-card">
@@ -531,6 +589,9 @@ function VendorInfo({ vendor: v, edit }: { vendor: Vendor; edit: () => void }) {
           {v.onec_id ? "Условия закупки в ERP" : "Изменить поставщика"}
         </Button>
       </div>
+      {v.onec_id && (
+        <VendorTypes vendor={v} refresh={refresh} loading={loading} />
+      )}
       <div className="pr-stats">
         {[
           ["Тип поставщика", d.kind],
@@ -552,9 +613,6 @@ function VendorInfo({ vendor: v, edit }: { vendor: Vendor; edit: () => void }) {
       {v.onec && (
         <>
           <h4>Данные из 1С · {v.onec.code}</h4>
-          <p className={selectable(v) ? "" : "pr-warning"}>
-            {typeHint(v) || "Типы товаров · " + typeNames(v)}
-          </p>
           <div className="pr-stats pr-source">
             {[
               ["First name", v.onec.first_name],
@@ -1760,7 +1818,11 @@ export function Procurement({
           items={dir.items}
           loading={vendors.isFetching}
           refresh={() => void vendors.refetch()}
-          open={setVendorId}
+          open={(id) => {
+            setVendorId(id);
+            if (dir.items.find((v) => v.id === id)?.onec_id)
+              void vendors.refetch();
+          }}
           create={() => setEditVendor(true)}
         />
       ) : (
@@ -1776,10 +1838,15 @@ export function Procurement({
                   ← К поставщикам
                 </Button>
               </div>
-              <VendorInfo vendor={vendor} edit={() => setEditVendor(true)} />
+              <VendorInfo
+                vendor={vendor}
+                edit={() => setEditVendor(true)}
+                refresh={() => void vendors.refetch()}
+                loading={vendors.isFetching}
+              />
             </>
           )}
-          {!dir.items.some(selectable) && !dir.onec_error && (
+          {!vendor && !dir.items.some(selectable) && !dir.onec_error && (
             <Alert>
               {dir.items.some((v) => v.onec && !v.onec.product_types)
                 ? "Обновите расширение «Коравто» в 1С для подбора по типам товаров."
