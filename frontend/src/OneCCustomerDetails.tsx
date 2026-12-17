@@ -1,9 +1,12 @@
+import { useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import i18n from "./i18n";
 import "./onec-orders.css";
 
 export type OneCOrder = {
   order_id?: string;
+  date?: string;
   number: string;
   number_1c?: string;
   sales_channel_number?: string;
@@ -12,8 +15,13 @@ export type OneCOrder = {
   project: string;
 };
 
-export type DialogOrder = Pick<OneCOrder, "number"> & Partial<Pick<OneCOrder,
-  "order_id" | "number_1c" | "sales_channel_number" | "project">>;
+export type DialogOrder = Pick<OneCOrder, "number"> &
+  Partial<
+    Pick<
+      OneCOrder,
+      "order_id" | "number_1c" | "sales_channel_number" | "project"
+    >
+  >;
 type OrderLinks = { onOpenOrder?: (order: DialogOrder) => void };
 
 export type OneCClient = {
@@ -237,64 +245,17 @@ export function OneCCustomerDetails({
           )}
           <ol className="onec-order-list" aria-label={t("orders")}>
             {orders.map((order, index) => (
-              <li className="onec-order-card" key={index}>
-                <div className="onec-order-heading">
-                  <span>
-                    {t(
-                      "amount" in order &&
-                        (!order.sales_channel_number ||
-                          order.sales_channel_number === order.number)
-                        ? "channelOrderNumber"
-                        : "orderNumber",
-                    )}
-                  </span>
-                  {onOpenOrder ? (
-                    <button className="onec-order-link" type="button" dir="auto"
-                      aria-label={"Открыть заказ " + order.number} onClick={() => onOpenOrder(order)}>
-                      {order.number}
-                    </button>
-                  ) : <b dir="auto">{order.number}</b>}
-                </div>
-                {"amount" in order && (
-                  <dl className="onec-order-fields">
-                    {order.sales_channel_number &&
-                      order.sales_channel_number !== order.number && (
-                        <div>
-                          <dt>{t("channelOrderNumber")}</dt>
-                          <dd dir="auto">{onOpenOrder ? (
-                            <button className="onec-order-link" type="button" onClick={() => onOpenOrder(order)}>
-                              {order.sales_channel_number}
-                            </button>
-                          ) : order.sales_channel_number}</dd>
-                        </div>
-                      )}
-                    <div>
-                      <dt>{t("onecOrderNumber")}</dt>
-                      <dd dir="auto">{order.number_1c && onOpenOrder ? (
-                        <button className="onec-order-link" type="button" onClick={() => onOpenOrder(order)}>
-                          {order.number_1c}
-                        </button>
-                      ) : order.number_1c || "—"}</dd>
-                    </div>
-                    <div>
-                      <dt>{t("amount")}</dt>
-                      <dd className="onec-order-amount">
-                        {amountFormat.format(order.amount)}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>{t("salesChannel")}</dt>
-                      <dd dir="auto">{order.project || "—"}</dd>
-                    </div>
-                    <div>
-                      <dt>{t("shippingNumber")}</dt>
-                      <dd className="onec-tracking-number" dir="auto">
-                        {order.shipping_number || "—"}
-                      </dd>
-                    </div>
-                  </dl>
-                )}
-              </li>
+              <OrderRow
+                key={JSON.stringify([
+                  order.number,
+                  "number_1c" in order && order.number_1c,
+                  index,
+                ])}
+                order={order}
+                compact={compact}
+                amountFormat={amountFormat}
+                onOpenOrder={onOpenOrder}
+              />
             ))}
           </ol>
         </>
@@ -302,6 +263,144 @@ export function OneCCustomerDetails({
         <p className="onec-order-hint">{t("noOrders")}</p>
       )}
     </section>
+  );
+}
+
+function OrderRow({
+  order,
+  compact,
+  amountFormat,
+  onOpenOrder,
+}: OrderLinks & {
+  order: OneCOrder | Pick<OneCOrder, "number">;
+  compact: boolean;
+  amountFormat: Intl.NumberFormat;
+}) {
+  const { t } = useTranslation("onecOrders");
+  const [expanded, setExpanded] = useState(false);
+  const date = "date" in order && order.date?.match(/^\d{4}-\d{2}-\d{2}/)?.[0];
+  return (
+    <li className="onec-order-card">
+      {compact && (
+        <div className="onec-order-summary">
+          <button
+            type="button"
+            className="onec-order-toggle"
+            aria-expanded={expanded}
+            aria-label={t("orderNumber") + " " + order.number}
+            onClick={() => setExpanded(!expanded)}
+          >
+            <ChevronRight size={16} aria-hidden="true" />
+          </button>
+          {onOpenOrder ? (
+            <button
+              type="button"
+              className="onec-order-link"
+              dir="auto"
+              title={order.number}
+              aria-label={"Открыть заказ " + order.number}
+              onClick={() => onOpenOrder(order)}
+            >
+              {order.number}
+            </button>
+          ) : (
+            <b title={order.number}>{order.number}</b>
+          )}
+          <time dateTime={date || undefined} title={date || t("numbersOnly")}>
+            {date ? date.split("-").reverse().join(".") : "—"}
+          </time>
+          <strong className="onec-order-amount">
+            {"amount" in order ? amountFormat.format(order.amount) : "—"}
+          </strong>
+        </div>
+      )}
+      {(!compact || expanded) && (
+        <>
+          <div className="onec-order-heading">
+            <span>
+              {t(
+                "amount" in order &&
+                  (!order.sales_channel_number ||
+                    order.sales_channel_number === order.number)
+                  ? "channelOrderNumber"
+                  : "orderNumber",
+              )}
+            </span>
+            {onOpenOrder ? (
+              <button
+                className="onec-order-link"
+                type="button"
+                dir="auto"
+                aria-label={"Открыть заказ " + order.number}
+                onClick={() => onOpenOrder(order)}
+              >
+                {order.number}
+              </button>
+            ) : (
+              <b dir="auto">{order.number}</b>
+            )}
+          </div>
+          {"amount" in order && (
+            <dl className="onec-order-fields">
+              {order.sales_channel_number &&
+                order.sales_channel_number !== order.number && (
+                  <div>
+                    <dt>{t("channelOrderNumber")}</dt>
+                    <dd dir="auto">
+                      {onOpenOrder ? (
+                        <button
+                          className="onec-order-link"
+                          type="button"
+                          onClick={() => onOpenOrder(order)}
+                        >
+                          {order.sales_channel_number}
+                        </button>
+                      ) : (
+                        order.sales_channel_number
+                      )}
+                    </dd>
+                  </div>
+                )}
+              <div>
+                <dt>{t("onecOrderNumber")}</dt>
+                <dd dir="auto">
+                  {order.number_1c && onOpenOrder ? (
+                    <button
+                      className="onec-order-link"
+                      type="button"
+                      onClick={() => onOpenOrder(order)}
+                    >
+                      {order.number_1c}
+                    </button>
+                  ) : (
+                    order.number_1c || "—"
+                  )}
+                </dd>
+              </div>
+              <div>
+                <dt>{t("amount")}</dt>
+                <dd className="onec-order-amount">
+                  {amountFormat.format(order.amount)}
+                </dd>
+              </div>
+              <div>
+                <dt>{t("salesChannel")}</dt>
+                <dd dir="auto">{order.project || "—"}</dd>
+              </div>
+              <div>
+                <dt>{t("shippingNumber")}</dt>
+                <dd className="onec-tracking-number" dir="auto">
+                  {order.shipping_number || "—"}
+                </dd>
+              </div>
+            </dl>
+          )}
+          {compact && !("amount" in order) && (
+            <p className="onec-order-hint">{t("numbersOnly")}</p>
+          )}
+        </>
+      )}
+    </li>
   );
 }
 
@@ -321,7 +420,12 @@ export function OneCCandidates({
         {t("possibleMatch")} · {candidates.length}
       </summary>
       {candidates.map((client, index) => (
-        <OneCCustomerDetails key={index} client={client} compact={compact} onOpenOrder={onOpenOrder} />
+        <OneCCustomerDetails
+          key={index}
+          client={client}
+          compact={compact}
+          onOpenOrder={onOpenOrder}
+        />
       ))}
     </details>
   );

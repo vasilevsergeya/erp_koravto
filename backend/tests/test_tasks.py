@@ -426,6 +426,70 @@ class TasksAcceptance(unittest.TestCase):
         with SessionLocal() as db:
             self.assertEqual(db.get(Attachment, file.json()["id"]).uploaded_by, self.staff)
 
+    def test_description_images_reactions_and_order_picker(self):
+        image = self.client.post("/api/task-uploads", files={"file": ("sample.png", b"fixture")})
+        self.assertEqual(image.status_code, 201)
+        file_id = image.json()["id"]
+        doc = {"type": "doc", "content": [
+            {"type": "heading", "attrs": {"level": 2}, "content": [
+                {"type": "text", "text": "Caption", "marks": [
+                    {"type": "bold"}, {"type": "underline"},
+                    {"type": "textStyle", "attrs": {"color": "#aabbcc"}}
+                ]}
+            ]},
+            {"type": "taskImage", "attrs": {"fileId": file_id}},
+            {"type": "paragraph", "content": [{"type": "text", "text": "Below"}]},
+        ]}
+        key = uid()[:10]
+        task, _ = self.create(order_no=key, description="Caption\nBelow",
+                              description_doc=doc, attachment_ids=[file_id])
+        path = "/api/tasks/" + task["code"]
+        numbers = self.staff_client.get("/api/task-order-numbers", params={"q": key[2:]})
+        self.assertEqual(numbers.status_code, 200, numbers.text)
+        self.assertIn({"number": key}, numbers.json())
+        self.assertNotIn("part_no", task)
+        self.assertNotIn("quantity", task)
+        for client, emoji in ((self.staff_client, "👍"), (self.client, "🔥"), (self.client, "✅")):
+            self.assertEqual(client.put(path + "/reaction", json={"emoji": emoji}).status_code, 200)
+        detail = self.client.get(path).json()
+        self.assertEqual(detail["description_doc"], doc)
+        self.assertEqual(detail["version"], 1)
+        self.assertEqual({r["emoji"] for r in detail["description_reactions"]}, {"👍", "✅"})
+        self.assertEqual(self.staff_client.put(path + "/reaction", json={"emoji": None}).status_code, 200)
+        self.assertEqual(self.client.put(path + "/reaction", json={"emoji": "?"}).status_code, 422)
+        self.assertEqual(len(self.client.get(path).json()["description_reactions"]), 1)
+        for fields in [
+            {"attachment_ids": []},
+            {"attachment_ids": [file_id] * 21},
+            {"description_doc": {"type": "doc", "content": [{"type": "iframe"}]}},
+            {"description_doc": {"type": "doc", "content": [
+                {"type": "taskImage", "attrs": {"fileId": uid()}}
+            ]}},
+        ]:
+            response = self.client.patch(path, json={"version": 1, **fields})
+            self.assertEqual(response.status_code, 422, response.text)
+        self.change(task, watchers=[self.other], assignee_id=self.other, status_id=self.statuses[1]["id"])
+        self.assertEqual(self.client.get(path).json()["description_doc"], doc)
+
+    def test_completion_note_after_status_autosave_is_not_duplicated(self):
+        task, _ = self.create()
+        task = self.change(task, status_id=self.statuses[2]["id"])
+        self.change(task, completion_comment="Done")
+        path = "/api/tasks/" + task["code"]
+        duplicate = {"version": task["version"], "completion_comment": "Done"}
+        self.assertEqual(self.client.patch(path, json=duplicate).status_code, 409)
+        self.assertEqual([x["text"] for x in self.client.get(path).json()["comments"]], ["Done"])
+
+    def test_twenty_arbitrary_attachments(self):
+        files = []
+        for i in range(20):
+            response = self.client.post("/api/task-uploads", files={"file": (f"x{i}.unknown", b"data")})
+            self.assertEqual(response.status_code, 201)
+            files.append(response.json()["id"])
+        task, _ = self.create(attachment_ids=files)
+        self.assertEqual(task["attachment_ids"], files)
+        self.assertEqual(len(self.client.get("/api/tasks/" + task["code"]).json()["attachments"]), 20)
+
     def test_thread_ownership_reply_notification_and_deletion(self):
         task, _ = self.create()
         other, _ = self.create()

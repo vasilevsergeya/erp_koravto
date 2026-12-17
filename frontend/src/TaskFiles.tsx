@@ -30,16 +30,29 @@ export function pastedImages(data: DataTransfer) {
   });
 }
 
-function DraftThumbnail({ file }: { file: DraftTaskFile }) {
+export function DraftThumbnail({ file, size = 160 }: { file: DraftTaskFile; size?: number }) {
   const ref = useRef<HTMLImageElement>(null);
   useEffect(() => {
     if (!ref.current || !file.local) return;
-    const url = URL.createObjectURL(file.local);
-    ref.current.src = url;
-    return () => URL.revokeObjectURL(url);
-  }, [file.local]);
+    // The ERP's img-src allows data previews but not blob URLs. Keep the
+    // original file separate and downsample the preview in the browser.
+    const element = ref.current;
+    let cancelled = false;
+    createImageBitmap(file.local).then(bitmap => {
+      try {
+        if (cancelled) return;
+        const canvas = document.createElement("canvas");
+        const scale = Math.min(1, size / Math.max(bitmap.width, bitmap.height));
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        canvas.getContext("2d")?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        element.src = canvas.toDataURL();
+      } finally { bitmap.close(); }
+    }).catch(() => { /* An unsupported image is still available as a file. */ });
+    return () => { cancelled = true; };
+  }, [file.local, size]);
   return (
-    <img ref={ref} alt={file.name} src={file.local ? undefined : file.url + "?preview=160"} />
+    <img ref={ref} alt={file.name} src={file.local || !file.url ? undefined : file.url + "?preview=" + size} />
   );
 }
 

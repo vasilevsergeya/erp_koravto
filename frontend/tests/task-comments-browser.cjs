@@ -45,6 +45,10 @@ const assert = require("node:assert/strict");
     board_id: "board", type_id: "type", status_id: "open", version: 1,
     description: "Текст", attachments: [documentFile], attachment_ids: ["doc"],
   });
+  await page.route("**/tasks/T-1", async route => {
+    const response = await route.fetch();
+    await route.fulfill({response, headers: {...response.headers(), "Content-Security-Policy": "img-src 'self' data:"}});
+  });
   await page.route("**/health", route => route.fulfill({ json: { ok: true } }));
   await page.route("**/api/**", async route => {
     const req = route.request();
@@ -170,7 +174,7 @@ const assert = require("node:assert/strict");
     const edit = page.locator(".task-detail-top").getByRole("button", {name: "Изменить"});
     const form = page.locator(".task-form");
     const description = form.getByLabel("Описание", {exact: true});
-    const save = form.getByRole("button", {name: "Сохранить"});
+    const save = form.locator(".task-actions button[type=submit]");
     const drafts = form.locator(".task-draft-file img");
     const pictures = page.locator(".task-description .tc-photo");
     await edit.click();
@@ -178,7 +182,7 @@ const assert = require("node:assert/strict");
     await description.press("End");
     await page.evaluate(() => navigator.clipboard.writeText(" + Markdown"));
     await description.press("Control+v");
-    await page.waitForFunction(() => document.querySelector(".task-form textarea")?.value === "Текст + Markdown");
+    await page.waitForFunction(() => document.querySelector(".task-form .tiptap")?.innerText === "Текст + Markdown");
     await pasteImage(description);
     await drafts.first().waitFor();
     await pasteImage(description);
@@ -187,11 +191,12 @@ const assert = require("node:assert/strict");
     await drafts.nth(2).waitFor();
     await form.locator(".task-draft-file:has(img) button").nth(1).click();
     assert.equal(await drafts.count(), 2);
-    assert.equal(uploads, 0);
-    assert.equal(await description.inputValue(), "Текст + Markdown");
-    assert.ok(await drafts.evaluateAll(list => list.every(img => img.naturalWidth > 0)));
+    await form.locator(".task-picture img").nth(1).waitFor();
+    assert.ok((await description.innerText()).includes("Текст + Markdown"));
+    await page.waitForFunction(() => Array.from(document.querySelectorAll(".task-draft-file img, .task-picture img"))
+      .every(img => img.naturalWidth > 0));
     await save.click();
-    await form.getByText("Повторите загрузку").waitFor();
+    await form.getByText("Повторите загрузку", {exact:false}).waitFor();
     assert.equal(saves.length, 0);
     await save.click();
     await pictures.nth(1).waitFor();

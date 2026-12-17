@@ -191,6 +191,51 @@ function Composer({ team, url, editing, parent, cancel, onChange }: ComposerProp
   );
 }
 
+export function TaskReactions({userId, reactions, emoji, path, onChange}: {
+  userId: string; reactions: Reaction[]; emoji: string[]; path: string; onChange: () => void;
+}) {
+  const [choosing, setChoosing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const ownReaction = reactions.find(r => r.user_id === userId)?.emoji;
+  async function change(symbol: string) {
+    setChoosing(false);
+    if (busy) return;
+    setError("");
+    setBusy(true);
+    try {
+      await api(path + "/reaction", "PUT", {emoji: symbol === ownReaction ? null : symbol});
+      onChange();
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <>
+    {Array.from(new Set(reactions.map(r => r.emoji))).map(symbol => {
+      const names = reactions.filter(r => r.emoji === symbol).map(r => r.name);
+      return <button key={symbol} type="button" className="tc-pill" aria-pressed={symbol === ownReaction}
+        disabled={busy} title={names.join(", ")} onClick={() => void change(symbol)}>
+        {symbol} <span>{names.length}</span>
+      </button>;
+    })}
+    <Popover opened={choosing} onChange={setChoosing} position="top" shadow="sm" radius="lg" trapFocus>
+      <Popover.Target>
+        <ActionIcon size="sm" variant="subtle" color="gray" title={t("react")} aria-label={t("react")}
+          disabled={busy} onClick={() => setChoosing(!choosing)}><SmilePlus size={15} /></ActionIcon>
+      </Popover.Target>
+      <Popover.Dropdown p={6}>
+        <div className="tc-emojis">
+          {emoji.map(symbol => <button key={symbol} type="button" aria-pressed={symbol === ownReaction}
+            onClick={() => void change(symbol)}>{symbol}</button>)}
+        </div>
+      </Popover.Dropdown>
+    </Popover>
+    {error && <Alert role="alert" color="red">{error}</Alert>}
+  </>;
+}
+
 function CommentRow({ node, parent, depth, context }: {
   node: Thread;
   parent?: TaskComment;
@@ -200,26 +245,19 @@ function CommentRow({ node, parent, depth, context }: {
   const { team, userId, emoji, url, formatDate, onChange, open } = context;
   const { item, replies } = node;
   const [mode, setMode] = useState<"reply" | "edit" | null>(null);
-  const [choosing, setChoosing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const mine = item.author_id === userId;
-  const ownReaction = item.reactions.find(r => r.user_id === userId)?.emoji;
   const initials = item.author_name.trim().split(/\s+/).slice(0, 2).map(s => s[0]).join("").toUpperCase();
   const color = parseInt(item.author_id.slice(0, 4), 16) % 360 || 155;
 
-  async function change(emoji?: string) {
-    setChoosing(false);
-    if (busy || (!emoji && !window.confirm(t("deleteComment")))) return;
+  async function change() {
+    if (busy || !window.confirm(t("deleteComment"))) return;
     setError("");
     setBusy(true);
     try {
       const path = url + "/" + item.id;
-      if (emoji) {
-        await api(path + "/reaction", "PUT", { emoji: emoji === ownReaction ? null : emoji });
-      } else {
-        await api(path, "DELETE");
-      }
+      await api(path, "DELETE");
       onChange();
     } catch (e) {
       setError(message(e));
@@ -254,27 +292,10 @@ function CommentRow({ node, parent, depth, context }: {
                 {item.attachments.map(file => <FileView key={file.id} file={file} open={() => open(imageOf(file))} />)}
               </div>}
               <div className="tc-bar tc-actions">
-                {Array.from(new Set(item.reactions.map(r => r.emoji))).map(symbol => {
-                  const names = item.reactions.filter(r => r.emoji === symbol).map(r => r.name);
-                  return <button key={symbol} type="button" className="tc-pill" aria-pressed={symbol === ownReaction}
-                    disabled={busy} title={names.join(", ")} onClick={() => void change(symbol)}>
-                    {symbol} <span>{names.length}</span>
-                  </button>;
-                })}
+                <TaskReactions userId={userId} reactions={item.reactions} emoji={emoji}
+                  path={url + "/" + item.id} onChange={onChange} />
                 <ActionIcon size="sm" variant="subtle" color="gray" title={t("reply")} aria-label={t("reply")}
                   onClick={() => setMode("reply")}><Reply size={15} /></ActionIcon>
-                <Popover opened={choosing} onChange={setChoosing} position="top" shadow="sm" radius="lg" trapFocus>
-                  <Popover.Target>
-                    <ActionIcon size="sm" variant="subtle" color="gray" title={t("react")} aria-label={t("react")}
-                      disabled={busy} onClick={() => setChoosing(!choosing)}><SmilePlus size={15} /></ActionIcon>
-                  </Popover.Target>
-                  <Popover.Dropdown p={6}>
-                    <div className="tc-emojis">
-                      {emoji.map(symbol => <button key={symbol} type="button" aria-pressed={symbol === ownReaction}
-                        onClick={() => void change(symbol)}>{symbol}</button>)}
-                    </div>
-                  </Popover.Dropdown>
-                </Popover>
                 {mine && <>
                   <ActionIcon size="sm" variant="subtle" color="gray" title={t("edit")} aria-label={t("edit")}
                     disabled={busy || !!mode} onClick={() => setMode("edit")}><Pencil size={14} /></ActionIcon>

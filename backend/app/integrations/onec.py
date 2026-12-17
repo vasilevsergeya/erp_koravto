@@ -4,6 +4,7 @@ import asyncio
 import json
 import math
 import re
+from datetime import date
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -212,6 +213,8 @@ class OneCAdapter:
                                 for key in ("number", "amount", "shipping_number", "project")
                             }
                         )
+                        if order.get("date"):
+                            details[-1]["date"] = date.fromisoformat(order["date"]).isoformat()
                         for key in ("cancelled", "fully_returned"):
                             if key in order:
                                 if type(order[key]) is not bool:

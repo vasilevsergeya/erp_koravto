@@ -150,13 +150,13 @@
   background: none;
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 4px;
   text-align: left;
   padding: 0;
   width: 100%;
   cursor: grab;
   color: inherit;
-  margin-bottom: 12px;
+  margin-bottom: 0;
   overflow-wrap: anywhere;
 }
 .task-card strong {
@@ -376,3 +376,19 @@
     padding: 12px;
   }
 }
+
+
+.task-card-meta { display: flex; justify-content: space-between; gap: 4px; flex-wrap: wrap; width: 100%; }
+.task-add {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: 32px;
+  color: #42685c;
+  border: 1px dashed #b6cfc6;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+}
+.task-add:hover, .task-add:focus-visible { background: #dcece6; color: #006451; }
+.task-draft-state { position: sticky; top: 0; z-index: 3; background: white; }

@@ -26,18 +26,19 @@ import {
 } from "@mantine/core";
 import { Bell, GripVertical, Pencil, Plus, Settings2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { api, uploadFile, type Conversation, type User } from "./api";
+import { api, type Conversation, type User } from "./api";
 import { taskLabel } from "./task-i18n";
 import { ImageViewer, type DialogImage } from "./ImageViewer";
+import { DraftAttachment, FileView, isImage, type TaskFile } from "./TaskFiles";
+import { TaskOrderPicker } from "./TaskOrderPicker";
 import {
-  DraftAttachment,
-  FileView,
-  isImage,
-  pastedImages,
-  type DraftTaskFile,
-  type TaskFile,
-} from "./TaskFiles";
-import { TaskComments, type TaskComment } from "./TaskComments";
+  TaskDescriptionEditor,
+  TaskDocument,
+  pictureIds,
+  type DocumentTree,
+} from "./TaskDescription";
+import { useTaskAutosave, readDraft } from "./task-autosave";
+import { TaskComments, TaskReactions, type TaskComment } from "./TaskComments";
 import "./tasks.css";
 import { CustomerPicker } from "./CustomerPicker";
 import { openCustomer } from "./customer-api";
@@ -82,8 +83,6 @@ type Task = {
   customer_name: string;
   customer_id: string | null;
   order_no: string;
-  part_no: string;
-  quantity: number | null;
   labels: string[];
   watchers: string[];
   attachment_ids: string[];
@@ -93,6 +92,8 @@ type Task = {
   overdue: boolean;
 };
 type Detail = Task & {
+  description_doc?: DocumentTree | null;
+  description_reactions?: TaskComment["reactions"];
   comments: TaskComment[];
   comment_emoji: string[];
   history: {
@@ -105,6 +106,7 @@ type Detail = Task & {
 };
 type TaskPage = { items: Task[]; total: number };
 type TaskEvent = {
+  statusId?: string;
   boardId?: string;
   key?: string;
   conversation?: Conversation;
@@ -132,10 +134,11 @@ export const createTask = (
   conversation?: Conversation,
   customer?: { id: string; name: string },
   boardId?: string,
+  statusId?: string,
 ) =>
   window.dispatchEvent(
     new CustomEvent<TaskEvent>("crm:task", {
-      detail: { conversation, customer, boardId },
+      detail: { conversation, customer, boardId, statusId },
     }),
   );
 const currentTask = () =>
@@ -217,195 +220,246 @@ function orderedFiles(task?: Detail) {
   );
 }
 
-function TaskForm({
-  userId,
-  initialBoardId,
-  task,
-  conversation,
-  customer,
-  onDone,
-  onCancel,
-}: {
-  userId: string;
+type FormProps = {
+  user: User;
   initialBoardId?: string;
+  initialStatusId?: string;
   task?: Detail;
   conversation?: Conversation;
   customer?: { id: string; name: string };
-  onDone: (task: Task) => void;
+  onDone: (task: Pick<Task, "id" | "version" | "code">) => void;
   onCancel: () => void;
-}) {
+};
+
+function TaskForm(props: FormProps) {
+  const catalogs = useCatalogs();
+  for (const result of Object.values(catalogs)) {
+    if (result.error)
+      return <Alert color="red">{errorText(result.error)}</Alert>;
+    if (result.isLoading) return <Loader />;
+  }
+  return <ReadyForm {...props} catalogs={catalogs} />;
+}
+
+function ReadyForm({
+  user,
+  task,
+  conversation,
+  customer,
+  initialBoardId,
+  initialStatusId,
+  onDone,
+  onCancel,
+  catalogs,
+}: FormProps & { catalogs: ReturnType<typeof useCatalogs> }) {
   const { t } = useTranslation("tasks");
-  const { boards, types, team, config } = useCatalogs();
+  const { boards, types, team, config } = catalogs;
   const zone = config.data?.timezone || "Asia/Seoul";
-  const [customerId, setCustomerId] = useState(
-    task?.customer_id || conversation?.customer_id || customer?.id || null,
-  );
-  const [title, setTitle] = useState(task?.title || "");
-  const [description, setDescription] = useState(task?.description || "");
-  const [boardId, setBoard] = useState(task?.board_id || initialBoardId || "");
-  const [statusId, setStatus] = useState(task?.status_id || "");
-  const [typeId, setType] = useState(task?.type_id || "");
-  const [priority, setPriority] = useState(task?.priority || "normal");
-  const [assignee, setAssignee] = useState(task?.assignee_id || null);
-  const [dateOnly, setDateOnly] = useState(task?.due_date_only ?? true);
-  const [due, setDue] = useState(
-    task?.due_at ? wallTime(task.due_at, zone) : "",
-  );
-  useEffect(() => {
-    if (config.data)
-      setDue(task?.due_at ? wallTime(task.due_at, config.data.timezone) : "");
-  }, [task?.id, config.data?.timezone]);
-  const [order, setOrder] = useState(
-    task?.order_no || conversation?.order_numbers[0] || "",
-  );
-  const [part, setPart] = useState(task?.part_no || "");
-  const [qty, setQty] = useState<number | string>(task?.quantity || "");
-  const [labels, setLabels] = useState(task?.labels || []);
-  const [watchers, setWatchers] = useState(task?.watchers || []);
-  const [attachments, setAttachments] = useState<DraftTaskFile[]>(() =>
-    orderedFiles(task),
-  );
-  const [fileError, setFileError] = useState("");
-  const [completion, setCompletion] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const clientId = useRef(crypto.randomUUID());
-  const board =
-    boards.data?.find((b) => b.id === boardId) ||
+  const query = useQueryClient();
+  const first =
+    boards.data?.find((b) => b.id === (task?.board_id || initialBoardId)) ||
     boards.data?.find((b) => !b.archived);
-  const kind = typeId || types.data?.find((k) => k.active)?.id;
-  const status = statusId || board?.statuses[0]?.id;
+  const scope =
+    task?.id ||
+    [
+      "new",
+      initialBoardId,
+      initialStatusId,
+      conversation?.id,
+      customer?.id,
+    ].join(":");
+  const draft = useTaskAutosave(
+    "crm.task." + user.id + "." + scope,
+    {
+      title: task?.title || "",
+      description: task?.description || "",
+      doc: task?.description_doc,
+      customerId:
+        task?.customer_id || conversation?.customer_id || customer?.id || null,
+      conversationId: task?.conversation_id || conversation?.id || null,
+      boardId: first?.id || "",
+      typeId: task?.type_id || types.data?.find((k) => k.active)?.id || "",
+      statusId:
+        task?.status_id || initialStatusId || first?.statuses[0]?.id || "",
+      priority: task?.priority || "normal",
+      assignee: task?.assignee_id || null,
+      due: task?.due_at ? wallTime(task.due_at, zone) : "",
+      dateOnly: task?.due_date_only ?? true,
+      order: task?.order_no || conversation?.order_numbers[0] || "",
+      watchers: task?.watchers || [],
+      labels: task?.labels || [],
+      attachments: orderedFiles(task),
+      completion: "",
+    },
+    task,
+    ({ due, dateOnly }) =>
+      !due
+        ? null
+        : dateOnly
+          ? new Date(
+              Date.parse(toIso(due.slice(0, 10) + "T23:59", zone)) + 59999,
+            ).toISOString()
+          : toIso(due, zone),
+    () => {
+      void refresh(query);
+    },
+    onDone,
+  );
+  const { fields, update, loading, busy, error, status, saved, warning } =
+    draft;
+  const {
+    boardId,
+    customerId,
+    title,
+    description,
+    doc,
+    priority,
+    assignee,
+    due,
+    dateOnly,
+    order,
+    watchers,
+    labels,
+    attachments,
+    typeId,
+    statusId,
+    completion,
+  } = fields;
+  const board = boards.data?.find((b) => b.id === boardId);
+  const [fileError, setFileError] = useState("");
+  const [wasCompleted] = useState(!!task?.completed_at);
   function addFiles(files: File[]) {
-    if (busy || !files.length) return;
+    if (busy || !files.length) return [];
     if (
       files.length + attachments.length > 20 ||
       files.some((file) => !file.size || file.size > 10 * 1024 * 1024)
     ) {
       setFileError(t("commentFiles"));
-      return;
+      return [];
     }
+    const added = files.map((local) => ({
+      id: crypto.randomUUID(),
+      name: local.name,
+      size: local.size,
+      url: "",
+      local,
+    }));
     setFileError("");
-    setAttachments([
-      ...attachments,
-      ...files.map((local) => ({
-        id: "",
-        name: local.name,
-        size: local.size,
-        url: "",
-        local,
-      })),
-    ]);
+    update({ attachments: [...attachments, ...added] });
+    return added;
   }
-  async function save() {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      // Keep each successful upload for retries, including a failed task save.
-      const files = [...attachments];
-      for (const [i, file] of files.entries()) {
-        if (file.id || !file.local) continue;
-        const result = await uploadFile(file.local, "/api/task-uploads");
-        files[i] = { ...file, id: result.id, name: result.filename };
-        setAttachments([...files]);
-      }
-      const body = {
-        title,
-        description,
-        board_id: board?.id,
-        status_id: status,
-        type_id: kind,
-        priority,
-        assignee_id: assignee,
-        due_at: due
-          ? dateOnly
-            ? new Date(
-                Date.parse(toIso(due.slice(0, 10) + "T23:59", zone)) + 59999,
-              ).toISOString()
-            : toIso(due, zone)
-          : null,
-        due_date_only: dateOnly,
-        conversation_id: task?.conversation_id || conversation?.id || null,
-        customer_id: customerId,
-        order_no: order,
-        part_no: part,
-        quantity: qty ? Number(qty) : null,
-        labels,
-        watchers,
-        attachment_ids: files.map((a) => a.id),
-      };
-      const result = await api<Task>(
-        task ? "/api/tasks/" + task.id : "/api/tasks",
-        task ? "PATCH" : "POST",
-        task
-          ? { ...body, version: task.version, completion_comment: completion }
-          : { ...body, client_id: clientId.current },
-      );
-      onDone(result);
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  if (boards.isLoading || types.isLoading || team.isLoading || config.isLoading)
-    return <Loader />;
-  const failed = boards.error || types.error || team.error || config.error;
-  if (failed) return <Alert color="red">{errorText(failed)}</Alert>;
+  if (loading) return <Loader />;
   return (
     <form
       className="task-form"
       onSubmit={(e) => {
         e.preventDefault();
-        void save();
+        draft.finish();
       }}
     >
-      {error && <Alert color="red">{error}</Alert>}
+      <div className="task-draft-state">
+        <span className="task-autosave" role="status">
+          {status ||
+            (task
+              ? "Изменения сохраняются автоматически"
+              : "После ввода заголовка задача создастся автоматически")}
+        </span>
+        {warning && <Alert color="orange">{warning}</Alert>}
+        {error && (
+          <Alert color="red" role="alert">
+            {error}
+            <Button
+              type="submit"
+              variant="subtle"
+              size="compact-xs"
+              disabled={busy}
+            >
+              Повторить
+            </Button>
+            <Button
+              type="button"
+              variant="subtle"
+              size="compact-xs"
+              disabled={busy}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    "Удалить несохранённый черновик и загрузить данные с сервера?",
+                  )
+                ) {
+                  draft.discard();
+                  onCancel();
+                  void refresh(query);
+                }
+              }}
+            >
+              Сбросить черновик
+            </Button>
+          </Alert>
+        )}
+      </div>
       <TextInput
         label={t("title")}
         value={title}
-        onChange={(e) => setTitle(e.currentTarget.value)}
+        onChange={(e) => update({ title: e.target.value })}
+        autoFocus
         required
         maxLength={250}
+        readOnly={busy}
       />
       <CustomerPicker
         value={customerId}
-        onChange={setCustomerId}
-        disabled={!!(task?.conversation_id || conversation)}
+        onChange={(value) => update({ customerId: value, order: "" })}
+        disabled={busy || !!(task?.conversation_id || conversation)}
       />
-      <Textarea
-        label={t("description")}
-        description={t("markdown")}
-        value={description}
-        readOnly={busy}
-        onPaste={(event) => {
-          const images = pastedImages(event.clipboardData);
-          if (!images.length) return;
-          event.preventDefault();
-          addFiles(images);
-        }}
-        onChange={(e) => setDescription(e.currentTarget.value)}
-        minRows={4}
-        autosize
-        maxLength={20000}
+      <TaskOrderPicker
+        value={order}
+        onChange={(order) => update({ order })}
+        customerId={customerId}
+        numbers={conversation?.order_numbers}
+        canReadOrders={user.role !== "staff"}
+      />
+      <TaskDescriptionEditor
+        text={description}
+        doc={doc}
+        disabled={busy}
+        files={attachments}
+        add={addFiles}
+        onChange={(description, doc) => update({ description, doc })}
       />
       <div className="task-drafts">
-        {fileError && <Alert role="alert" color="red">{fileError}</Alert>}
-        {attachments.map((file, i) => (
+        {fileError && (
+          <Alert role="alert" color="red">
+            {fileError}
+          </Alert>
+        )}
+        {attachments.map((file) => (
           <DraftAttachment
-            key={file.id || "draft-" + i}
+            key={file.id}
             file={file}
             busy={busy}
             remove={() => {
-              setAttachments(attachments.filter((_, n) => n !== i));
+              update({
+                attachments: attachments.filter((f) => f.id !== file.id),
+              });
               setFileError("");
             }}
           />
         ))}
-        <FileButton multiple onChange={addFiles} disabled={busy}>
+        <FileButton
+          multiple
+          onChange={addFiles}
+          disabled={busy || attachments.length >= 20}
+        >
           {(props) => (
-            <Button {...props} type="button" variant="light" size="xs" disabled={busy}>
-              {t("attach")}
+            <Button
+              {...props}
+              type="button"
+              variant="light"
+              size="xs"
+              disabled={busy || attachments.length >= 20}
+            >
+              {t("attach")} · {attachments.length}/20
             </Button>
           )}
         </FileButton>
@@ -414,29 +468,36 @@ function TaskForm({
         <Select
           label={t("board")}
           required
+          allowDeselect={false}
           data={options(
             boards.data?.filter((b) => !b.archived || b.id === task?.board_id),
           )}
-          value={board?.id || null}
-          onChange={(v) => {
-            setBoard(v || "");
-            setStatus("");
-          }}
+          value={boardId}
+          onChange={(v) =>
+            update({
+              boardId: v || "",
+              statusId:
+                boards.data?.find((b) => b.id === v)?.statuses[0]?.id || "",
+              completion: "",
+            })
+          }
         />
         <Select
           label={t("status")}
           data={options(board?.statuses)}
-          value={status || null}
-          onChange={(v) => setStatus(v || "")}
+          allowDeselect={false}
+          value={statusId}
+          onChange={(v) => update({ statusId: v || "", completion: "" })}
         />
         <Select
           label={t("type")}
           required
+          allowDeselect={false}
           data={options(
             types.data?.filter((k) => k.active || k.id === task?.type_id),
           )}
-          value={kind || null}
-          onChange={(v) => setType(v || "")}
+          value={typeId}
+          onChange={(v) => update({ typeId: v || "" })}
         />
         <Select
           label={t("priority")}
@@ -445,23 +506,24 @@ function TaskForm({
             label: t(value),
           }))}
           value={priority}
-          onChange={(v) => setPriority(v || "normal")}
+          onChange={(v) => update({ priority: v || "normal" })}
         />
         <div>
           <Select
             label={t("assignee")}
             data={memberOptions(team.data)}
             value={assignee}
-            onChange={setAssignee}
+            onChange={(assignee) => update({ assignee })}
             searchable
             clearable
             placeholder={t("unassigned")}
           />
-          {assignee !== userId && (
+          {assignee !== user.id && (
             <Button
               size="compact-xs"
               variant="subtle"
-              onClick={() => setAssignee(userId)}
+              type="button"
+              onClick={() => update({ assignee: user.id })}
             >
               {t("assignMe")}
             </Button>
@@ -472,52 +534,35 @@ function TaskForm({
           label={t("due") + " · " + zone}
           value={dateOnly ? due.slice(0, 10) : due}
           onChange={(e) =>
-            setDue(
-              e.currentTarget.value
-                ? dateOnly
-                  ? e.currentTarget.value + "T23:59"
-                  : e.currentTarget.value
-                : "",
-            )
+            update({
+              due:
+                e.target.value && dateOnly
+                  ? e.target.value + "T23:59"
+                  : e.target.value,
+            })
           }
         />
       </div>
       <Checkbox
         label={t("dateOnly")}
         checked={dateOnly}
-        onChange={(e) => setDateOnly(e.currentTarget.checked)}
+        onChange={(e) => update({ dateOnly: e.target.checked })}
       />
       <MultiSelect
         label={t("watchers")}
         data={memberOptions(team.data)}
         value={watchers}
-        onChange={setWatchers}
+        onChange={(watchers) => update({ watchers })}
         searchable
+        maxValues={50}
       />
-      <TagsInput label={t("labels")} value={labels} onChange={setLabels} />
-      <div className="task-form-grid">
-        <TextInput
-          label={t("order")}
-          value={order}
-          onChange={(e) => setOrder(e.currentTarget.value)}
-          maxLength={100}
-        />
-        <TextInput
-          label={t("part")}
-          value={part}
-          onChange={(e) => setPart(e.currentTarget.value)}
-          maxLength={100}
-        />
-        <NumberInput
-          label={t("qty")}
-          min={1}
-          max={1000000}
-          allowDecimal={false}
-          value={qty}
-          onChange={setQty}
-        />
-      </div>
-      {(task?.customer_name || conversation) && (
+      <TagsInput
+        label={t("labels")}
+        value={labels}
+        onChange={(labels) => update({ labels })}
+        maxTags={30}
+      />
+      {(task?.conversation_id || conversation) && (
         <p className="muted">
           {t("linked")}:{" "}
           {task?.customer_name ||
@@ -527,27 +572,118 @@ function TaskForm({
         </p>
       )}
       {task &&
-        board?.statuses.find((s) => s.id === status)?.terminal &&
-        !task.completed_at && (
+        board?.statuses.find((s) => s.id === statusId)?.terminal &&
+        (!wasCompleted || !!completion) && (
           <Textarea
             label={t("completionComment")}
+            maxLength={5000}
             value={completion}
-            onChange={(e) => setCompletion(e.currentTarget.value)}
+            description="Комментарий отправится при нажатии «Сохранить»."
+            onChange={(e) => update({ completion: e.target.value })}
           />
         )}
       <div className="task-actions">
-        <Button variant="default" onClick={onCancel} disabled={busy}>
-          {t("cancel")}
+        <span className="task-autosave">{status}</span>
+        <Button
+          type="button"
+          variant="default"
+          onClick={onCancel}
+          disabled={busy}
+        >
+          {t("close")}
         </Button>
         <Button
           type="submit"
           loading={busy}
-          disabled={!title.trim() || !board || !kind}
+          disabled={!title.trim() || !board || !typeId || !statusId}
         >
-          {t("save")}
+          {saved && status.startsWith("Сохранено") ? "Готово" : t("save")}
         </Button>
       </div>
     </form>
+  );
+}
+
+function QuickFields({
+  task,
+  team,
+  board,
+  onBusy,
+}: {
+  task: Detail;
+  team?: Member[];
+  board?: Board;
+  onBusy: (busy: boolean) => void;
+}) {
+  const { t } = useTranslation("tasks");
+  const query = useQueryClient();
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState<Partial<Task> | null>(null);
+  const current = { ...task, ...pending };
+  async function change(values: Partial<Task>) {
+    if (pending) return;
+    setError("");
+    setPending(values);
+    onBusy(true);
+    try {
+      const updated = await api<Task>("/api/tasks/" + task.id, "PATCH", {
+        version: task.version,
+        ...values,
+      });
+      query.setQueryData<Detail>(
+        ["task", task.code],
+        (prev) => prev && { ...prev, ...updated },
+      );
+      void refresh(query);
+    } catch (e) {
+      setError(errorText(e));
+      void query.invalidateQueries({ queryKey: ["task", task.code] });
+    } finally {
+      setPending(null);
+      onBusy(false);
+    }
+  }
+  return (
+    <div className="task-quick">
+      <Select
+        size="xs"
+        label={t("status")}
+        data={options(board?.statuses)}
+        value={current.status_id}
+        disabled={!!pending}
+        allowDeselect={false}
+        onChange={(v) => {
+          if (v) void change({ status_id: v });
+        }}
+      />
+      <Select
+        size="xs"
+        label={t("assignee")}
+        data={memberOptions(team)}
+        value={current.assignee_id}
+        placeholder={t("unassigned")}
+        searchable
+        clearable
+        disabled={!!pending}
+        onChange={(assignee_id) => void change({ assignee_id })}
+      />
+      <MultiSelect
+        className="task-quick-watchers"
+        size="xs"
+        label={t("watchers")}
+        data={memberOptions(team)}
+        value={current.watchers}
+        searchable
+        maxValues={50}
+        disabled={!!pending}
+        onChange={(watchers) => void change({ watchers })}
+      />
+      {error && (
+        <Alert role="alert" color="red">
+          {error}
+        </Alert>
+      )}
+    </div>
   );
 }
 
@@ -556,6 +692,8 @@ export function TaskDialogs({ user }: { user: User }) {
   const query = useQueryClient();
   const [key, setKey] = useState<string | null>(currentTask);
   const [creating, setCreating] = useState(false);
+  const [initialStatusId, setInitialStatusId] = useState<string>();
+  const [changing, setChanging] = useState(false);
   const [initialBoardId, setInitialBoardId] = useState<string>();
   const [conversation, setConversation] = useState<Conversation>();
   const [customer, setCustomer] = useState<{ id: string; name: string }>();
@@ -584,6 +722,7 @@ export function TaskDialogs({ user }: { user: User }) {
       setKey(d.key || null);
       setCreating(!d.key);
       setInitialBoardId(d.boardId);
+      setInitialStatusId(d.statusId);
       setConversation(d.conversation);
       setCustomer(d.customer);
       if (d.key) history.pushState({}, "", "/tasks/" + d.key);
@@ -608,7 +747,7 @@ export function TaskDialogs({ user }: { user: User }) {
     setEditing(false);
     history.replaceState({}, "", previousPath.current);
   }
-  function saved(task: Task) {
+  function saved(task: Pick<Task, "id" | "version" | "code">) {
     setCreating(false);
     setEditing(false);
     setKey(task.code);
@@ -618,6 +757,8 @@ export function TaskDialogs({ user }: { user: User }) {
   const task = detail.data;
   const files = orderedFiles(task);
   const photos = files.filter(isImage);
+  const inline = new Set(pictureIds(task?.description_doc));
+  const otherPhotos = photos.filter((f) => !inline.has(f.id));
   const showValue = (field: string, v: unknown): string => {
     if (v === null || v === undefined || v === "") return "—";
     if (Array.isArray(v)) return v.map((x) => showValue(field, x)).join(", ");
@@ -645,7 +786,8 @@ export function TaskDialogs({ user }: { user: User }) {
     <>
       <Modal opened={creating} onClose={close} title={t("create")} size="lg">
         <TaskForm
-          userId={user.id}
+          user={user}
+          initialStatusId={initialStatusId}
           initialBoardId={initialBoardId}
           conversation={conversation}
           customer={customer}
@@ -667,7 +809,7 @@ export function TaskDialogs({ user }: { user: User }) {
         {task &&
           (editing ? (
             <TaskForm
-              userId={user.id}
+              user={user}
               key={task.id}
               task={task}
               onDone={saved}
@@ -680,13 +822,32 @@ export function TaskDialogs({ user }: { user: User }) {
                 <Badge color={task.priority === "urgent" ? "red" : "gray"}>
                   {t(task.priority)}
                 </Badge>
-                <Button variant="light" onClick={() => setEditing(true)}>
+                <Button
+                  variant="light"
+                  disabled={changing}
+                  onClick={() => setEditing(true)}
+                >
                   {t("edit")}
                 </Button>
               </div>
               <h2>
                 <NumberLinks text={task.title} />
               </h2>
+              {readDraft("crm.task." + user.id + "." + task.id) && (
+                <Alert color="orange">
+                  Есть несохранённый черновик. Откройте «Изменить», чтобы
+                  восстановить его.
+                </Alert>
+              )}
+              <QuickFields
+                key={"quick-" + task.id}
+                task={task}
+                team={catalogs.team.data}
+                board={catalogs.boards.data?.find(
+                  (b) => b.id === task.board_id,
+                )}
+                onBusy={setChanging}
+              />
               {task.customer_id && (
                 <Button
                   variant="light"
@@ -699,20 +860,41 @@ export function TaskDialogs({ user }: { user: User }) {
                 </Button>
               )}
               <div className="task-description" dir="auto">
-                <Markdown skipHtml remarkPlugins={[linkCustomerNumbers]}>
-                  {task.description || (photos.length ? "" : "—")}
-                </Markdown>
-                {!!photos.length && (
+                {task.description_doc ? (
+                  <TaskDocument
+                    doc={task.description_doc}
+                    files={photos}
+                    open={(image) =>
+                      setOpenedImage({ source: "description", image })
+                    }
+                  />
+                ) : (
+                  <Markdown skipHtml remarkPlugins={[linkCustomerNumbers]}>
+                    {task.description || (photos.length ? "" : "—")}
+                  </Markdown>
+                )}
+                {!!otherPhotos.length && (
                   <div className="tc-files">
-                    {photos.map((file) => (
+                    {otherPhotos.map((file) => (
                       <FileView
                         key={file.id}
                         file={file}
-                        open={() => setOpenedImage({ source: "description", image: file })}
+                        open={() =>
+                          setOpenedImage({ source: "description", image: file })
+                        }
                       />
                     ))}
                   </div>
                 )}
+                <div className="tc-bar tc-actions">
+                  <TaskReactions
+                    userId={user.id}
+                    emoji={task.comment_emoji}
+                    reactions={task.description_reactions || []}
+                    path={"/api/tasks/" + task.id}
+                    onChange={() => refresh(query)}
+                  />
+                </div>
               </div>
               {openedImage?.source === "description" && (
                 <ImageViewer
@@ -726,13 +908,10 @@ export function TaskDialogs({ user }: { user: User }) {
                   [t("board"), task.board_name],
                   [t("type"), task.type_name],
                   [t("author"), task.author_name],
-                  [t("assignee"), task.assignee_name],
                   [t("due"), dateText(task.due_at, zone, task.due_date_only)],
                   [t("createdAt"), dateText(task.created_at, zone)],
                   [t("completedAt"), dateText(task.completed_at, zone)],
                   [t("order"), task.order_no],
-                  [t("part"), task.part_no],
-                  [t("qty"), task.quantity || "—"],
                 ].map(([label, value]) => (
                   <div key={String(label)}>
                     <dt>{label}</dt>
@@ -746,14 +925,6 @@ export function TaskDialogs({ user }: { user: User }) {
                   </div>
                 ))}
               </dl>
-              {!!task.watchers.length && (
-                <p>
-                  {t("watchers")}:{" "}
-                  {task.watchers
-                    .map((id) => showValue("watchers", id))
-                    .join(", ")}
-                </p>
-              )}
               <div className="task-tags">
                 {task.labels.map((label) => (
                   <Badge key={label} variant="light">
@@ -774,18 +945,22 @@ export function TaskDialogs({ user }: { user: User }) {
                 </Button>
               )}
               <div className="task-file-list">
-                {files.filter((file) => !isImage(file)).map((a) => (
-                  <a key={a.id} href={a.url} target="_blank" rel="noreferrer">
-                    {a.name} · {Math.ceil(a.size / 1024)} КБ
-                  </a>
-                ))}
+                {files
+                  .filter((file) => !isImage(file))
+                  .map((a) => (
+                    <a key={a.id} href={a.url} target="_blank" rel="noreferrer">
+                      {a.name} · {Math.ceil(a.size / 1024)} КБ
+                    </a>
+                  ))}
               </div>
               <TaskComments
                 key={task.id}
                 taskId={task.id}
                 userId={user.id}
                 team={catalogs.team.data || []}
-                openedImage={openedImage?.source === "comment" ? openedImage.image : null}
+                openedImage={
+                  openedImage?.source === "comment" ? openedImage.image : null
+                }
                 setOpenedImage={(image) =>
                   setOpenedImage(image ? { source: "comment", image } : null)
                 }
@@ -803,28 +978,30 @@ export function TaskDialogs({ user }: { user: User }) {
                     <small>
                       {dateText(h.created_at, zone)} · {h.user_name}
                     </small>
-                    {Object.entries(h.changes).map(([field, values]) => (
-                      <p key={field}>
-                        {t(
-                          (
-                            {
-                              board_id: "board",
-                              status_id: "status",
-                              type_id: "type",
-                              assignee_id: "assignee",
-                              due_at: "due",
-                              order_no: "order",
-                              part_no: "part",
-                              quantity: "qty",
-                              attachment_ids: "files",
-                              conversation_id: "linked",
-                            } as Record<string, string>
-                          )[field] || field,
-                        )}
-                        : {showValue(field, values[0])} →{" "}
-                        {showValue(field, values[1])}
-                      </p>
-                    ))}
+                    {Object.entries(h.changes).map(([field, values]) =>
+                      field === "formatting" ? (
+                        <p key={field}>{t("formatting")}</p>
+                      ) : (
+                        <p key={field}>
+                          {t(
+                            (
+                              {
+                                board_id: "board",
+                                status_id: "status",
+                                type_id: "type",
+                                assignee_id: "assignee",
+                                due_at: "due",
+                                order_no: "order",
+                                attachment_ids: "files",
+                                conversation_id: "linked",
+                              } as Record<string, string>
+                            )[field] || field,
+                          )}
+                          : {showValue(field, values[0])} →{" "}
+                          {showValue(field, values[1])}
+                        </p>
+                      ),
+                    )}
                   </article>
                 ))}
               </details>
@@ -1264,8 +1441,10 @@ function TaskViews({
   const selectedBoard = boards.data?.find((b) => b.id === board);
   const visibleBoards = selectedBoard
     ? [selectedBoard]
-    : boards.data?.filter((b) =>
-        tasks.data?.items.some((task) => task.board_id === b.id),
+    : boards.data?.filter(
+        (b) =>
+          !b.archived ||
+          tasks.data?.items.some((task) => task.board_id === b.id),
       ) || [];
   const zone = config.data?.timezone || "Asia/Seoul";
   return (
@@ -1624,29 +1803,43 @@ function TaskViews({
                                 {task.customer_name && (
                                   <span>↗ {task.customer_name}</span>
                                 )}
-                                <span>{task.assignee_name}</span>
-                                <span
-                                  className={task.overdue ? "task-overdue" : ""}
-                                >
-                                  {dateText(
-                                    task.due_at,
-                                    zone,
-                                    task.due_date_only,
+                                <span className="task-card-meta">
+                                  {task.assignee_name}
+                                  {task.due_at && (
+                                    <span
+                                      className={
+                                        task.overdue ? "task-overdue" : ""
+                                      }
+                                    >
+                                      {dateText(
+                                        task.due_at,
+                                        zone,
+                                        task.due_date_only,
+                                      )}
+                                    </span>
                                   )}
                                 </span>
                               </button>
-                              <Select
-                                size="xs"
-                                aria-label={t("status") + " " + task.code}
-                                data={options(kanbanBoard.statuses)}
-                                value={status.id}
-                                disabled={busy}
-                                onChange={(value) => {
-                                  if (value) void move(task, value);
-                                }}
-                              />
                             </article>
                           ),
+                        )}
+                        {!kanbanBoard.archived && (
+                          <button
+                            className="task-add"
+                            type="button"
+                            title={t("create") + " · " + status.name}
+                            aria-label={t("create") + " · " + status.name}
+                            onClick={() =>
+                              createTask(
+                                undefined,
+                                undefined,
+                                kanbanBoard.id,
+                                status.id,
+                              )
+                            }
+                          >
+                            <Plus size={18} />
+                          </button>
                         )}
                       </section>
                     );

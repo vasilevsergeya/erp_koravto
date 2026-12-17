@@ -5,7 +5,7 @@ const path = require("node:path");
 
 const numbers = { number: "WEB-1", number_1c: "INV-1", project: "Test", sales_channel_number: "WEB-1" };
 const account = { name: "Test", realizations: ["WEB-1"],
-  orders: [{ ...numbers, amount: 10, shipping_number: "" }] };
+  orders: [{ ...numbers, date: "2026-01-20", amount: 10, shipping_number: "" }] };
 const invoice = {
   id: "00000000-0000-4000-8000-000000000001", number: "INV-1", channel: "WEB-1",
   client: "Test", date: "2026-01-20T09:00:00", amount: "10", country: "US", project: "Test",
@@ -82,6 +82,17 @@ const options = [
       const editor = page.locator(".crm-editor textarea");
       await editor.fill("Черновик");
       if (mail) await button("Открыть карточку").click();
+      const summary = page.locator(".onec-order-summary").first();
+      await summary.waitFor();
+      assert.equal(await summary.locator("time").innerText(), "20.01.2026");
+      assert.match(await summary.innerText(), /10[.,]00/);
+      const toggle = summary.locator(".onec-order-toggle");
+      assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+      assert.equal(await page.locator(".onec-order-fields").count(), 0);
+      assert.ok(await summary.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.clientHeight <= 34));
+      await toggle.click();
+      await page.locator(".onec-order-fields").first().getByText("INV-1").waitFor();
+      await toggle.click();
       await button("Открыть заказ WEB-1").click();
       await button("Рассчитать доставку").waitFor();
       assert.equal(quotes, 0);

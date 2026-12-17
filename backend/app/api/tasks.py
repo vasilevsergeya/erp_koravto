@@ -34,6 +34,7 @@ from app.models import (
     uid,
 )
 from app.services.customers import attach_conversation, customer_row, structure_lock
+from app.services.task_document import validate_document
 from app.services.tasks import history, notify, publish_tasks, system_note
 
 router = APIRouter(prefix="/api", tags=["tasks"])
@@ -97,6 +98,7 @@ class TaskFields(Input):
     type_id: str
     status_id: str | None = None
     description: str = Field("", max_length=20000)
+    description_doc: dict | None = None
     priority: Literal["low", "normal", "high", "urgent"] = "normal"
     assignee_id: str | None = None
     due_at: datetime | None = None
@@ -104,8 +106,6 @@ class TaskFields(Input):
     conversation_id: str | None = None
     customer_id: str | None = None
     order_no: str = Field("", max_length=100)
-    part_no: str = Field("", max_length=100)
-    quantity: int | None = Field(None, ge=1, le=1000000)
     labels: list[str] = Field(default_factory=list, max_length=30)
     watchers: list[str] = Field(default_factory=list, max_length=50)
     attachment_ids: list[str] = Field(default_factory=list, max_length=20)
@@ -133,6 +133,7 @@ class TaskPatch(Input):
     version: int = Field(ge=1)
     title: str | None = None
     description: str | None = None
+    description_doc: dict | None = None
     board_id: str | None = None
     type_id: str | None = None
     status_id: str | None = None
@@ -143,8 +144,6 @@ class TaskPatch(Input):
     conversation_id: str | None = None
     customer_id: str | None = None
     order_no: str | None = None
-    part_no: str | None = None
-    quantity: int | None = None
     labels: list[str] | None = None
     watchers: list[str] | None = None
     attachment_ids: list[str] | None = None
@@ -174,6 +173,7 @@ def member(db, value):
 
 
 def validate_fields(db, fields, actor, old=None):
+    validate_document(fields.description_doc, fields.attachment_ids)
     member(db, fields.assignee_id)
     for item in fields.watchers:
         member(db, item)
@@ -227,7 +227,7 @@ def describe(task, db):
     if customer and (customer.name_manual or not customer_name):
         customer_name = customer.name or customer_name
     return {
-        **{name: getattr(task, name) for name in TaskFields.model_fields},
+        **{name: getattr(task, name) for name in TaskFields.model_fields if name != "description_doc"},
         "id": task.id,
         "number": task.number,
         "code": f"T-{task.number}",
@@ -245,6 +245,28 @@ def describe(task, db):
         "completed_at": task.completed_at,
         "overdue": bool(task.due_at and task.due_at < now() and not task.completed_at),
     }
+
+
+@router.get("/task-order-numbers")
+def known_order_numbers(
+    q: str = Query("", max_length=100), user=Depends(current_user), db: Session = Depends(get_db)
+):
+    # Only numbers already available in CRM, including confirmed 1C customer snapshots.
+    from app.services.onec_customers import connection_settings
+
+    settings, fingerprint = connection_settings(db)
+    rows = db.scalars(text("""
+        SELECT DISTINCT n FROM (
+            SELECT order_no AS n FROM tasks
+            UNION ALL SELECT jsonb_array_elements_text(order_numbers) FROM customers
+            UNION ALL SELECT jsonb_array_elements_text(order_numbers) FROM conversations
+            UNION ALL SELECT jsonb_array_elements_text(onec_clients->0->'realizations')
+                FROM conversations WHERE onec_config = :config AND jsonb_array_length(onec_clients) = 1
+        ) AS orders
+        WHERE n <> '' AND strpos(lower(n), lower(:query)) > 0
+        ORDER BY n DESC LIMIT 50
+    """), {"query": q.strip(), "config": fingerprint if all(settings) else None})
+    return [{"number": number} for number in rows]
 
 
 @router.post("/tasks", status_code=201)
@@ -297,12 +319,22 @@ def apply_change(db, task, fields, actor, comment=""):
         if getattr(task, key) != value
     }
     if not changes:
+        # A terminal status may already have been autosaved while the optional
+        # completion note was still being composed. Version the separate submit.
+        if comment and task.completed_at:
+            task.updated_at, task.version = now(), task.version + 1
+            db.add(TaskComment(task_id=task.id, author_id=actor, body=comment, mentions=[]))
         return
     was_done = bool(task.completed_at)
     for key, (_, value) in changes.items():
         setattr(task, key, value)
     task.completed_at = (task.completed_at or now()) if status["terminal"] else None
     task.updated_at, task.version = now(), task.version + 1
+    # Do not duplicate the entire document in every autosave and history response.
+    if "description_doc" in changes:
+        del changes["description_doc"]
+        if "description" not in changes:
+            changes["formatting"] = (None, True)
     history(db, task, actor, changes)
     if "assignee_id" in changes:
         notify(db, task, [task.assignee_id], actor, "task.assigned", "Вам назначена задача")
@@ -342,7 +374,7 @@ def patch_task(
     values = body.model_dump(exclude_unset=True, exclude={"version", "completion_comment"})
     if any(
         value is None
-        and key not in ("assignee_id", "due_at", "conversation_id", "customer_id", "quantity")
+        and key not in ("assignee_id", "due_at", "conversation_id", "customer_id", "description_doc")
         for key, value in values.items()
     ):
         raise HTTPException(422, "Пустое значение недопустимо")
@@ -351,6 +383,8 @@ def patch_task(
         if board.archived:
             raise HTTPException(400, "Доска в архиве")
         values.setdefault("status_id", board.statuses[0]["id"])
+    if "description" in values and "description_doc" not in values:
+        values["description_doc"] = None  # Plain text sent by an older client.
     from pydantic import ValidationError
 
     try:
@@ -426,7 +460,6 @@ def filtered_tasks(
                 ),
                 Task.title.ilike("%" + q + "%"),
                 Task.order_no.ilike("%" + q + "%"),
-                Task.part_no.ilike("%" + q + "%"),
                 Task.description.ilike("%" + q + "%"),
                 Task.conversation_id.in_(
                     select(Conversation.id).where(
@@ -542,13 +575,18 @@ def export_tasks(query=Depends(filtered_tasks), db: Session = Depends(get_db)):
 def task_detail(key: str, user=Depends(current_user), db: Session = Depends(get_db)):
     task = task_row(db, key)
     result = describe(task, db)
+    result["description_doc"] = task.description_doc
+    result["description_reactions"] = [
+        {"user_id": uid, "name": person(db, uid), "emoji": emoji}
+        for uid, emoji in task.description_reactions.items()
+    ]
     result["comments"] = describe_comments(db, task)
     result["comment_emoji"] = COMMENT_EMOJI
     result["history"] = [
         {
             "id": h.id,
             "user_name": person(db, h.user_id),
-            "changes": h.changes,
+            "changes": changes,
             "created_at": h.created_at,
         }
         for h in db.scalars(
@@ -557,6 +595,7 @@ def task_detail(key: str, user=Depends(current_user), db: Session = Depends(get_
             .order_by(TaskHistory.created_at.desc())
             .limit(200)
         )
+        if (changes := {k: v for k, v in h.changes.items() if k not in ("part_no", "quantity")})
     ]
     result["attachments"] = [
         {
@@ -742,6 +781,28 @@ class CommentReaction(Input):
     emoji: str | None
 
 
+def updated_reactions(existing, actor, body):
+    reactions = dict(existing)
+    if body.emoji is None:
+        reactions.pop(actor, None)
+    elif body.emoji in COMMENT_EMOJI:
+        reactions[actor] = body.emoji
+    else:
+        raise HTTPException(422, "Выберите реакцию из списка")
+    return reactions
+
+
+@router.put("/tasks/{key}/reaction")
+def react_to_description(
+    key: str, body: CommentReaction, user=Depends(current_user), db: Session = Depends(get_db)
+):
+    task = task_row(db, key, lock=True)
+    task.description_reactions = updated_reactions(task.description_reactions, user.id, body)
+    db.commit()
+    publish_tasks()
+    return {"ok": True}
+
+
 @router.put("/tasks/{key}/comments/{comment_id}/reaction")
 def react_to_comment(
     key: str, comment_id: str, body: CommentReaction,
@@ -750,14 +811,7 @@ def react_to_comment(
     # All mutations lock the same task first, including concurrent reactions.
     task = task_row(db, key, lock=True)
     item = live_comment(db, task, comment_id)
-    reactions = dict(item.reactions)
-    if body.emoji is None:
-        reactions.pop(user.id, None)
-    elif body.emoji in COMMENT_EMOJI:
-        reactions[user.id] = body.emoji
-    else:
-        raise HTTPException(422, "Выберите реакцию из списка")
-    item.reactions = reactions
+    item.reactions = updated_reactions(item.reactions, user.id, body)
     db.commit()
     publish_tasks()
     return {"ok": True}

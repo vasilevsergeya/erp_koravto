@@ -76,6 +76,7 @@ class OneCContractTests(unittest.IsolatedAsyncioTestCase):
                     {
                         "number": "000123",
                         "number_1c": "КА00-000146",
+                        "date": "2026-01-20",
                         "sales_channel_number": "000123",
                         "amount": 1234.56,
                         "shipping_number": "001234567890",

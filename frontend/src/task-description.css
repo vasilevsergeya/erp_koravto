@@ -1,0 +1,157 @@
+.task-editor-label {
+  font-size: 14px;
+  font-weight: 500;
+  margin-bottom: 4px;
+}
+.task-editor {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 1px solid #ced4da;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.task-editor:focus-within {
+  border-color: #228be6;
+}
+.task-format {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 5px;
+  background: #f5f7f8;
+  border-bottom: 1px solid #e8ebee;
+}
+.task-format button,
+.task-format select,
+.task-format input[type="color"] {
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  color: #30453f;
+  min-width: 29px;
+  height: 30px;
+  padding: 4px;
+}
+.task-format button:hover,
+.task-format select:hover,
+.task-format button[aria-pressed="true"] {
+  background: #dcefe9;
+  color: #006952;
+}
+.task-format svg {
+  width: 16px;
+  height: 16px;
+}
+.task-format select {
+  font-size: 13px;
+  font-weight: 500;
+  margin-right: 4px;
+}
+.task-format input[type="color"] {
+  width: 30px;
+}
+.task-editor .tiptap {
+  min-height: 132px;
+  padding: 10px 12px;
+  outline: none;
+}
+.task-rich {
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  white-space: pre-wrap;
+}
+.task-rich p {
+  margin: 0 0 0.4em;
+}
+.task-rich p:last-child {
+  margin-bottom: 0;
+}
+.task-rich pre {
+  white-space: pre-wrap;
+  background: #ecf0f3;
+  padding: 8px;
+}
+.task-rich :is(h1, h2, h3, h4, h5, h6) {
+  margin: 0.25em 0;
+  line-height: 1.25;
+}
+.task-rich h1 {
+  font-size: 1.75em;
+}
+.task-rich h2 {
+  font-size: 1.5em;
+}
+.task-rich h3 {
+  font-size: 1.3em;
+}
+.task-rich small {
+  font-size: 0.82em;
+}
+.task-rich :is(ul, ol) {
+  margin: 0.25em 0;
+  padding-left: 1.5em;
+}
+.task-rich .task-inline,
+.task-rich .task-inline .tc-file {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin: 6px 0;
+}
+.task-rich .task-inline img,
+.task-rich .task-picture img {
+  display: block;
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  max-height: 320px;
+  object-fit: contain;
+  border-radius: 4px;
+}
+.task-rich .task-picture {
+  display: inline-block;
+  max-width: 100%;
+  margin: 4px 0;
+  cursor: grab;
+}
+.task-rich .ProseMirror-selectednode img {
+  outline: 2px solid #228be6;
+}
+.task-description .tc-actions {
+  --tc-accent: #155bbb;
+}
+.task-autosave {
+  color: #427368;
+  font-size: 12px;
+  margin-right: auto;
+}
+.task-quick {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+.task-quick > .task-quick-watchers,
+.task-quick > [role="alert"] {
+  grid-column: 1 / -1;
+}
+.task-quick .mantine-InputWrapper-root {
+  min-width: 0;
+}
+@media (max-width: 500px) {
+  .task-quick {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.task-inline .tc-photo {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  min-width: 90px;
+}
