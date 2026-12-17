@@ -221,9 +221,11 @@ function ShippingDialog({ request, invoice, close, submit }: {
 function AddressFields<T extends Address>({
   value,
   change,
+  regionLabel = labels.region,
 }: {
   value: T;
   change: (v: T) => void;
+  regionLabel?: string;
 }) {
   return (
     <>
@@ -233,7 +235,7 @@ function AddressFields<T extends Address>({
           <TextInput
             key={k}
             className={k === "street" ? "ems-street" : ""}
-            label={labels[k]}
+            label={k === "region" ? regionLabel : labels[k]}
             size="xs"
             value={String(value[k as keyof T] ?? "")}
             onChange={(e) => change({ ...value, [k]: e.currentTarget.value })}
@@ -553,6 +555,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
               <div className="ems-grid">
                 <AddressFields
                   value={p.recipient}
+                  regionLabel="Регион (Province code)"
                   change={(recipient) => update({ recipient })}
                 />
                 <TextInput
