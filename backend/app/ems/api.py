@@ -113,6 +113,7 @@ def recent(db: DB, user=Depends(writer), invoice_id: UUID | None = None, offset:
         options = saved_parcel(saved).options()
         documents.append(dict(
             describe(r), number=saved["number"], channel=saved.get("channel", ""),
+            previous_tracking=saved.get("previous_tracking", ""),
             invoice_id=r.invoice_id, country=saved["parcel"]["country"], options=options,
         ))
     return documents
@@ -259,6 +260,7 @@ class Issue(Input):
     confirm: bool = Field(default=False, strict=True)
     reissue_of: UUID | None = None
     confirm_reissue: bool = Field(default=False, strict=True)
+    confirm_mismatch: bool = Field(default=False, strict=True)
 
 
 def saved_parcel(data):
@@ -351,8 +353,8 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     if signature(source) != body.revision:
         raise HTTPException(409, "Накладная или отправитель изменились. Откройте накладную заново.")
     current_tracking = source.get("current_tracking", "")
-    if register and current_tracking and not previous_id:
-        raise HTTPException(409, "В 1С уже есть трек. Проверьте историю квитанций.")
+    if not production and (body.confirm_mismatch or (register and current_tracking)):
+        raise HTTPException(409, "Заменять трек можно только при рабочем оформлении EMS.")
     original = source["parcel"]
     p = body.parcel
     if [(i.part, i.qty, i.cents) for i in p.items] != [
@@ -399,21 +401,35 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         stamp=now().astimezone(ZoneInfo("Asia/Seoul")).date().isoformat(),
     )
     link = {}
+    # The signed invoice binds consent to the actual 1C value shown in the dialog.
+    # Never accept a previous tracking number from the client.
+    erp_tracking = ""
+    if current_tracking and body.confirm_mismatch:
+        if not check_replacement(db, mismatch=True):
+            raise HTTPException(409, "1С не подтвердила замену другого трека. Заявка не отправлена.")
+    elif previous_id and current_tracking and not check_replacement(db):
+        raise HTTPException(409, "1С не подтвердила возможность замены трека. Заявка не отправлена.")
     if previous_id:
-        if not current_tracking or not check_replacement(db):
-            raise HTTPException(409, "1С не подтвердила возможность замены трека. Заявка не отправлена.")
         previous = db.get(EmsDocument, previous_id, populate_existing=True, with_for_update=True)
         if (
             not previous or previous.invoice_id != str(ident) or previous.mode != "production"
             or previous.state != "ready" or not previous.storage_key
-            or previous.receipt.get("replaced_by") or previous.receipt.get("onec_sync") != "synced"
-            or confirmed_track(previous.receipt) != current_tracking
+            or previous.receipt.get("replaced_by")
+            or previous.receipt.get("onec_sync") not in ("synced", "conflict")
+            or not confirmed_track(previous.receipt)
             or decrypt(previous.snapshot, previous.id)["number"] != source["number"]
         ):
             raise HTTPException(409, "Сверьте основной трек и накладную в 1С. Заявка не отправлена.")
-        data["previous_tracking"] = current_tracking
+        erp_tracking = confirmed_track(previous.receipt)
         link["previous_id"] = previous_id
         fp = signature(["production", str(ident), previous_id])
+    if production and (current_tracking != erp_tracking) != body.confirm_mismatch:
+        raise HTTPException(409, "Сверьте трек в 1С и подтвердите расхождение. Заявка не отправлена.")
+    if production and current_tracking:
+        data["previous_tracking"] = current_tracking
+    if body.confirm_mismatch:
+        data["confirm_mismatch"] = True
+        link["mismatch_confirmed"] = True
     created = db.scalar(
         insert(EmsDocument)
         .values(
@@ -448,13 +464,17 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             old.snapshot = encrypt(snapshot, record_id)
     action = "ems.reissue" if previous_id else "ems." + body.mode
     db.add(AuditEvent(user_id=user.id, action=action, target=record_id))
+    if body.confirm_mismatch:
+        db.add(AuditEvent(user_id=user.id, action="ems.tracking.mismatch_confirmed", target=record_id))
     db.commit()
     if register:
         fx = money.delivery_rate() if production else ""
         try:
             apply = koreapost.apply_production if production else koreapost.apply_dev
             receipt = apply(creds, p, sender, reference)
-            if previous_id and (not confirmed_track(receipt) or receipt["tracking"] == current_tracking):
+            if production and (previous_id or current_tracking) and (
+                not confirmed_track(receipt) or receipt["tracking"] in (current_tracking, erp_tracking)
+            ):
                 raise ValueError("No new EMS tracking number")
         except (koreapost.Rejection, koreapost.ContractError) as exc:
             record = db.get(EmsDocument, record_id)

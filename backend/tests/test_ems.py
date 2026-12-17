@@ -706,6 +706,85 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         assert len(client.get("/api/ems/documents?offset=2").json()) == 4
 
 
+@pytest.mark.parametrize("old", ["000000000123", "OTHER-ABC", "EG000000005KR"])
+def test_confirm_different_tracking_before_first_issue_and_reissue(monkeypatch, old):
+    engine = create_engine("sqlite://")
+    for table in (User, Setting, AuditEvent, EmsDocument):
+        table.__table__.create(engine)
+    session = sessionmaker(bind=engine, expire_on_commit=False)
+    monkeypatch.setenv("EMS_PRODUCTION", "1")
+    monkeypatch.setattr(money, "delivery_rate", lambda: "0.00075")
+    monkeypatch.setattr(tracking, "connection_settings", lambda db: (("https://example.test", "u", "p"), None))
+    user = SimpleNamespace(role="manager", id=str(uuid4()))
+    ident = uuid4()
+    source = api.order(None, api.DEMO) | {"demo": False, "number": "INV", "current_tracking": old}
+    settings = api.Settings(sender=source["sender"], credentials=koreapost.Credentials(
+        key="test", customer="0011223344", security="0123456789ABCDEF", approval="TEST"
+    ))
+    s3 = S3()
+    s3.blocked = False
+    body = api.Issue(mode="production", revision=api.signature(source), parcel=source["parcel"], confirm=True)
+    receipt = {"tracking": "EG000000010KR", "prcpaymethcd": "12"}
+    with (
+        session() as db,
+        patch.object(api, "order", return_value=source),
+        patch.object(api, "settings", return_value=settings),
+        patch.object(api, "s3_client", return_value=s3),
+        patch.object(api, "bucket", return_value="test"),
+        patch.object(api, "check_replacement", return_value=False) as check,
+        patch.object(koreapost, "apply_production", return_value=receipt) as send,
+        patch.object(tracking, "write_tracking", return_value="pending") as sync,
+    ):
+        def blocked(request):
+            with pytest.raises(api.HTTPException) as exc:
+                api.issue(ident, request, db, user)
+            assert exc.value.status_code in (409, 422)
+            db.rollback()
+
+        blocked(body)
+        consent = body.model_copy(update={"confirm_mismatch": True})
+        blocked(consent)
+        check.assert_called_once_with(db, mismatch=True)
+        check.return_value = True
+        source["current_tracking"] = "CHANGED"
+        blocked(consent)
+        source["current_tracking"] = old
+        source["blocked"] = ["closed"]
+        blocked(consent.model_copy(update={"revision": api.signature(source)}))
+        source["blocked"] = []
+        send.assert_not_called()
+        doc = api.issue(ident, consent, db, user)
+        assert doc["state"] == "ready" and doc["onec_sync"] == "pending"
+        sync.assert_called_once_with(("https://example.test", "u", "p"), str(ident),
+                                     "INV", receipt["tracking"], old, mismatch=True)
+        assert api.issue(ident, consent, db, user)["existing"]
+        assert send.call_count == 1
+        sync.return_value = "conflict"
+        tracking.sync_tracking(db, db.get(EmsDocument, doc["id"]), user.id)
+        assert sync.call_args.args[-1] == old and sync.call_args.kwargs == {"mismatch": True}
+        source["current_tracking"] = "LEGACY-2"
+        replacement = consent.model_copy(update={
+            "revision": api.signature(source), "reissue_of": doc["id"], "confirm_reissue": True,
+        })
+        blocked(replacement.model_copy(update={"confirm_mismatch": False}))
+        blocked(replacement.model_copy(update={"confirm_reissue": False}))
+        send.return_value = receipt | {"tracking": "EG000000011KR"}
+        sync.return_value = "synced"
+        second = api.issue(ident, replacement, db, user)
+        assert second["onec_sync"] == "synced" and send.call_count == 2
+        assert sync.call_args.args[-1] == "LEGACY-2" and sync.call_args.kwargs == {"mismatch": True}
+        history = api.recent(db, invoice_id=ident)
+        assert [row["previous_tracking"] for row in history] == ["LEGACY-2", old]
+        assert history[1]["replaced_by"] == second["id"]
+        assert len(s3.items) == 2
+        source["current_tracking"] = ""
+        empty = replacement.model_copy(update={"revision": api.signature(source), "reissue_of": second["id"]})
+        blocked(empty.model_copy(update={"confirm_mismatch": False}))
+        send.return_value = receipt | {"tracking": "EG000000012KR"}
+        assert api.issue(ident, empty, db, user)["onec_sync"] == "synced"
+        assert len(sync.call_args.args) == 4 and not sync.call_args.kwargs
+
+
 def test_postal_fee_and_rounding(monkeypatch):
     monkeypatch.setattr(money, "delivery_rate", lambda: "")
     assert money.amounts({"fee": "15000"}) == {"fee_usd": "", "fee_krw": "15000"}
@@ -722,12 +801,13 @@ def test_onec_replacement_contract(monkeypatch):
     old, new = "EG000000001KR", "UP000000002KR"
     cls = httpx.Client
     flags = {"ems_tracking_write": True}
+    extra = {}
 
     def reply(request):
         assert request.url.path == "/base/hs/koravto/ems-tracking"
         if request.method == "GET":
             return httpx.Response(200, json=flags)
-        assert json.loads(request.content) == dict(id=ident, number="INV", tracking=new, previous_tracking=old)
+        assert json.loads(request.content) == dict(id=ident, number="INV", tracking=new, previous_tracking=old, **extra)
         return httpx.Response(200, json={"id": ident, "tracking": new})
 
     monkeypatch.setattr(tracking.httpx, "Client", lambda **kw: cls(transport=httpx.MockTransport(reply), **kw))
@@ -737,6 +817,13 @@ def test_onec_replacement_contract(monkeypatch):
     flags["ems_tracking_replace"] = True
     assert tracking.check_replacement(db)
     assert tracking.write_tracking(conn, ident, "INV", new, old) == "synced"
+    assert not tracking.check_replacement(db, mismatch=True)
+    flags["ems_tracking_mismatch"] = True
+    assert tracking.check_replacement(db, mismatch=True)
+    old = "000000000123"
+    extra["confirm_mismatch"] = True
+    assert tracking.write_tracking(conn, ident, "INV", new, old, mismatch=True) == "synced"
+    assert tracking.write_tracking(conn, ident, "INV", new, "", mismatch=True) == "conflict"
 
 
 @pytest.mark.parametrize("status,expected", [

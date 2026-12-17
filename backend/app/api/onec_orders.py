@@ -166,7 +166,8 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
         if not order.tracking.strip():
             order.tracking = track
         elif order.tracking.strip() != track and not (
-            receipt.get("previous_id") and order.ems_sync == "pending"
+            (receipt.get("previous_id") or receipt.get("mismatch_confirmed"))
+            and order.ems_sync == "pending"
         ):
             order.ems_sync = "conflict"
 

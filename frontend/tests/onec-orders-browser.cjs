@@ -78,6 +78,10 @@ async function run() {
           }
           if (body.mode !== "production" || !body.confirm || !p.includes(rows[25].id)) errors.push("wrong registration");
           const replacement = !!body.reissue_of;
+          const previous_tracking = rows[25].tracking || "";
+          if (previous_tracking !== (documents[0]?.tracking || "") && !body.confirm_mismatch) {
+            errors.push("missing mismatch confirmation");
+          }
           if (replacement) {
             if (!body.confirm_reissue || body.reissue_of !== documents[0].id) errors.push("wrong previous receipt");
             documents[0].replaced_by = "second";
@@ -86,11 +90,11 @@ async function run() {
           const fees = replacement ? {fee_krw:"50000", fee_usd:"37.50"} : {fee_krw:"40000", fee_usd:"30.00"};
           Object.assign(rows[25], { tracking, ems_tracking: tracking, ems_sync: replacement ? "synced" : "pending", ...fees });
           documents.unshift({ id: replacement ? "second" : "first", mode: body.mode, options: body.parcel, state: "ready",
-            tracking, ...fees, onec_sync: rows[25].ems_sync,
+            tracking, previous_tracking, ...fees, onec_sync: rows[25].ems_sync,
             number: rows[25].number, printable: true, created: new Date().toISOString() });
           return send(documents[0]);
         }
-        return send({ ...rows[25], current_tracking: rows[25].ems_tracking || "",
+        return send({ ...rows[25], current_tracking: rows[25].tracking || "",
           sender: {}, blocked: [], issues: [], revision: "sample", region_source: "geonames",
           declaration: { description: "CAR PARTS", hs: "1111", qty: 1, grams: 1500, origin: "KR", cents: 10000 },
           parcel: { recipient, gross: 1500, country: "AU", items: [item], service: "31", tax_id: "" } });
@@ -238,6 +242,34 @@ async function run() {
     await button("Закрыть заказ").click();
     await text("26–50 из 60").waitFor();
     await page.locator(".oc-register .oc-track").filter({hasText:/EG000000002KR.*\$37.50/}).waitFor();
+    // Both the existing receipt and a first issue with a legacy track require consent.
+    const external = "000000000123";
+    rows[25].tracking = external;
+    await page.locator(".oc-register .oc-track").filter({hasText:"EG000000002KR"}).click();
+    await button("Квитанция EMS").click();
+    await page.getByText(/В ERP другой основной трек/).waitFor();
+    await replace.click();
+    await dialog.getByText(external, {exact:true}).waitFor();
+    assert.ok(await issueAgain.isDisabled());
+    await accept.check();
+    await dialog.getByText("Отмена").click();
+    await button("К заказу").click();
+    assert.equal(submissions.length, 3);
+    documents.length = 0;
+    await button("Квитанция EMS").click();
+    await page.getByText(/В ERP ещё нет квитанции EMS/).waitFor();
+    await register.click();
+    await dialog.getByText(external, {exact:true}).waitFor();
+    assert.ok(await issueAgain.isDisabled());
+    await accept.check();
+    await issueAgain.click();
+    await history.getByText(external, {exact:true}).waitFor();
+    assert.equal(submissions.length, 4);
+    assert.equal(submissions[3].confirm_mismatch, true);
+    assert.equal(submissions[3].reissue_of, undefined);
+    assert.equal(submissions[3].previous_tracking, undefined);
+    await button("К заказу").click();
+    await button("Закрыть заказ").click();
     const sortButton = label => button("Сортировать по полю «" + label + "»");
     const choose = async (label, option) => {
       await page.getByRole("textbox", { name: label, exact: true }).click();

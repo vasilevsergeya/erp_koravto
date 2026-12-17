@@ -91,6 +91,7 @@ type Config = {
 type Doc = PostalFee & {
   reservation?: string;
   previous_id?: string;
+  previous_tracking?: string;
   replaced_by?: string;
   country?: string;
   invoice_id?: string;
@@ -145,6 +146,10 @@ const usd = (cents: number) => (cents / 100).toFixed(2) + " USD";
 type IssueMode = Config["mode"];
 type Request = { mode: IssueMode; previous?: Doc };
 
+function tracksDiffer(invoice: Invoice, previous?: Doc) {
+  return (invoice.current_tracking || "") !== (previous?.tracking || "");
+}
+
 function ShippingDialog({ request, invoice, close, submit }: {
   request: Request;
   invoice: Invoice;
@@ -154,6 +159,8 @@ function ShippingDialog({ request, invoice, close, submit }: {
   const dev = request.mode === "dev";
   const live = request.mode === "production";
   const { previous } = request;
+  const mismatch = live && tracksDiffer(invoice, previous);
+  const needsConsent = !!previous || mismatch;
   const [accepted, setAccepted] = useState(false);
   const source = previous?.options ?? invoice.parcel;
   const number = invoice.number;
@@ -216,7 +223,14 @@ function ShippingDialog({ request, invoice, close, submit }: {
               Проверьте адрес, тип вложения, описание и код HS. После подтверждения
               Korea Post получит данные отправителя, получателя и товаров.
             </Text>
-            {previous && <Text size="sm" mt="xs" fw={600}>
+            {mismatch ? <Text size="sm" mt="xs" fw={600}>
+              {previous && <>Основной трек ERP · {previous.tracking}. </>}
+              {invoice.current_tracking
+                ? <>Новый трек заменит <strong>{invoice.current_tracking}</strong> в 1С. Прежний номер сохранится в истории ERP. </>
+                : <>В 1С трек не указан. Новый номер будет записан в накладную. </>}
+              Korea Post получит новую заявку на забор. Новый трек станет основным в ERP.
+              Предыдущие отправления не отменятся.
+            </Text> : previous && <Text size="sm" mt="xs" fw={600}>
               Korea Post получит ещё одну заявку на забор. Новый трек станет основным в ERP
               и заменит {previous.tracking} в 1С. Старая заявка не отменится.
             </Text>}
@@ -227,16 +241,20 @@ function ShippingDialog({ request, invoice, close, submit }: {
             товаров и выбранные параметры. Реальная отправка не создаётся.
           </Alert>
         )}
-        {previous && <Checkbox checked={accepted} onChange={(e) => setAccepted(e.currentTarget.checked)}
-          label="Подтверждаю новую заявку. Прежняя заявка останется действующей." />}
+        {needsConsent && <Checkbox checked={accepted} onChange={(e) => setAccepted(e.currentTarget.checked)}
+          label={mismatch
+            ? invoice.current_tracking
+              ? "Подтверждаю новую заявку и замену указанного трека в 1С."
+              : "Подтверждаю новую заявку и запись нового трека в 1С."
+            : "Подтверждаю новую заявку. Прежняя заявка останется действующей."} />}
         <Group justify="flex-end" gap="xs">
           <Button variant="default" onClick={close}>Отмена</Button>
-          <Button disabled={invalid || demoExport || (!!previous && !accepted)} onClick={() => submit({
+          <Button disabled={invalid || demoExport || (needsConsent && !accepted)} onClick={() => submit({
             service, category, export_required: required,
             export_number: standardExport ? declaration : "",
             export_split: standardExport && split,
           })}>
-            {previous ? "Получить новый трек" : live ? "Зарегистрировать в Korea Post" : "Передать в тестовый API"}
+            {needsConsent ? "Получить новый трек" : live ? "Зарегистрировать в Korea Post" : "Передать в тестовый API"}
           </Button>
         </Group>
       </Stack>
@@ -387,9 +405,8 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
   const registered = invoice && docs.find((d) => d.mode === "production" && d.printable && !d.replaced_by);
   const waiting = invoice && docs.some((d) => d.mode === "production" &&
     (d.state === "requesting" || d.state === "uncertain"));
-  const mismatch = invoice && !invoice.blocked.length && !waiting &&
-    (registered ? registered.onec_sync === "synced" && registered.tracking !== invoice.current_tracking
-      : !!invoice.current_tracking);
+  const mismatch = live && invoice && !invoice.blocked.length && !waiting &&
+    registered?.onec_sync !== "pending" && tracksDiffer(invoice, registered);
   const update = (patch: Partial<Parcel>) => {
     if (invoice) {
       const before = invoice.parcel;
@@ -431,6 +448,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
       endpoint + "/invoices/" + invoice.id + "/documents",
       "POST",
       { mode, parcel, revision: invoice.revision, confirm: true,
+        ...(mode === "production" && tracksDiffer(invoice, previous) && { confirm_mismatch: true }),
         ...(previous && { reissue_of: previous.id, confirm_reissue: true }) },
     ).catch(async (err) => {
       await recent(invoice.id).catch(() => undefined);
@@ -809,7 +827,11 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                 Заявка уже передана. До подтверждения результата новая регистрация заблокирована.
               </Alert>}
               {mismatch && <Alert color="orange">
-                В 1С и ERP нет совпадающего основного трека EMS. Сверьте накладную перед оформлением.
+                {invoice.current_tracking
+                  ? <>В 1С указан трек <strong>{invoice.current_tracking}</strong>.
+                    {registered ? " В ERP другой основной трек." : " В ERP ещё нет квитанции EMS."}
+                    {" "}После подтверждения новый трек заменит прежний в 1С. Старый номер останется в истории ERP.</>
+                  : "В 1С нет трека. После подтверждения новая квитанция станет основной, а её трек запишется в 1С."}
               </Alert>}
               {registered && (
                 <Alert color="teal">
@@ -821,7 +843,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                 {live && registered ? <Button
                   variant="light" leftSection={<RefreshCw size={16} />}
                   disabled={pending || !!cfg.missing.length || !!invoice.blocked.length || !!waiting ||
-                    registered.state !== "ready" || registered.onec_sync !== "synced" || !!mismatch}
+                    registered.state !== "ready" || !["synced", "conflict"].includes(registered.onec_sync || "")}
                   onClick={() => setRequest({ mode: "production", previous: registered })}
                 >
                   Перевыпустить квитанцию
@@ -831,7 +853,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                   leftSection={<PackageCheck size={16} />}
                   disabled={
                     pending || !cfg?.mode || !!cfg.missing.length || !!invoice.blocked.length ||
-                    !!waiting || !!invoice.current_tracking
+                    !!waiting || (!live && !!invoice.current_tracking)
                   }
                   onClick={() => cfg && setRequest({ mode: cfg.mode })}
                 >
@@ -923,7 +945,8 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                     </Button>
                   </>
                 )}
-                {!d.replaced_by && d.onec_sync === "synced" && <Badge color="teal">Трек в 1С</Badge>}
+                {!d.replaced_by && d.onec_sync === "synced" && (!invoice || invoice.current_tracking === d.tracking) &&
+                  <Badge color="teal">Трек в 1С</Badge>}
                 {!d.replaced_by && d.onec_sync === "pending" && (
                   <Button size="xs" variant="light" onClick={() => void run(() => syncTrack(d))}>
                     Повторить запись трека в 1С
@@ -947,10 +970,11 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                   </Button>
                 )}
               </Group>
-              {d.onec_sync === "pending" && (
+              {d.previous_tracking && <p>Трек в 1С до оформления · <strong>{d.previous_tracking}</strong></p>}
+              {!d.replaced_by && d.onec_sync === "pending" && (
                 <p role="status">Трек в ERP. Запись в 1С ожидает подтверждения и повторится автоматически.</p>
               )}
-              {d.onec_sync === "conflict" && (
+              {!d.replaced_by && d.onec_sync === "conflict" && (
                 <p role="alert">1С отклонила запись трека. Сверьте номер накладной, статус и трек в 1С.</p>
               )}
               {d.error && <p role="alert">{d.error}</p>}

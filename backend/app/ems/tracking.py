@@ -26,7 +26,7 @@ def confirmed_track(receipt: dict) -> str:
     return track if any(valid_track(s, track, production=True) for s in ("31", "32")) else ""
 
 
-def check_replacement(db) -> bool:
+def check_replacement(db, *, mismatch: bool = False) -> bool:
     """Check capabilities before requesting another real pickup."""
     (base, username, password), _ = connection_settings(db)
     db.commit()
@@ -44,12 +44,17 @@ def check_replacement(db) -> bool:
             response.status_code == 200 and isinstance(obj, dict)
             and obj.get("ems_tracking_write") is True
             and obj.get("ems_tracking_replace") is True
+            and (not mismatch or obj.get("ems_tracking_mismatch") is True)
         )
     except (OneCError, httpx.HTTPError, ValueError):
         return False
 
 
-def write_tracking(connection, invoice_id: str, number: str, track: str, previous: str = "") -> str:
+def write_tracking(
+    connection, invoice_id: str, number: str, track: str, previous: str = "", *, mismatch: bool = False,
+) -> str:
+    if mismatch and not previous:
+        return "conflict"
     base, username, password = connection
     if not all(connection):
         return "pending"
@@ -62,6 +67,8 @@ def write_tracking(connection, invoice_id: str, number: str, track: str, previou
             payload = dict(id=invoice_id, number=number, tracking=track)
             if previous:
                 payload["previous_tracking"] = previous
+            if mismatch:
+                payload["confirm_mismatch"] = True
             response = client.post(url, json=payload)
         if response.status_code == 409:
             return "conflict"
@@ -101,10 +108,13 @@ def sync_tracking(db, record, actor=None):
     document_id, invoice_id = record.id, record.invoice_id
     db.commit()  # No pooled connection held during the request to 1C.
     previous = snapshot.get("previous_tracking", "")
-    status = (
-        write_tracking(connection, invoice_id, snapshot["number"], track, previous)
-        if previous else write_tracking(connection, invoice_id, snapshot["number"], track)
-    )
+    args = (connection, invoice_id, snapshot["number"], track)
+    if previous and snapshot.get("confirm_mismatch") is True:
+        status = write_tracking(*args, previous, mismatch=True)
+    elif previous:
+        status = write_tracking(*args, previous)
+    else:
+        status = write_tracking(*args)
     current = db.get(EmsDocument, document_id, populate_existing=True, with_for_update=True)
     if current.receipt.get("onec_sync") == "pending" and confirmed_track(current.receipt) == track:
         current.receipt = {**current.receipt, "onec_sync": status}
