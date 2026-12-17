@@ -13,7 +13,7 @@ import {
   Button,
   Checkbox,
   Drawer,
-  FileInput,
+  FileButton,
   Loader,
   Modal,
   MultiSelect,
@@ -28,7 +28,15 @@ import { Bell, GripVertical, Pencil, Plus, Settings2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api, uploadFile, type Conversation, type User } from "./api";
 import { taskLabel } from "./task-i18n";
-import type { DialogImage } from "./ImageViewer";
+import { ImageViewer, type DialogImage } from "./ImageViewer";
+import {
+  DraftAttachment,
+  FileView,
+  isImage,
+  pastedImages,
+  type DraftTaskFile,
+  type TaskFile,
+} from "./TaskFiles";
 import { TaskComments, type TaskComment } from "./TaskComments";
 import "./tasks.css";
 import { CustomerPicker } from "./CustomerPicker";
@@ -93,7 +101,7 @@ type Detail = Task & {
     changes: Record<string, [unknown, unknown]>;
     created_at: string;
   }[];
-  attachments: { id: string; name: string; url: string; size: number }[];
+  attachments: TaskFile[];
 };
 type TaskPage = { items: Task[]; total: number };
 type TaskEvent = {
@@ -200,6 +208,15 @@ function refresh(query: ReturnType<typeof useQueryClient>) {
   return query.invalidateQueries({ queryKey: ["tasks"] });
 }
 
+// The list of files in the detail response is unordered. Keep the saved paste order.
+function orderedFiles(task?: Detail) {
+  if (!task) return [];
+  const order = task.attachment_ids || [];
+  return [...task.attachments].sort(
+    (a, b) => order.indexOf(a.id) - order.indexOf(b.id),
+  );
+}
+
 function TaskForm({
   userId,
   initialBoardId,
@@ -245,8 +262,10 @@ function TaskForm({
   const [qty, setQty] = useState<number | string>(task?.quantity || "");
   const [labels, setLabels] = useState(task?.labels || []);
   const [watchers, setWatchers] = useState(task?.watchers || []);
-  const [attachments, setAttachments] = useState(task?.attachments || []);
-  const [file, setFile] = useState<File | null>(null);
+  const [attachments, setAttachments] = useState<DraftTaskFile[]>(() =>
+    orderedFiles(task),
+  );
+  const [fileError, setFileError] = useState("");
   const [completion, setCompletion] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -256,20 +275,39 @@ function TaskForm({
     boards.data?.find((b) => !b.archived);
   const kind = typeId || types.data?.find((k) => k.active)?.id;
   const status = statusId || board?.statuses[0]?.id;
+  function addFiles(files: File[]) {
+    if (busy || !files.length) return;
+    if (
+      files.length + attachments.length > 20 ||
+      files.some((file) => !file.size || file.size > 10 * 1024 * 1024)
+    ) {
+      setFileError(t("commentFiles"));
+      return;
+    }
+    setFileError("");
+    setAttachments([
+      ...attachments,
+      ...files.map((local) => ({
+        id: "",
+        name: local.name,
+        size: local.size,
+        url: "",
+        local,
+      })),
+    ]);
+  }
   async function save() {
+    if (busy) return;
     setBusy(true);
     setError("");
     try {
-      let files = attachments;
-      if (file) {
-        if (file.size > 10 * 1024 * 1024) throw new Error(t("fileLimit"));
-        const result = await uploadFile(file, "/api/task-uploads");
-        files = [
-          ...files,
-          { id: result.id, name: result.filename, url: "", size: result.size },
-        ];
-        setAttachments(files);
-        setFile(null);
+      // Keep each successful upload for retries, including a failed task save.
+      const files = [...attachments];
+      for (const [i, file] of files.entries()) {
+        if (file.id || !file.local) continue;
+        const result = await uploadFile(file.local, "/api/task-uploads");
+        files[i] = { ...file, id: result.id, name: result.filename };
+        setAttachments([...files]);
       }
       const body = {
         title,
@@ -339,11 +377,39 @@ function TaskForm({
         label={t("description")}
         description={t("markdown")}
         value={description}
+        readOnly={busy}
+        onPaste={(event) => {
+          const images = pastedImages(event.clipboardData);
+          if (!images.length) return;
+          event.preventDefault();
+          addFiles(images);
+        }}
         onChange={(e) => setDescription(e.currentTarget.value)}
         minRows={4}
         autosize
         maxLength={20000}
       />
+      <div className="task-drafts">
+        {fileError && <Alert role="alert" color="red">{fileError}</Alert>}
+        {attachments.map((file, i) => (
+          <DraftAttachment
+            key={file.id || "draft-" + i}
+            file={file}
+            busy={busy}
+            remove={() => {
+              setAttachments(attachments.filter((_, n) => n !== i));
+              setFileError("");
+            }}
+          />
+        ))}
+        <FileButton multiple onChange={addFiles} disabled={busy}>
+          {(props) => (
+            <Button {...props} type="button" variant="light" size="xs" disabled={busy}>
+              {t("attach")}
+            </Button>
+          )}
+        </FileButton>
+      </div>
       <div className="task-form-grid">
         <Select
           label={t("board")}
@@ -460,28 +526,6 @@ function TaskForm({
             conversation?.phone}
         </p>
       )}
-      <div className="task-file-list">
-        {attachments.map((a) => (
-          <div key={a.id}>
-            {a.name}
-            <Button
-              variant="subtle"
-              size="xs"
-              onClick={() =>
-                setAttachments((x) => x.filter((f) => f.id !== a.id))
-              }
-            >
-              {t("remove")}
-            </Button>
-          </div>
-        ))}
-      </div>
-      <FileInput
-        label={t("attach")}
-        value={file}
-        onChange={setFile}
-        clearable
-      />
       {task &&
         board?.statuses.find((s) => s.id === status)?.terminal &&
         !task.completed_at && (
@@ -516,7 +560,10 @@ export function TaskDialogs({ user }: { user: User }) {
   const [conversation, setConversation] = useState<Conversation>();
   const [customer, setCustomer] = useState<{ id: string; name: string }>();
   const [editing, setEditing] = useState(false);
-  const [openedImage, setOpenedImage] = useState<DialogImage | null>(null);
+  const [openedImage, setOpenedImage] = useState<{
+    source: "description" | "comment";
+    image: DialogImage;
+  } | null>(null);
   const previousPath = useRef("/");
   const catalogs = useCatalogs();
   const zone = catalogs.config.data?.timezone || "Asia/Seoul";
@@ -569,6 +616,8 @@ export function TaskDialogs({ user }: { user: User }) {
     refresh(query);
   }
   const task = detail.data;
+  const files = orderedFiles(task);
+  const photos = files.filter(isImage);
   const showValue = (field: string, v: unknown): string => {
     if (v === null || v === undefined || v === "") return "—";
     if (Array.isArray(v)) return v.map((x) => showValue(field, x)).join(", ");
@@ -651,9 +700,27 @@ export function TaskDialogs({ user }: { user: User }) {
               )}
               <div className="task-description" dir="auto">
                 <Markdown skipHtml remarkPlugins={[linkCustomerNumbers]}>
-                  {task.description || "—"}
+                  {task.description || (photos.length ? "" : "—")}
                 </Markdown>
+                {!!photos.length && (
+                  <div className="tc-files">
+                    {photos.map((file) => (
+                      <FileView
+                        key={file.id}
+                        file={file}
+                        open={() => setOpenedImage({ source: "description", image: file })}
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
+              {openedImage?.source === "description" && (
+                <ImageViewer
+                  initialImage={openedImage.image}
+                  images={photos}
+                  onClose={() => setOpenedImage(null)}
+                />
+              )}
               <dl className="task-facts">
                 {[
                   [t("board"), task.board_name],
@@ -707,7 +774,7 @@ export function TaskDialogs({ user }: { user: User }) {
                 </Button>
               )}
               <div className="task-file-list">
-                {task.attachments.map((a) => (
+                {files.filter((file) => !isImage(file)).map((a) => (
                   <a key={a.id} href={a.url} target="_blank" rel="noreferrer">
                     {a.name} · {Math.ceil(a.size / 1024)} КБ
                   </a>
@@ -718,8 +785,10 @@ export function TaskDialogs({ user }: { user: User }) {
                 taskId={task.id}
                 userId={user.id}
                 team={catalogs.team.data || []}
-                openedImage={openedImage}
-                setOpenedImage={setOpenedImage}
+                openedImage={openedImage?.source === "comment" ? openedImage.image : null}
+                setOpenedImage={(image) =>
+                  setOpenedImage(image ? { source: "comment", image } : null)
+                }
                 comments={task.comments}
                 emoji={task.comment_emoji}
                 formatDate={(value) => dateText(value, zone)}

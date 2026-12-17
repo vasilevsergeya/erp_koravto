@@ -1,13 +1,14 @@
 import { useRef, useState } from "react";
 import { ActionIcon, Alert, Button, MultiSelect, Popover, Textarea } from "@mantine/core";
 import {
-  ArrowDownWideNarrow, AtSign, Download, FileText, Paperclip, Pencil,
+  ArrowDownWideNarrow, AtSign, Paperclip, Pencil,
   Reply, SmilePlus, Trash2, X,
 } from "lucide-react";
 import { api, uploadFile } from "./api";
 import { ImageViewer, type DialogImage } from "./ImageViewer";
 import { memberOptions, type Member } from "./team";
 import { taskLabel as t } from "./task-i18n";
+import { FileView, isImage } from "./TaskFiles";
 import "./task-comments.css";
 
 type Attachment = DialogImage & { size: number; mime: string };
@@ -63,27 +64,7 @@ function threads(comments: TaskComment[], order: Order) {
 }
 
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
-const isImage = (a: Attachment) => /^image\/(jpeg|png|gif|webp|avif|bmp)$/i.test(a.mime);
 const imageOf = (file: Attachment): DialogImage => ({ ...file, id: file.url });
-
-function FileView({ file, open }: { file: Attachment; open: (image: DialogImage) => void }) {
-  const [failed, setFailed] = useState(false);
-  return (
-    <div className="tc-file">
-      {isImage(file) && (
-        <button type="button" className="tc-photo" onClick={() => open(imageOf(file))}>
-          <img loading="lazy" src={file.url + (failed ? "" : "?preview=320")}
-            alt={file.name} onError={() => setFailed(true)} />
-        </button>
-      )}
-      <a href={file.url} download={file.name} title={t("download") + " · " + file.name}>
-        {isImage(file) ? <Download size={15} /> : <FileText size={17} />}
-        <span>{file.name}</span>
-        <small>{Math.ceil(file.size / 1024)} КБ</small>
-      </a>
-    </div>
-  );
-}
 
 type DraftFile = { name: string; id: string; file?: File };
 type ComposerProps = Pick<Props, "team" | "onChange"> & {
@@ -270,7 +251,7 @@ function CommentRow({ node, parent, depth, context }: {
                 {item.text}
               </div>
               {!!item.attachments.length && <div className="tc-files">
-                {item.attachments.map(file => <FileView key={file.id} file={file} open={open} />)}
+                {item.attachments.map(file => <FileView key={file.id} file={file} open={() => open(imageOf(file))} />)}
               </div>}
               <div className="tc-bar tc-actions">
                 {Array.from(new Set(item.reactions.map(r => r.emoji))).map(symbol => {

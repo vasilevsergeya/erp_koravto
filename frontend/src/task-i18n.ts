@@ -134,7 +134,7 @@ const ru = {
   customer: "Клиент",
   customer_id: "Клиент",
   readOnlyAuthor: "Автор сохраняется при создании и не меняется",
-  markdown: "Текст и Markdown; HTML не выполняется",
+  markdown: "Поддерживается Markdown. Вставьте картинку через Ctrl+V или ⌘V. HTML не выполняется.",
   link: "Прямая ссылка",
   fileLimit: "Файл должен быть не больше 10 МБ",
   reset: "Сбросить фильтры",

@@ -37,6 +37,14 @@ const assert = require("node:assert/strict");
   comments[2].attachments = [...photos, {id: "c", url: "/api/fixture/c", name: "invoice.pdf", mime: "application/pdf", size: 1024}];
   const photo = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XwrgMgAAAABJRU5ErkJggg==", "base64");
   const calls = [];
+  const saves = [];
+  let uploads = 0;
+  let failUpload = true;
+  const documentFile = {id: "doc", url: "/api/fixture/doc", name: "test.pdf", size: 100};
+  Object.assign(task, {
+    board_id: "board", type_id: "type", status_id: "open", version: 1,
+    description: "Текст", attachments: [documentFile], attachment_ids: ["doc"],
+  });
   await page.route("**/health", route => route.fulfill({ json: { ok: true } }));
   await page.route("**/api/**", async route => {
     const req = route.request();
@@ -48,11 +56,30 @@ const assert = require("node:assert/strict");
     if (path === "/api/me/notifications") data = { preferences: {} };
     if (path.endsWith("task-filters")) data = { view: "all" };
     if (path === "/api/team") data = team;
+    if (path === "/api/boards") data = [{id: "board", name: "Доска", statuses: [{...task.status, id: "open"}]}];
+    if (path === "/api/task-types") data = [{id: "type", name: "Задача", active: true}];
+    if ((path === "/api/tasks/demo" && method === "PATCH") || (path === "/api/tasks" && method === "POST")) {
+      const body = req.postDataJSON();
+      saves.push({method, body});
+      Object.assign(task, body, {
+        attachments: body.attachment_ids.map(id => id === "doc" ? documentFile :
+          {id, url: "/api/fixture/" + id, name: id + ".png", size: 100}).reverse(),
+      });
+      return route.fulfill({ json: task });
+    }
     if (path === "/api/tasks-config") data = { timezone: "Asia/Seoul" };
     if (path === "/api/tasks/T-1" || path === "/api/tasks/demo") data = task;
     if (path.includes("/conversations/") && path.endsWith("/images")) errors.push("Fetched dialog images for a task");
     if (path.startsWith("/api/fixture/")) return route.fulfill({ contentType: "image/png", body: photo });
-    if (path === "/api/task-uploads") data = { id: "sheet", filename: "test.xls", size: 100 };
+    if (path === "/api/task-uploads") {
+      if (req.postDataBuffer().includes(Buffer.from("image/png"))) {
+        if (uploads === 1 && failUpload) {
+          failUpload = false;
+          return route.fulfill({status: 400, json: {detail: "Повторите загрузку"}});
+        }
+        data = {id: "png" + ++uploads, filename: "image.png", size: 100};
+      } else data = {id: "sheet", filename: "test.xls", size: 100};
+    }
     if (path.startsWith("/api/tasks/demo/comments")) {
       const body = method === "DELETE" ? {} : req.postDataJSON();
       calls.push({ path, method, body });
@@ -127,6 +154,88 @@ const assert = require("node:assert/strict");
     await find(2).getByLabel("Удалить").click();
     await find(2).getByText("Комментарий удалён").waitFor();
     assert.ok(await find(5).isVisible());
+    // Use the real browser clipboard. No request should leave the fixture.
+    await page.setViewportSize({width: 1360, height: 980});
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    async function pasteImage(field) {
+      await field.focus();
+      await field.evaluate(async () => {
+        const canvas = document.createElement("canvas");
+        canvas.getContext("2d").fillRect(0, 0, 120, 80);
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+        await navigator.clipboard.write([new ClipboardItem({"image/png": blob})]);
+      });
+      await field.press("Control+v");
+    }
+    const edit = page.locator(".task-detail-top").getByRole("button", {name: "Изменить"});
+    const form = page.locator(".task-form");
+    const description = form.getByLabel("Описание", {exact: true});
+    const save = form.getByRole("button", {name: "Сохранить"});
+    const drafts = form.locator(".task-draft-file img");
+    const pictures = page.locator(".task-description .tc-photo");
+    await edit.click();
+    await description.focus();
+    await description.press("End");
+    await page.evaluate(() => navigator.clipboard.writeText(" + Markdown"));
+    await description.press("Control+v");
+    await page.waitForFunction(() => document.querySelector(".task-form textarea")?.value === "Текст + Markdown");
+    await pasteImage(description);
+    await drafts.first().waitFor();
+    await pasteImage(description);
+    await drafts.nth(1).waitFor();
+    await pasteImage(description);
+    await drafts.nth(2).waitFor();
+    await form.locator(".task-draft-file:has(img) button").nth(1).click();
+    assert.equal(await drafts.count(), 2);
+    assert.equal(uploads, 0);
+    assert.equal(await description.inputValue(), "Текст + Markdown");
+    assert.ok(await drafts.evaluateAll(list => list.every(img => img.naturalWidth > 0)));
+    await save.click();
+    await form.getByText("Повторите загрузку").waitFor();
+    assert.equal(saves.length, 0);
+    await save.click();
+    await pictures.nth(1).waitFor();
+    assert.deepEqual(saves[0].body.attachment_ids, ["doc", "png1", "png2"]);
+    assert.equal(saves[0].body.description, "Текст + Markdown");
+    assert.equal(uploads, 2);
+    assert.equal(await page.locator(".task-file-list a").count(), 1);
+    await pictures.first().click();
+    await viewer.getByText("png1.png", {exact: true}).waitFor();
+    await page.keyboard.press("ArrowRight");
+    await viewer.getByText("png2.png", {exact: true}).waitFor();
+    await page.keyboard.press("Escape");
+    await viewer.waitFor({state: "detached"});
+    await edit.click();
+    await form.locator(".task-draft-file:has(img) button").first().click();
+    await save.click();
+    await pictures.first().waitFor();
+    assert.deepEqual(saves.at(-1).body.attachment_ids, ["doc", "png2"]);
+    await pasteImage(composer.locator("textarea"));
+    await composer.locator(".tc-draft-file").waitFor();
+    await composer.locator("textarea").press("Control+Enter");
+    await find(7).waitFor();
+    assert.deepEqual(calls.at(-1).body.attachment_ids, ["png3"]);
+    assert.equal(calls.at(-1).body.text, "");
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("crm:task", {detail: {}})));
+    await form.getByLabel("Заголовок").fill("Новая задача со снимком");
+    await description.evaluate(el => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(10 * 1024 * 1024 + 1)], "big.png", {type:"image/png"}));
+      el.dispatchEvent(new ClipboardEvent("paste", {clipboardData: dt, bubbles: true, cancelable: true}));
+    });
+    await form.locator(".task-drafts [role=alert]").waitFor();
+    assert.equal(await drafts.count(), 0);
+    await page.setViewportSize({width: 375, height: 810});
+    await pasteImage(description);
+    await drafts.first().waitFor();
+    assert.ok(await form.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "mobile form overflow");
+    await save.click();
+    await pictures.first().waitFor();
+    assert.equal(saves.at(-1).method, "POST");
+    assert.deepEqual(saves.at(-1).body.attachment_ids, ["png4"]);
+    assert.equal(saves.at(-1).body.description, "");
+    assert.ok(await page.locator(".task-description").evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    console.log("PASS clipboard PNG and text, create, edit, remove, retry, limit, viewer, comment, mobile");
     assert.deepEqual(errors, []);
     console.log("PASS task thread, sorting, shared viewer, reactions, reply, edit, files, mobile, deletion");
   } finally {

@@ -217,6 +217,32 @@
   padding: 18px;
   border-radius: 10px;
 }
+.task-description .tc-files {
+  --tc-line: #dfe4ea;
+  --tc-accent: #155bbb;
+  --tc-muted: #637084;
+  white-space: normal;
+  background: transparent;
+}
+.task-description .tc-file {
+  background: white;
+}
+.task-drafts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  margin-top: -8px;
+}
+.task-drafts > button {
+  justify-self: start;
+}
+.task-draft-file img {
+  width: 88px;
+  height: 60px;
+  object-fit: contain;
+  border-radius: 4px;
+  background: white;
+}
 .task-detail h2 {
   font-size: 22px;
   margin: 6px 0;
