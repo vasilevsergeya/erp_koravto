@@ -44,6 +44,7 @@ type Line = {
 type Options = {
   service: "31" | "32";
   category: "Sample" | "Merchandise";
+  hs_code: string;
   export_required: boolean;
   export_number: string;
   export_split: boolean;
@@ -166,6 +167,8 @@ function ShippingDialog({ request, invoice, close, submit }: {
   const number = invoice.number;
   const [service, setService] = useState(source?.service ?? "31");
   const [category, setCategory] = useState(source?.category ?? "Sample");
+  const [hsCode, setHsCode] = useState(source.hs_code ?? invoice.declaration.hs);
+  const invalidHs = !/^[0-9]{6,10}$/.test(hsCode);
   const [required, setRequired] = useState(source?.export_required ?? false);
   const [declaration, setDeclaration] = useState(source?.export_number ?? "");
   const [split, setSplit] = useState(source?.export_split ?? false);
@@ -191,6 +194,10 @@ function ShippingDialog({ request, invoice, close, submit }: {
             <Radio value="32" label="EMS Premium" />
           </Group>
         </Radio.Group>
+        <TextInput label="HS-код" required inputMode="numeric" autoComplete="off"
+          description="Один код для всей посылки. Он попадёт в заявку Korea Post, CN23 и инвойс."
+          value={hsCode} onChange={(e) => setHsCode(e.currentTarget.value.trim())}
+          error={invalidHs ? "Введите от 6 до 10 цифр без пробелов и точек" : undefined} />
         <Checkbox label="수출면장건 · Требуется экспортная декларация"
           checked={required} onChange={(e) => setRequired(e.currentTarget.checked)} />
         {standardExport && (demoExport ? (
@@ -249,8 +256,8 @@ function ShippingDialog({ request, invoice, close, submit }: {
             : "Подтверждаю новую заявку. Прежняя заявка останется действующей."} />}
         <Group justify="flex-end" gap="xs">
           <Button variant="default" onClick={close}>Отмена</Button>
-          <Button disabled={invalid || demoExport || (needsConsent && !accepted)} onClick={() => submit({
-            service, category, export_required: required,
+          <Button disabled={invalidHs || invalid || demoExport || (needsConsent && !accepted)} onClick={() => submit({
+            service, category, hs_code: hsCode, export_required: required,
             export_number: standardExport ? declaration : "",
             export_split: standardExport && split,
           })}>
@@ -752,7 +759,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                       <td>{invoice.declaration.description}</td>
                       <td>{invoice.declaration.qty}</td>
                       <td>{invoice.declaration.grams || "—"}</td>
-                      <td>{invoice.declaration.hs}</td>
+                      <td>{registered?.options?.hs_code ?? p.hs_code ?? invoice.declaration.hs}</td>
                       <td>
                         {countryText(invoice.declaration.origin) ||
                           (new Set(invoice.originalOrigins.filter(Boolean))
@@ -793,8 +800,8 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
               </div>
               <p>
                 Вес одной штуки рассчитывается из общего веса и количества по
-                накладной с округлением до грамма. Сверьте общий код и описание
-                с составом отправления перед использованием данных для таможни.
+                накладной с округлением до грамма. Сверьте описание и HS-код
+                с составом посылки. Код можно изменить в окне «Параметры EMS».
               </p>
               <p>
                 Отправитель ·{" "}
@@ -909,6 +916,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                 <span>{d.mode === "production" ? "Заявка Korea Post" : "Тест EMS"}</span>
                 {d.options && <span>
                   {d.options.service === "32" ? "EMS Premium" : "EMS"} · {d.options.category}
+                  {d.options.hs_code && ` · HS ${d.options.hs_code}`}
                   {d.options.export_required && " · 수출면장건"}
                 </span>}
                 {d.reservation && <span>№ {d.reservation}</span>}

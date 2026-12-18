@@ -61,6 +61,28 @@ def test_amounts_weights_and_addresses(parcel):
         fields(p, s, "ref")
 
 
+@pytest.mark.parametrize("service", ["31", "32"])
+@pytest.mark.parametrize("hs_code", ["012345", "84212310", "8421231000"])
+def test_shipment_hs_code_in_request_cn23_and_invoice(parcel, service, hs_code):
+    sender, original = parcel
+    p = api.Parcel.model_validate(original.model_dump() | {"service": service, "hs_code": hs_code})
+    assert fields(p, sender, "ref")["hs_code"] == hs_code
+    assert p.declaration.hs == hs_code and original.declaration.hs == "8708999000"
+    with (
+        patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw,
+        patch("reportlab.pdfgen.canvas.Canvas.drawRightString", autospec=True) as right,
+    ):
+        render(p, sender, "TEST", "2026-01-01", {})
+        printed = [call.args[3] for call in draw.call_args_list + right.call_args_list]
+        assert printed.count(hs_code) == 2 and "8708999000" not in printed
+
+
+@pytest.mark.parametrize("bad", ["", "12345", "12345678901", "123.456", "１２３４５６", "A23456", 123456, None])
+def test_invalid_shipment_hs_code(bad):
+    with pytest.raises(ValidationError):
+        ShippingOptions(service="31", hs_code=bad)
+
+
 def test_premium_and_many_source_rows(parcel):
     s, p = parcel
     p.service = "32"
@@ -207,8 +229,9 @@ def test_bad_options_and_legacy_snapshot(parcel):
         with pytest.raises(ValidationError):
             ShippingOptions.model_validate({"service": "31"} | bad)
     s, p = parcel
-    old = p.model_dump(exclude={"category", "export_required", "export_number", "export_split"})
-    assert api.saved_parcel({"parcel": old}).category == "Merchandise"
+    old = p.model_dump(exclude={"category", "export_required", "export_number", "export_split", "hs_code"})
+    saved = api.saved_parcel({"parcel": old})
+    assert saved.category == "Merchandise" and saved.declaration.hs == "8708999000"
     snapshot = dict(number="OLD", sender=s.model_dump(), parcel=old, reference="ERP", stamp="TEST")
     record = SimpleNamespace(id="test", snapshot="encrypted", receipt={})
     with (
@@ -612,6 +635,7 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
             assert submit(body | {"confirm": confirm}).status_code == 422
         assert submit(body | {"revision": "a" * 64}).status_code == 409
         assert submit(body | {"mode": "preview", "confirm": False}).status_code == 409
+        assert submit(body | {"parcel": body["parcel"] | {"hs_code": "123"}}).status_code == 422
         source["blocked"] = ["closed"]
         assert submit(body | {"revision": api.signature(source)}).status_code == 422
         source["blocked"] = []
@@ -620,12 +644,14 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         rejected = submit(body).json()
         assert rejected["state"] == "rejected"
         send.side_effect = None
+        body["parcel"]["hs_code"] = "8421231000"
         issued = submit(body).json()
+        assert send.call_args.args[1].declaration.hs == "8421231000"
         assert issued["state"] == "saving" and issued["tracking"] == receipt["tracking"]
         assert issued["reference"] != rejected["reference"]
         assert issued["onec_sync"] == "pending" and sync.call_count == 1
         assert sync.call_args.args[1:] == (url.split("/")[-1], "INV", receipt["tracking"])
-        changed = body | {"parcel": body["parcel"] | {"service": "32", "width": 12}}
+        changed = body | {"parcel": body["parcel"] | {"service": "32", "width": 12, "hs_code": "123456"}}
         assert submit(changed).json()["existing"]
         s3.blocked = False
         base = "/api/ems/documents/" + issued["id"]
@@ -679,7 +705,9 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         assert denied["state"] == "rejected" and not denied["tracking"]
         send.side_effect = None
         send.return_value = receipt | dict(tracking="EG000000002KR", fee="50000", reservation="12345")
+        second["parcel"] = second["parcel"] | {"hs_code": "8421311000"}
         result = submit(second).json()
+        assert send.call_args.args[1].declaration.hs == "8421311000"
         assert result["state"] == "ready" and result["id"] != issued["id"]
         assert result["previous_id"] == issued["id"] and result["reservation"] == "12345"
         assert result["fee_usd"] == "37.50" and result["fee_krw"] == "50000"
@@ -700,6 +728,8 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         all_docs = client.get(history).json()
         assert len(all_docs) == 5
         current, previous = [d for d in all_docs if d["printable"]]
+        assert current["options"]["hs_code"] == "8421311000"
+        assert previous["options"]["hs_code"] == "8421231000"
         assert current["id"] == result["id"] and current["fee_usd"] == "37.50"
         assert previous["replaced_by"] == current["id"] and not current["replaced_by"]
         assert client.get("/api/ems/documents?offset=-1").status_code == 422

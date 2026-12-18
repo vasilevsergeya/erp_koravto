@@ -41,7 +41,7 @@ EMS_HS = "8708999000"
 
 class Declaration(Input):
     description: str = EMS_CONTENTS
-    hs: str = EMS_HS
+    hs: str
     qty: int
     grams: int
     cents: int
@@ -51,6 +51,7 @@ class Declaration(Input):
 class ShippingOptions(Input):
     service: Literal["31", "32"]
     category: Literal["Sample", "Merchandise"] = "Sample"
+    hs_code: str = Field(default=EMS_HS, pattern=r"^[0-9]{6,10}$")
     export_required: bool = Field(default=False, strict=True)
     export_number: str = Field(default="", pattern=r"^(?:[A-Za-z0-9]{14,15})?$")
     export_split: bool = Field(default=False, strict=True)
@@ -88,6 +89,7 @@ class Parcel(ShippingOptions):
         qty = sum(i.qty for i in self.items)
         origins = {i.origin for i in self.items}
         return Declaration(
+            hs=self.hs_code,
             qty=qty,
             grams=(self.gross + qty // 2) // qty if qty else 0,
             cents=self.total,

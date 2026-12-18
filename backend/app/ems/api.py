@@ -363,8 +363,8 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         raise HTTPException(409, "Артикулы, количества и суммы должны совпадать с 1С.")
     if p.gross != original.gross:
         raise HTTPException(409, "Полный вес должен совпадать с накладной 1С.")
-    # Only missing origins may be filled in the UI. Do not let clients replace
-    # a known origin or send their own descriptions, HS codes or unit weights.
+    # Only missing origins may be edited on 1C lines. The single HS code
+    # for the whole shipment belongs to the parcel's shipping options.
     for row, expected in zip(p.items, original.items):
         if expected.origin and row.origin != expected.origin:
             raise HTTPException(409, "Страна производства расходится с 1С.")
