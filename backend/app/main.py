@@ -47,6 +47,8 @@ from app.core.security import token_hash
 from app.core.settings import redis_client
 from app.ems import api as ems
 from app.ems.tracking import retry_loop
+from app.fedex import api as fedex
+from app.fedex.tracking import retry_loop as fedex_retry_loop
 from app.models import LoginSession, User, now
 from app.shop import api as shop
 
@@ -58,12 +60,14 @@ async def lifespan(app):
     configure_logging("api")
     alerts = asyncio.create_task(proxies.alert_loop())
     tracking = asyncio.create_task(retry_loop())
+    fedex_tracking = asyncio.create_task(fedex_retry_loop())
     try:
         yield
     finally:
         alerts.cancel()
         tracking.cancel()
-        await asyncio.gather(alerts, tracking, return_exceptions=True)
+        fedex_tracking.cancel()
+        await asyncio.gather(alerts, tracking, fedex_tracking, return_exceptions=True)
         engine.dispose()
 
 
@@ -77,6 +81,7 @@ app = FastAPI(
 )
 for router in (
     ems.router,
+    fedex.router,
     shop.router,
     shop.admin,
     auth.router,

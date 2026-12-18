@@ -213,3 +213,51 @@ def order_usd_rate():
     if partner.get("currency") != "USD" or not partner.get("exchange_rate"):
         raise HTTPException(503, "Delivery exchange rate unavailable")
     return {"usd_per_krw": str(partner["exchange_rate"])}
+
+
+@app.post("/fedex-ship")
+def fedex_ship(data: dict):
+    """Private, synchronous, one-package Ship API. Never replay a Create call."""
+    import requests
+    import shipping
+
+    cfg = settings()["shipping"]
+    origin = shipping._base_url(cfg)
+    if origin.rstrip("/") != "https://apis.fedex.com":
+        return {"rejected": "PRODUCTION.NOT.CONFIGURED"}
+    try:
+        token = shipping._token(cfg)
+    except Exception:
+        return {"rejected": "OAUTH.UNAVAILABLE"}
+    shipment = data["shipment"]
+    shipment["pickupType"] = cfg["pickup_type"]
+    account = {"value": cfg["account_number"]}
+    payload = {
+        "requestedShipment": shipment, "accountNumber": account,
+        "labelResponseOptions": "LABEL", "shipAction": "CONFIRM",
+        "processingOptionType": "SYNCHRONOUS_ONLY",
+    }
+    try:
+        response = requests.post(
+            origin.rstrip("/") + "/ship/v1/shipments",
+            headers={"Authorization": "Bearer " + token, "X-locale": "en_US",
+                     "x-customer-transaction-id": data["reference"]},
+            json=payload, timeout=(5, 50), allow_redirects=False,
+        )
+        if response.status_code == 401:
+            with shipping._token_lock:
+                shipping._tokens.clear()
+        if response.status_code in (400, 401, 403, 422):
+            code = "HTTP_" + str(response.status_code)
+            try:
+                error = response.json()["errors"][0]["code"]
+                if re.fullmatch(r"[A-Z0-9._-]{1,90}", error):
+                    code = error
+            except (ValueError, KeyError, TypeError, IndexError):
+                pass
+            return {"rejected": code}
+        if response.status_code not in (200, 201):
+            return {"uncertain": True}
+        return response.json()
+    except (requests.RequestException, ValueError):
+        return {"uncertain": True}

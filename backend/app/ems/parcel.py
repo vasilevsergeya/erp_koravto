@@ -99,15 +99,16 @@ def korean_phone(number):
     return ("82", *match.groups()) if match else ()
 
 
+def check(problems, value, label, size, pattern=r"[a-zA-Z0-9 .,/()\-]+"):
+    if not value:
+        problems.append(label)
+    elif len(value) > size or not re.fullmatch(pattern, value):
+        problems.append(f"{label} (проверьте формат, до {size} знаков)")
+
+
 def errors(p: Parcel, sender: Sender) -> list[str]:
     """Never infer country of manufacture or use the catalog's retail price."""
     problems = []
-
-    def check(value, label, size, pattern=r"[a-zA-Z0-9 .,/()\-]+"):
-        if not value:
-            problems.append(label)
-        elif len(value) > size or not re.fullmatch(pattern, value):
-            problems.append(f"{label} (проверьте формат, до {size} знаков)")
 
     for title, a in (("Отправитель", sender), ("Получатель", p.recipient)):
         for name, value, size in (
@@ -116,39 +117,44 @@ def errors(p: Parcel, sender: Sender) -> list[str]:
             ("город", a.city, 50),
             ("регион", a.region, 50),
         ):
-            check(value, f"{title} · {name}", size)
+            check(problems, value, f"{title} · {name}", size)
         if a.email:
-            check(
+            check(problems,
                 a.email,
                 title + " · email",
                 60,
                 r"[\w.-]+@[\w.-]+\.[a-zA-Z]{2,}" if a.email.isascii() else r"(?!)",
             )
-    check(sender.postal, "Отправитель · индекс", 5, r"[0-9]{5}")
+    check(problems, sender.postal, "Отправитель · индекс", 5, r"[0-9]{5}")
     for label, value in (("телефон", sender.phone), ("мобильный", sender.mobile)):
         if not korean_phone(value):
             problems.append("Отправитель · " + label + " в Корее")
-    check(p.country, "Страна доставки", 2, r"[A-Z]{2}")
+    check(problems, p.country, "Страна доставки", 2, r"[A-Z]{2}")
     if p.country and p.country not in countries_by_alpha2:
         problems.append("Проверьте код страны доставки")
     if p.country == "KR":
         problems.append("Для EMS нужна международная доставка")
     if p.recipient.postal or p.country not in {"AE", "HK", "MO", "QA"}:
-        check(p.recipient.postal, "Получатель · индекс", 20, r"[a-zA-Z0-9 -]+")
-    check(p.recipient.phone, "Получатель · телефон", 40, r"\+?[0-9 ()-]{6,39}")
+        check(problems, p.recipient.postal, "Получатель · индекс", 20, r"[a-zA-Z0-9 -]+")
+    check(problems, p.recipient.phone, "Получатель · телефон", 40, r"\+?[0-9 ()-]{6,39}")
     if p.country == "BR":
-        check(
+        check(problems,
             p.tax_id,
             "CPF / CNPJ",
             18,
             r"(?:[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2}|[0-9]{2}\.[0-9]{3}\.[0-9]{3}/[0-9]{4}-[0-9]{2})",
         )
     elif p.country == "MX" and p.service == "32":
-        check(p.tax_id, "Мексика · RFC", 13, r"[a-zA-Z0-9]{12,13}")
+        check(problems, p.tax_id, "Мексика · RFC", 13, r"[a-zA-Z0-9]{12,13}")
     elif p.tax_id:
-        check(p.tax_id, "Налоговый номер", 25)
+        check(problems, p.tax_id, "Налоговый номер", 25)
     if p.service == "31" and p.export_required and not p.export_number:
         problems.append("Для передачи в EMS укажите номер экспортной декларации")
+    return problems + goods_errors(p, "EMS")
+
+
+def goods_errors(p: Parcel, carrier: str) -> list[str]:
+    problems = []
     if not all([p.length, p.width, p.height]):
         problems.append("Размеры коробки в см")
     if not p.gross:
@@ -156,14 +162,14 @@ def errors(p: Parcel, sender: Sender) -> list[str]:
     elif p.net > p.gross:
         problems.append("Суммарный вес нетто больше веса посылки. Сверьте вес в 1С.")
     if not 1 <= len(p.items) <= MAX_ITEMS:
-        problems.append(f"Для EMS нужно от 1 до {MAX_ITEMS} позиций. Проверьте накладную в 1С.")
+        problems.append(f"Для {carrier} нужно от 1 до {MAX_ITEMS} позиций. Проверьте накладную в 1С.")
     if not p.total:
         problems.append("Проверьте сумму накладной в USD")
     for pos, item in enumerate(p.items, 1):
         prefix = f"Строка {pos} · "
-        check(item.description, prefix + "название на английском", 70, CONTENTS_PATTERN)
-        check(item.part, prefix + "артикул в 1С для mpid и nspid", 70, r"(?!.*[;=&])[ -~]+")
-        check(item.hs, prefix + "HS-код (6–10 цифр)", 10, HS_PATTERN)
+        check(problems, item.description, prefix + "название на английском", 70, CONTENTS_PATTERN)
+        check(problems, item.part, prefix + "артикул в 1С для mpid и nspid", 70, r"(?!.*[;=&])[ -~]+")
+        check(problems, item.hs, prefix + "HS-код (6–10 цифр)", 10, HS_PATTERN)
         if not item.grams:
             problems.append(prefix + "вес нетто в граммах")
         if item.origin not in countries_by_alpha2:

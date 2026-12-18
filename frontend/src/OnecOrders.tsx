@@ -7,6 +7,7 @@ import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, Calculator, ChevronRight, L
 import { api, type Conversation } from "./api";
 import { ChannelLink } from "./CustomerMarks";
 import type { DialogOrder } from "./OneCCustomerDetails";
+import { Fedex } from "./Fedex";
 import { Ems } from "./Ems";
 import { EmsFee, type PostalFee } from "./EmsFee";
 import "./order-register.css";
@@ -26,6 +27,8 @@ type Order = PostalFee & {
   country_name: string;
   status: string;
   tracking: string;
+  fedex_tracking: string;
+  fedex_sync: string;
   ems_tracking: string;
   ems_sync: string;
   linked_dialogs?: Conversation["linked_dialogs"];
@@ -206,7 +209,7 @@ function OrderLinks({ links = [] }: { links: Order["linked_dialogs"] }) {
   );
 }
 
-function OrderDetails({ order: o, onEms }: { order: Detail; onEms: () => void }) {
+function OrderDetails({ order: o, onEms, onFedex }: { order: Detail; onEms: () => void; onFedex: () => void }) {
   const client = useQueryClient();
   const quote = useMutation({
     mutationFn: () => api<Estimate>(endpoint + "/" + o.id + "/delivery", "POST"),
@@ -234,6 +237,9 @@ function OrderDetails({ order: o, onEms }: { order: Detail; onEms: () => void })
         <Button size="sm" variant="default" leftSection={<Calculator size={17} />}
           loading={quote.isPending} onClick={() => quote.mutate()}>
           {quote.isSuccess || quote.isError ? "Повторить расчёт" : "Рассчитать доставку"}
+        </Button>
+        <Button size="sm" color="violet" leftSection={<PackageCheck size={17} />} onClick={onFedex}>
+          {o.fedex_tracking ? "Квитанция FedEx" : "Сформировать FedEx"}
         </Button>
         <Button size="sm" color="teal" leftSection={<PackageCheck size={17} />} onClick={onEms}>
           {o.ems_tracking ? "Квитанция EMS" : "Сформировать EMS"}
@@ -271,8 +277,15 @@ function OrderDetails({ order: o, onEms }: { order: Detail; onEms: () => void })
           <h3>Доставка</h3>
           <dl>
             <dt>Перевозчик</dt><dd>{display(o.carrier)}</dd>
-            <dt>Трек-номер</dt><dd>{display(o.ems_tracking || o.tracking)}
-              {o.ems_tracking && <EmsFee fee={o} />}</dd>
+            {o.fedex_tracking && <>
+              <dt>Трек FedEx</dt><dd>{o.fedex_tracking}</dd>
+              <dt>Запись FedEx в 1С</dt><dd>{o.fedex_sync === "synced" ? "Подтверждена"
+                : o.fedex_sync === "conflict" ? "Требуется сверка" : "Ожидает подтверждения"}</dd>
+              {!o.ems_tracking && o.tracking && o.tracking !== o.fedex_tracking &&
+                <><dt>Трек в 1С</dt><dd>{o.tracking}</dd></>}
+            </>}
+            {(!o.fedex_tracking || o.ems_tracking) && <><dt>{o.fedex_tracking ? "Трек EMS" : "Трек-номер"}</dt><dd>{display(o.ems_tracking || o.tracking)}
+              {o.ems_tracking && <EmsFee fee={o} />}</dd></>}
             {o.ems_tracking && o.tracking && o.tracking !== o.ems_tracking &&
               <><dt>Трек в 1С</dt><dd>{o.tracking}</dd></>}
             {o.ems_tracking && o.ems_sync && <><dt>Запись в 1С</dt>
@@ -349,18 +362,18 @@ function OrderDetails({ order: o, onEms }: { order: Detail; onEms: () => void })
 }
 
 function OrderCard({ id }: { id: string }) {
-  const [ems, setEms] = useState(false);
+  const [carrier, setCarrier] = useState<"ems" | "fedex">();
   const detail = useQuery({
     queryKey: ["onec-order", id],
     queryFn: () => api<Detail>(endpoint + "/" + id),
     retry: false, gcTime: 0, refetchOnWindowFocus: false,
   });
-  if (ems) return (
+  if (carrier) return (
     <>
-      <Button variant="subtle" mb="sm" size="xs" leftSection={<ArrowLeft size={15} />} onClick={() => setEms(false)}>
+      <Button variant="subtle" mb="sm" size="xs" leftSection={<ArrowLeft size={15} />} onClick={() => setCarrier(undefined)}>
         К заказу
       </Button>
-      <Ems key={id} admin={false} invoiceId={id} />
+      {carrier === "ems" ? <Ems key={id} admin={false} invoiceId={id} /> : <Fedex key={id} id={id} />}
     </>
   );
   if (detail.isError) return (
@@ -369,7 +382,7 @@ function OrderCard({ id }: { id: string }) {
     </Alert>
   );
   if (!detail.data) return <div className="oc-empty"><Loader size="sm" /> Загружаем заказ из 1С…</div>;
-  return <OrderDetails order={detail.data} onEms={() => setEms(true)} />;
+  return <OrderDetails order={detail.data} onEms={() => setCarrier("ems")} onFedex={() => setCarrier("fedex")} />;
 }
 
 
@@ -598,7 +611,10 @@ export function OnecOrders() {
                 <td>{country(o)}</td>
                 <td>
                   {o.status ? <span className="oc-status">{o.status}</span> : "—"}
-                  {(o.ems_tracking || o.tracking) && (
+                  {o.fedex_tracking && <small className="oc-track">FedEx · <span>{o.fedex_tracking}</span></small>}
+                  {o.fedex_sync === "pending" && <small>FedEx ожидает записи в 1С</small>}
+                  {o.fedex_sync === "conflict" && <small className="oc-conflict">Сверить FedEx с 1С</small>}
+                  {(o.ems_tracking || (!o.fedex_tracking && o.tracking)) && (
                     <small className="oc-track">
                       {o.ems_tracking ? "EMS" : "Трек"} · <span>{o.ems_tracking || o.tracking}</span>
                       {o.ems_tracking && <EmsFee fee={o} />}

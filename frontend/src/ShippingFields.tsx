@@ -1,0 +1,153 @@
+import { Alert, TextInput } from "@mantine/core";
+
+export type Address = {
+  name: string;
+  phone: string;
+  street: string;
+  city: string;
+  region: string;
+  postal: string;
+  email: string;
+};
+export type Sender = Address & { mobile: string };
+export type Line = {
+  part: string;
+  qty: number;
+  description: string;
+  grams: number;
+  hs: string;
+  origin: string;
+  cents: number;
+};
+const regionNames = new Intl.DisplayNames(["ru"], { type: "region", fallback: "none" });
+export function countryName(code: string) {
+  const iso = code.trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(iso) ? regionNames.of(iso) || "" : "";
+}
+export const countryText = (code: string) => [countryName(code), code].filter(Boolean).join(" · ");
+const labels: Record<keyof Sender, string> = {
+  name: "Имя или компания",
+  street: "Улица, дом, офис",
+  city: "Город",
+  region: "Регион",
+  postal: "Индекс",
+  phone: "Телефон",
+  email: "Email",
+  mobile: "Мобильный",
+};
+export const usd = (cents: number) => (cents / 100).toFixed(2) + " USD";
+
+export function AddressFields<T extends Address>({
+  value,
+  change,
+  regionLabel = labels.region,
+}: {
+  value: T;
+  change: (v: T) => void;
+  regionLabel?: string;
+}) {
+  return (
+    <>
+      {(Object.keys(labels) as (keyof Sender)[])
+        .filter((k) => k in value)
+        .map((k) => (
+          <TextInput
+            key={k}
+            className={k === "street" ? "ems-street" : ""}
+            label={k === "region" ? regionLabel : labels[k]}
+            size="xs"
+            value={String(value[k as keyof T] ?? "")}
+            onChange={(e) => change({ ...value, [k]: e.currentTarget.value })}
+          />
+        ))}
+    </>
+  );
+}
+
+const validName = (name: string) => /[a-z]/i.test(name) && /^[a-z0-9 .,/()-]{1,70}$/i.test(name.trim());
+const validHs = (hs: string) => /^[0-9]{6,10}$/.test(hs);
+
+export function checkGoods(items: Line[], gross: number) {
+  const net = items.reduce((v, r) => v + r.grams, 0);
+  const invalidRows = items.map((row, i) => (
+    !validName(row.description) || !validHs(row.hs) || !row.grams || !row.origin || !countryName(row.origin)
+      ? i + 1 : 0
+  )).filter(Boolean);
+  const itemsBlocked = !items.length || items.length > 30 || !!invalidRows.length || net > gross;
+  return { net, invalidRows, itemsBlocked };
+}
+
+export function InvoiceLines({ items, original, gross, carrier, editLine }: {
+  items: Line[];
+  original: Line[];
+  gross: number;
+  carrier: "EMS" | "FedEx";
+  editLine: (index: number, patch: Partial<Line>) => void;
+}) {
+  const { net, invalidRows, itemsBlocked } = checkGoods(items, gross);
+  return (
+    <>
+      <div className="ems-scroll">
+        <table className="ems-lines">
+          <thead>
+            <tr>
+              {["№ · Артикул", "Название на английском", "Шт.", "Нетто, г", "HS-код", "Страна", "Сумма"].map((t) => (
+                <th key={t}>{t}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((row, i) => (
+              <tr key={i}>
+                <td>{i + 1} · {row.part}</td>
+                <td>
+                  <TextInput size="xs" aria-label={`Название позиции ${i+1}`}
+                    value={row.description} maxLength={70} title={row.description}
+                    error={!validName(row.description) && "Латиница, до 70 знаков"}
+                    onChange={e => editLine(i, { description: e.currentTarget.value })} />
+                </td>
+                <td>{row.qty}</td>
+                <td>{original[i].grams || (
+                  <TextInput size="xs" aria-label={`Нетто строки ${i+1}, г`} inputMode="numeric"
+                    maxLength={7} placeholder="Граммы" value={row.grams || ""} error={!row.grams}
+                    onChange={e => {
+                      const v = e.currentTarget.value.trim();
+                      if (/^[0-9]{0,7}$/.test(v)) editLine(i, { grams: Number(v) });
+                    }} />
+                )}</td>
+                <td>
+                  <TextInput size="xs" aria-label={`HS-код позиции ${i+1}`} inputMode="numeric"
+                    autoComplete="off" placeholder="6–10 цифр" value={row.hs}
+                    error={!validHs(row.hs) && (row.hs ? "6–10 цифр" : "Укажите код")}
+                    onChange={e => editLine(i, { hs: e.currentTarget.value.trim() })} />
+                </td>
+                <td>{original[i].origin ? countryText(row.origin) : (
+                  <TextInput size="xs" aria-label={`Страна производства позиции ${i+1}`}
+                    maxLength={2} placeholder="Код" value={row.origin}
+                    description={countryName(row.origin)} error={!countryName(row.origin)}
+                    onChange={e => editLine(i, { origin: e.currentTarget.value.toUpperCase() })} />
+                )}</td>
+                <td>{usd(row.cents)}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td colSpan={2}>Всего позиций · {items.length}</td>
+              <td>{items.reduce((v, r) => v + r.qty, 0)}</td>
+              <td>{net}</td>
+              <td colSpan={2}>Брутто · {gross} г</td>
+              <td>{usd(items.reduce((v, r) => v + r.cents, 0))}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+      <p>Вес нетто указан за всю строку. Исправления относятся только к этому комплекту документов.</p>
+      {itemsBlocked && <Alert color="orange" title="Проверьте товары перед оформлением">
+        {(!items.length || items.length > 30) && <div>Для {carrier} нужно от 1 до 30 позиций. Заявка не отправлена.</div>}
+        {net > gross && <div>Вес нетто больше веса посылки. Сверьте данные с 1С.</div>}
+        {!!invalidRows.length && <div>Заполните выделенные поля в строках {invalidRows.join(", ")}.</div>}
+      </Alert>}
+    </>
+  );
+}

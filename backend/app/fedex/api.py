@@ -1,0 +1,231 @@
+"""Authenticated order-based FedEx issuance and private, versioned PDF archive."""
+
+import base64
+import re
+from typing import Annotated, Literal
+from uuid import UUID
+
+from botocore.exceptions import BotoCoreError, ClientError
+from fastapi import APIRouter, Depends, HTTPException, Response
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from app.api.inbox import writer
+from app.core.db import get_db
+from app.core.security import decrypt, encrypt
+from app.ems import invoices, regions
+from app.ems.api import DEMO, bucket, order_reference, settings, signature
+from app.ems.documents import render
+from app.fedex.model import FedexDocument as Doc
+from app.fedex.shipment import SERVICES, Issue, Package, errors, pdf_bytes, receipt, shipment
+from app.fedex.tracking import sync
+from app.models import AuditEvent, uid
+from app.services.storage import s3_client
+from app.shop.orders import provider
+
+router = APIRouter(prefix="/api/fedex")
+DB = Annotated[Session, Depends(get_db)]
+
+
+def source(db, ident):
+    if ident == DEMO:
+        raise HTTPException(422, "Для FedEx нужна расходная накладная 1С.")
+    inv, p = invoices.load(db, ident)
+    sender = settings(db).sender
+    blocked = []
+    if inv.closed or inv.returns:
+        blocked.append("Накладная закрыта или есть возвраты. Проверьте заказ в 1С.")
+    if inv.carrier and not re.search(r"fed\s*ex", inv.carrier, re.I):
+        blocked.append("В 1С выбран другой перевозчик.")
+    result = dict(number=inv.number, channel=inv.channel, carrier=inv.carrier,
+                  current_tracking=inv.tracking.strip(), sender=sender, blocked=blocked,
+                  parcel=p.model_dump(include=set(Package.model_fields)))
+    result["revision"] = signature(result)
+    return result, p
+
+
+@router.get("/invoices/{ident}")
+def invoice(ident: UUID, db: DB, user=Depends(writer)):
+    info, p = source(db, ident)
+    suggestion = "" if p.recipient.region else regions.lookup(p.country, p.recipient.postal)
+    if suggestion:
+        info["parcel"]["recipient"]["region"] = suggestion
+    return dict(info, id=ident, services=SERVICES, suggested=bool(suggestion))
+
+
+def describe(doc):
+    return dict(
+        id=doc.id, created=doc.created_at, state=doc.state, tracking=doc.tracking,
+        service=SERVICES.get(doc.service, doc.service), duties=doc.duties, invoice=doc.invoice,
+        previous_id=doc.previous_id, onec_sync=doc.onec_sync, warning=doc.warning,
+        reference=order_reference(doc.id), has_invoice=doc.has_invoice,
+    )
+
+
+@router.get("/invoices/{ident}/documents")
+def history(ident: UUID, db: DB, user=Depends(writer)):
+    return [describe(doc) for doc in db.scalars(select(Doc).where(
+        Doc.invoice_id == str(ident)
+    ).order_by(Doc.created_at.desc(), Doc.id.desc()))]
+
+
+def archive(db, ident):
+    doc = db.get(Doc, ident, populate_existing=True, with_for_update=True)
+    if doc.state != "saving":
+        return doc
+    files = decrypt(doc.files, "fedex:" + doc.id)
+    try:
+        storage = s3_client()
+        for kind, encoded in files.items():
+            pdf = pdf_bytes(encoded)
+            obj = dict(Bucket=bucket(), Key=f"pdf_ems/fedex/{doc.id}/{kind}.pdf")
+            storage.put_object(**obj, Body=pdf, ContentType="application/pdf",
+                               CacheControl="private, no-store", ServerSideEncryption="AES256")
+            if storage.get_object(**obj)["Body"].read(len(pdf) + 1) != pdf:
+                raise ValueError
+        doc.state = "ready"
+    except (ValueError, BotoCoreError, ClientError, OSError, RuntimeError):
+        # The encrypted original is printable even when the object store is unavailable.
+        pass
+    db.commit()
+    return doc
+
+
+@router.post("/invoices/{ident}/documents")
+def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
+    if not body.confirm or body.service not in SERVICES:
+        raise HTTPException(422, "Выберите услугу и подтвердите выпуск FedEx.")
+    if bool(body.reissue_of) != body.confirm_reissue:
+        raise HTTPException(422, "Подтвердите перевыпуск квитанции.")
+    info, original = source(db, ident)
+    if info["revision"] != body.revision:
+        raise HTTPException(409, "Накладная или каталог изменились. Обновите данные.")
+    p = body.parcel.as_parcel()
+    if p.country != original.country:
+        raise HTTPException(409, "Страна доставки должна совпадать с 1С.")
+    invoices.check_lines(p, original)
+    sender = info["sender"]
+    problems = info["blocked"] + errors(p, sender)
+    if body.duties == "DDU" and not p.recipient.email:
+        problems.append("Для DDU укажите email получателя для оплаты пошлин.")
+    if problems:
+        raise HTTPException(422, " · ".join(problems[:15]))
+    doc_id = uid()
+    ref = order_reference(doc_id)
+    try:
+        request = shipment(p, sender, body, ref, info["number"])
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    previous_id = str(body.reissue_of or "")
+    old_track = ""
+    if previous_id:
+        previous = db.get(Doc, previous_id, populate_existing=True, with_for_update=True)
+        if (not previous or previous.invoice_id != str(ident) or previous.state != "ready"
+                or previous.onec_sync == "pending"
+                or decrypt(previous.snapshot, previous.id)["number"] != info["number"]):
+            raise HTTPException(409, "Квитанция изменилась или ещё сохраняется. Обновите историю.")
+        old_track = previous.tracking
+    current = info["current_tracking"]
+    if (current != old_track) != body.confirm_mismatch:
+        raise HTTPException(409, "Сверьте трек 1С с историей ERP и подтвердите расхождение.")
+    snapshot = dict(
+        number=info["number"], current_tracking=current, confirm_mismatch=body.confirm_mismatch,
+        sender=sender.model_dump(), parcel=p.model_dump(), stamp=request["shipDateStamp"],
+    )
+    # Commit the unique reservation BEFORE transport. A second click, stale tab, timeout
+    # or crashed process cannot trigger another billable shipment.
+    slot = signature(["fedex", str(ident), previous_id])
+    created = db.scalar(insert(Doc).values(
+        id=doc_id, invoice_id=str(ident), slot=slot, previous_id=previous_id, state="requesting",
+        service=body.service, duties=body.duties, invoice=body.invoice,
+        snapshot=encrypt(snapshot, doc_id),
+    ).on_conflict_do_nothing().returning(Doc.id))
+    if not created:
+        raise HTTPException(409, "Выпуск уже запрошен. Проверьте историю квитанций.")
+    actor = user.id
+    action = "fedex.reissue" if previous_id else "fedex.issue"
+    db.add(AuditEvent(user_id=actor, action=action, target=doc_id))
+    db.commit()
+    try:
+        result = provider("fedex-ship", {"reference": ref, "shipment": request})
+        if re.fullmatch(r"[A-Z0-9._-]{1,90}", result.get("rejected", "")):
+            doc = db.get(Doc, doc_id)
+            doc.state = "rejected"
+            doc.slot = None
+            doc.warning = "Заявка отклонена. Код FedEx " + result["rejected"]
+            db.commit()
+            return describe(doc)
+        track, files, codes = receipt(result, {old_track, current}, body.service)
+    except (HTTPException, ValueError, TypeError, KeyError, AttributeError, IndexError):
+        track, files, codes = "", {}, []
+    doc = db.get(Doc, doc_id)
+    doc.tracking = track
+    if not files.get("label"):
+        doc.state = "uncertain"
+        doc.warning = "FedEx не подтвердил трек и PDF вместе. Сверьте отправку по ссылочному номеру. Повтор заблокирован."
+        db.commit()
+        return describe(doc)
+
+    notices = []
+    if body.invoice == "MANUAL":
+        try:
+            commercial = request["customsClearanceDetail"]["commercialInvoice"]
+            manual = render(p, sender, f"{ref} / AWB {track}", request["shipDateStamp"], {"tracking": track},
+                            invoice_number=commercial["customerReferences"][0]["value"],
+                            production=True, postpaid=False, fedex_terms=body.duties,
+                            show_product_ids=False)
+            files["invoice"] = base64.b64encode(manual).decode("ascii")
+        except Exception:
+            notices.append("Не удалось подготовить копию инвойса ERP. Приложите свой документ.")
+    elif "invoice" not in files:
+        notices.append("Копия инвойса ETD не получена. Сверьте документы в FedEx до отправки.")
+    if codes:
+        notices.append("Сообщения FedEx — " + ", ".join(codes[:8]))
+    doc.warning = " ".join(notices)
+    doc.files = encrypt(files, "fedex:" + doc_id)
+    doc.has_invoice = "invoice" in files
+    doc.state = "saving"
+    doc.onec_sync = "pending"
+    if previous_id:
+        # Local history only. Never cancel a booking with the carrier.
+        previous = db.get(Doc, previous_id, populate_existing=True, with_for_update=True)
+        previous.state = "cancelled"
+        db.add(AuditEvent(user_id=actor, action="fedex.cancel_local", target=previous_id))
+    db.commit()
+    sync(db, doc, actor)
+    return describe(archive(db, doc_id))
+
+
+@router.post("/documents/{ident}/save")
+def retry_storage(ident: UUID, db: DB, user=Depends(writer)):
+    doc = db.get(Doc, str(ident))
+    if not doc or doc.state not in ("ready", "saving"):
+        raise HTTPException(409, "Документ недоступен.")
+    return describe(archive(db, doc.id))
+
+
+@router.post("/documents/{ident}/sync-tracking")
+def retry_tracking(ident: UUID, db: DB, user=Depends(writer)):
+    doc = db.get(Doc, str(ident))
+    if not doc or doc.state not in ("ready", "saving") or doc.onec_sync != "pending":
+        raise HTTPException(409, "Повторная запись недоступна. Сверьте трек в 1С.")
+    return describe(sync(db, doc, user.id))
+
+
+@router.get("/documents/{ident}/{kind}.pdf")
+def pdf(ident: UUID, kind: Literal["label", "invoice"], db: DB, user=Depends(writer)):
+    doc = db.get(Doc, str(ident))
+    if not doc or doc.state not in ("saving", "ready", "cancelled"):
+        raise HTTPException(404, "Документ недоступен.")
+    files = decrypt(doc.files, "fedex:" + doc.id)
+    if kind not in files:
+        raise HTTPException(404, "Документ недоступен.")
+    contents = pdf_bytes(files[kind])
+    db.add(AuditEvent(user_id=user.id, action="fedex.open_" + kind, target=doc.id))
+    db.commit()
+    mark = "CANCELLED-" if doc.state == "cancelled" else ""
+    return Response(contents, media_type="application/pdf", headers={
+        "Content-Disposition": f'inline; filename="FedEx-{mark}{doc.tracking}-{kind}.pdf"',
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+    })

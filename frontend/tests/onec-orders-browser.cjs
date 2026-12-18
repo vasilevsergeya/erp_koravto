@@ -31,6 +31,7 @@ async function run() {
     part: "PART-" + (n + 1), qty: n ? 1 : 2, cents: 1000, description: "Filter " + (n + 1),
     hs: n === 4 ? "" : "842123", origin: n === 4 ? "" : "KR", grams: n === 4 ? 0 : n ? 75 : 150,
   }));
+  const fedexDocs = [], fedexRequests = [];
   let detailReads = 0;
   let failed = false, lastParams;
   page.on("pageerror", e => errors.push(e.message));
@@ -63,6 +64,27 @@ async function run() {
         return send({ ...row, recipient, items: [item], posted: true, carrier: "EMS",
           weight_kg: "1.5", length: "20", width: "14", height: "12", shipping: "23.45",
           refunded: "0", discount: "0", extra: "0", comment: "Test note" });
+      }
+      if (p.startsWith("/api/fedex/")) {
+        const sample = rows[25];
+        if (!p.includes(sample.id)) errors.push("wrong FedEx invoice");
+        if (route.request().method() === "POST") {
+          const body = route.request().postDataJSON();
+          fedexRequests.push(body);
+          if (fedexDocs[0]) fedexDocs[0].state = "cancelled";
+          const n = fedexRequests.length;
+          fedexDocs.unshift({id: "fed-" + n, state: "ready", service: "FedEx International Economy",
+            tracking: String(100000000000 + n), invoice: body.invoice, duties: body.duties,
+            created: new Date().toISOString(), has_invoice: true, onec_sync: "synced"});
+          return send(fedexDocs[0]);
+        }
+        if (p.endsWith("/documents")) return send(fedexDocs);
+        return send({ ...sample, carrier: "FedEx", current_tracking: fedexDocs[0]?.tracking || "",
+          services: {INTERNATIONAL_ECONOMY: "FedEx International Economy"}, revision: "sample",
+          sender: {name: "Test Sender", city: "Seoul", phone: "123456789"}, blocked: [],
+          parcel: { recipient: {...recipient, phone:"1234567", email:"test@example.invalid"},
+            gross: 1500, country: "AU", length: 10, width: 10, height: 10,
+            items: [{...lines[0], hs: ""}], tax_id: "" } });
       }
       if (p.startsWith("/api/ems/")) {
         emsCalls.push(p + url.search);
@@ -155,6 +177,35 @@ async function run() {
     assert.equal(await page.locator(".oc-received").innerText(), "—");
     assert.equal(await page.locator(".oc-complete").count(), 0);
     assert.equal(emsCalls.length, 0);
+    await button("Сформировать FedEx").click();
+    const fedexRegister = button("Оформить FedEx с трек-номером");
+    await fedexRegister.waitFor();
+    assert.ok(await fedexRegister.isDisabled());
+    for (const [i, duties, mode] of [[0,"DDP","ETD"], [1,"DDU","MANUAL"]]) {
+      await page.getByLabel("HS-код позиции 1", {exact:true}).fill("012345");
+      await (i ? button("Перевыпустить квитанцию FedEx") : fedexRegister).click();
+      const request = button("Получить трек FedEx");
+      assert.ok(await request.isDisabled());
+      await page.getByLabel("Услуга FedEx").selectOption("INTERNATIONAL_ECONOMY");
+      await page.getByRole("radio", {name: new RegExp(duties)}).check();
+      await page.getByRole("radio", {name: mode === "ETD" ? /^ETD/ : /^Manual Invoice/}).check();
+      assert.ok(await request.isDisabled());
+      await page.getByRole("dialog").getByRole("checkbox").check();
+      assert.equal(fedexRequests.length, i);
+      await request.click();
+      await page.locator('a[href="/api/fedex/documents/fed-' + (i+1) + '/label.pdf"]').waitFor();
+      await page.locator('a[href="/api/fedex/documents/fed-' + (i+1) + '/invoice.pdf"]').waitFor();
+      const sent = fedexRequests[i];
+      assert.equal(sent.invoice, mode);
+      assert.equal(sent.duties, duties);
+      assert.equal(sent.confirm_reissue, !!i);
+      assert.equal(sent.parcel.items[0].hs, "012345");
+      assert.equal(sent.reissue_of, i ? "fed-1" : undefined);
+      await button("Перевыпустить квитанцию FedEx").waitFor();
+    }
+    await text("Отменено").waitFor();
+    await text("Отменённая квитанция PDF").waitFor();
+    await button("К заказу").click();
     await button("Сформировать EMS").click();
     await page.getByText(/Бланк EMS содержит первые 4 позиции/).waitFor();
     assert.equal(await page.locator(".ems-lines tbody tr").count(), 15);
@@ -372,7 +423,7 @@ async function run() {
     await text("TEST-PART").waitFor();
     assert.equal(await page.locator(".oc-detail").evaluate(el => el.scrollWidth - el.clientWidth), 0);
     assert.deepEqual(errors, []);
-    console.log("OK: navigation, pages, search, details, EMS registration, tracking and 1C retry, retry, desktop and mobile");
+    console.log("OK: navigation, pages, search, details, FedEx issue and reissue, EMS registration, tracking and 1C retry, retry, desktop and mobile");
   } catch (e) {
     console.error(errors, (await page.locator("body").innerText()).slice(0, 400));
     throw e;

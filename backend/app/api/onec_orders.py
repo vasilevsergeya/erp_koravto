@@ -16,6 +16,7 @@ from app.api.auth import current_user
 from app.core.db import get_db
 from app.ems.money import amounts
 from app.ems.tracking import confirmed_track
+from app.fedex.model import FedexDocument
 from app.integrations.onec import OneCError, customer_endpoint
 from app.models import EmsDocument
 from app.services.onec_customers import connection_settings
@@ -52,6 +53,8 @@ class Summary(BaseModel):
     country_name: str
     status: str
     tracking: str = ""
+    fedex_tracking: str = ""
+    fedex_sync: str = ""
     ems_tracking: str = ""
     ems_sync: str = ""
     fee_krw: str = ""
@@ -145,9 +148,22 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
     if not by_id:
         return
     for row in rows:
+        row.fedex_tracking = row.fedex_sync = ""
         row.ems_tracking = ""
         row.ems_sync = ""
         row.fee_krw = row.fee_usd = ""
+    fedex = select(FedexDocument.invoice_id, FedexDocument.tracking, FedexDocument.onec_sync).where(
+        FedexDocument.invoice_id.in_(by_id.keys()),
+        FedexDocument.state.in_(("saving", "ready")),
+    )
+    for invoice_id, track, status in db.execute(fedex):
+        row = by_id[invoice_id]
+        row.fedex_tracking = track
+        row.fedex_sync = status
+        if row.tracking.strip() != track and status == "synced":
+            row.fedex_sync = "conflict"
+        if not row.tracking.strip():
+            row.tracking = track
     stmt = select(EmsDocument.invoice_id, EmsDocument.receipt).where(
         EmsDocument.invoice_id.in_(by_id.keys()),
         EmsDocument.mode == "production",

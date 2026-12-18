@@ -26,7 +26,7 @@ def confirmed_track(receipt: dict) -> str:
     return track if any(valid_track(s, track, production=True) for s in ("31", "32")) else ""
 
 
-def check_replacement(db, *, mismatch: bool = False) -> bool:
+def check_replacement(db, *, mismatch: bool = False, fedex: bool = False) -> bool:
     """Check capabilities before requesting another real pickup."""
     (base, username, password), _ = connection_settings(db)
     db.commit()
@@ -42,6 +42,7 @@ def check_replacement(db, *, mismatch: bool = False) -> bool:
         obj = response.json()
         return (
             response.status_code == 200 and isinstance(obj, dict)
+            and (not fedex or obj.get("fedex_tracking_write") is True)
             and obj.get("ems_tracking_write") is True
             and obj.get("ems_tracking_replace") is True
             and (not mismatch or obj.get("ems_tracking_mismatch") is True)
@@ -51,7 +52,7 @@ def check_replacement(db, *, mismatch: bool = False) -> bool:
 
 
 def write_tracking(
-    connection, invoice_id: str, number: str, track: str, previous: str = "", *, mismatch: bool = False,
+    connection, invoice_id: str, number: str, track: str, previous: str = "", *, mismatch: bool = False, fedex: bool = False,
 ) -> str:
     if mismatch and not previous:
         return "conflict"
@@ -65,6 +66,8 @@ def write_tracking(
             timeout=httpx.Timeout(8, connect=3),
         ) as client:
             payload = dict(id=invoice_id, number=number, tracking=track)
+            if fedex:
+                payload["fedex_tracking"] = payload.pop("tracking")
             if previous:
                 payload["previous_tracking"] = previous
             if mismatch:

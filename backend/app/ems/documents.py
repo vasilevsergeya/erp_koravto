@@ -40,12 +40,16 @@ def render(
     receipt: dict,
     *,
     label_only: bool = False,
+    fedex_terms: str = "",
+    invoice_number: str = "",
     legacy_hs: str | None = None,
     show_product_ids: bool = True,
     postpaid: bool = True,
     production: bool = False,
 ) -> bytes:
-    if production and (
+    if fedex_terms and (fedex_terms not in ("DDP", "DDU") or label_only or not production):
+        raise ValueError("Invalid invoice parameters")
+    if production and not fedex_terms and (
         not postpaid or receipt.get("prcpaymethcd") != POSTPAID
         or not valid_track(p.service, receipt.get("tracking", ""), production=True)
     ):
@@ -53,6 +57,8 @@ def render(
     data = BytesIO()
     c = Canvas(data, pagesize=A4, pageCompression=1)
     title = "EMS / CN23" if production else "TEST - EMS / CN23"
+    if fedex_terms:
+        title = "FedEx " + fedex_terms
     c.setTitle(title + ("" if label_only else " / Commercial invoice"))
     c.setAuthor("KORAVTO ERP")
     left = 27
@@ -62,6 +68,8 @@ def render(
     country = countries_by_alpha2.get(p.country)
     destination = country.name.upper() if country else p.country
     service = "EMS Premium" if p.service == "32" else "EMS"
+    if fedex_terms:
+        service = "FedEx " + fedex_terms
     gross = f"{p.gross} g" if p.gross else "PENDING"
     dimensions = (
         f"{p.length} x {p.width} x {p.height} cm"
@@ -232,8 +240,9 @@ def render(
             legacy_hs, p.quantity, (p.gross + p.quantity // 2) // p.quantity if p.quantity else 0,
             p.total, next(iter(origins)) if len(origins) == 1 else "",
         )
-    draw_label(c, p, sender, reference, stamp, receipt, destination, postpaid, production,
-               legacy=legacy, link_invoice=not label_only)
+    if not fedex_terms:
+        draw_label(c, p, sender, reference, stamp, receipt, destination, postpaid, production,
+                   legacy=legacy, link_invoice=not label_only)
     if label_only:
         c.save()
         return data.getvalue()
@@ -245,7 +254,8 @@ def render(
         if not production:
             test(0)
         label(0, 58, "COMMERCIAL INVOICE", 20, True, BLUE)
-        label(540, 45, service + "     /     Invoice No. " + (track or reference.split()[-1]), 10, True, INK, 230, True)
+        number = invoice_number if fedex_terms and invoice_number else track or reference.split()[-1]
+        label(540, 45, service + "     /     Invoice No. " + number, 10, True, INK, 230, True)
         label(540, 60, f"{stamp}     /     {page + 1} of {pages}", 9, False, INK, 230, True)
         label(0, 80, "Reference   " + reference, 10, True, INK, 270)
         if p.tax_id:
@@ -262,7 +272,9 @@ def render(
             10,
             True,
         )
-        if postpaid:
+        if fedex_terms:
+            label(0, end + 43, "Terms of sale   /   " + fedex_terms, 9, True, BLUE, 210)
+        elif postpaid:
             label(0, end + 43, "Postage   /   Postpaid by contract", 9, True, BLUE, 210)
         if p.export_required:
             export = p.export_number or "Required"

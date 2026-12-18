@@ -363,19 +363,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         raise HTTPException(409, "Заменять трек можно только при рабочем оформлении EMS.")
     original = source["parcel"]
     p = body.parcel
-    if [(i.part, i.qty, i.cents) for i in p.items] != [
-        (i.part, i.qty, i.cents) for i in original.items
-    ]:
-        raise HTTPException(409, "Артикулы, количества и суммы должны совпадать с 1С.")
-    if p.gross != original.gross:
-        raise HTTPException(409, "Полный вес должен совпадать с накладной 1С.")
-    # Descriptions and HS codes are editable for this issue only. Never let
-    # a client override measured weights or a known country of manufacture.
-    for pos, (row, expected) in enumerate(zip(p.items, original.items), 1):
-        if expected.origin and row.origin != expected.origin:
-            raise HTTPException(409, f"Строка {pos}. Страна производства расходится с 1С.")
-        if expected.grams and row.grams != expected.grams:
-            raise HTTPException(409, f"Строка {pos}. Вес нетто расходится с 1С.")
+    invoices.check_lines(p, original)
     sender = source["sender"]
     validation = errors(p, sender)
     creds = settings(db).credentials

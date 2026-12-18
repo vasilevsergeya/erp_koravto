@@ -263,6 +263,7 @@ def test_order_tracking_by_uuid_and_storage_failure(client):
     from sqlalchemy.orm import sessionmaker
     from sqlalchemy.pool import StaticPool
 
+    from app.fedex.model import FedexDocument
     from app.models import EmsDocument
 
     @compiles(JSONB, "sqlite")
@@ -271,6 +272,7 @@ def test_order_tracking_by_uuid_and_storage_failure(client):
 
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     EmsDocument.__table__.create(engine)
+    FedexDocument.__table__.create(engine)
     session = sessionmaker(bind=engine, expire_on_commit=False)
 
     def get_session():
@@ -314,6 +316,16 @@ def test_order_tracking_by_uuid_and_storage_failure(client):
         d = client.get(url + "/" + a["id"]).json()
         assert d["tracking"] == "previous" and d["ems_sync"] == "conflict"
         assert d["ems_tracking"] == "EG000000001KR"
+        with session() as db:
+            for status, track in [("cancelled", "111111111111"), ("ready", "222222222222")]:
+                db.add(FedexDocument(invoice_id=c["id"], state=status, tracking=track,
+                                     service="INTERNATIONAL_ECONOMY", duties="DDU", invoice="ETD",
+                                     snapshot="encrypted", onec_sync="pending"))
+            db.commit()
+        fetch.return_value = page
+        result = client.get(url).json()["orders"][-1]
+        assert result["fedex_tracking"] == result["tracking"] == "222222222222"
+        assert result["fedex_sync"] == "pending"
 
 
 def test_quote_requires_order_access_and_matching_id(client):

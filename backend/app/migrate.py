@@ -5,6 +5,7 @@ from sqlalchemy import text
 from app.core.db import engine
 from app.ems import registration_mode
 from app.ems.schema import enable_production
+from app.fedex.model import FedexDocument
 
 
 def main():
@@ -17,6 +18,8 @@ def main():
         try:
             config.attributes["connection"] = connection
             command.upgrade(config, "head")
+            # Additive, API-only table. Workers keep their existing Alembic revision.
+            FedexDocument.__table__.create(connection, checkfirst=True)
             if registration_mode() == "production":
                 enable_production(connection)
             connection.commit()
