@@ -238,10 +238,10 @@ function OrderDetails({ order: o, onEms, onFedex }: { order: Detail; onEms: () =
           loading={quote.isPending} onClick={() => quote.mutate()}>
           {quote.isSuccess || quote.isError ? "Повторить расчёт" : "Рассчитать доставку"}
         </Button>
-        <Button size="sm" color="violet" leftSection={<PackageCheck size={17} />} onClick={onFedex}>
+        <Button size="sm" variant="default" leftSection={<PackageCheck size={17} />} onClick={onFedex}>
           {o.fedex_tracking ? "Квитанция FedEx" : "Сформировать FedEx"}
         </Button>
-        <Button size="sm" color="teal" leftSection={<PackageCheck size={17} />} onClick={onEms}>
+        <Button size="sm" variant="default" leftSection={<PackageCheck size={17} />} onClick={onEms}>
           {o.ems_tracking ? "Квитанция EMS" : "Сформировать EMS"}
         </Button>
       </div>

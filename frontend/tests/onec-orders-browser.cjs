@@ -177,6 +177,25 @@ async function run() {
     assert.equal(await page.locator(".oc-received").innerText(), "—");
     assert.equal(await page.locator(".oc-complete").count(), 0);
     assert.equal(emsCalls.length, 0);
+    for (const name of ["Сформировать FedEx", "Сформировать EMS"]) {
+      const control = button(name);
+      for (const hover of [false, true]) {
+        if (hover) await control.hover();
+        const ratios = await control.evaluate(el => {
+          const luminance = color => {
+            const [r, g, b] = color.match(/\d+/g).map(Number).map(value => value / 255)
+              .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          };
+          const bg = luminance(getComputedStyle(el).backgroundColor);
+          return [".mantine-Button-label", "svg"].map(selector => {
+            const fg = luminance(getComputedStyle(el.querySelector(selector)).color);
+            return (bg + 0.05) / (fg + 0.05);
+          });
+        });
+        assert.ok(ratios.every(ratio => ratio >= 4.5), name + " contrast " + ratios);
+      }
+    }
     await button("Сформировать FedEx").click();
     const fedexRegister = button("Оформить FedEx с трек-номером");
     await fedexRegister.waitFor();
