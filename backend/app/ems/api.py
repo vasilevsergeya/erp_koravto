@@ -291,6 +291,7 @@ def render_record(record, *, label_only: bool = False):
         stamp,
         record.receipt,
         label_only=label_only,
+        show_product_ids=data.get("product_ids", False),
         legacy_hs=None if data.get("itemized") else data["parcel"].get("hs_code", "8708999000"),
         production=getattr(record, "mode", "preview") == "production",
         postpaid="category" in data["parcel"] and (
@@ -386,7 +387,8 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         if problems := source["blocked"] + validation + creds.missing():
             raise HTTPException(422, "Проверьте поля. " + " · ".join(problems[:15]))
     data = dict(
-        itemized=True, number=source["number"], sender=sender.model_dump(), parcel=p.model_dump()
+        itemized=True, product_ids=True, number=source["number"],
+        sender=sender.model_dump(), parcel=p.model_dump()
     )
     record_id = uid()
     reference = order_reference(record_id)
@@ -561,6 +563,7 @@ def regenerate(
         reference=order_reference(new_id),
         stamp=now().astimezone(ZoneInfo("Asia/Seoul")).date().isoformat(),
         itemized=True,
+        product_ids=True,
         regenerated_from=str(ident),
     )
     record = EmsDocument(

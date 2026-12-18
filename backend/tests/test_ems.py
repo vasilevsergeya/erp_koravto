@@ -46,6 +46,8 @@ def test_amounts_weights_and_addresses(parcel):
     assert v["contents"] == "Oil filter;Air filter" and v["number"] == "2;1"
     assert v["weight"] == "490;310" and v["totweight"] == "990"
     assert v["hs_code"] == "8421231000;8421311000" and v["modelno"] == "TEST-001;TEST-002"
+    assert v["mpid"] == v["nspid"] == "TEST-001;TEST-002"
+    assert v["spid"] == "NA;NA"
     assert v["EM_gubun"] == "Sample;Sample" and v["origin"] == "KR;KR"
     assert v["xprtnoyn"] == "N" and "xprtno1" not in v
     assert v["receiveaddr1"] == "NSW" and v["receiveaddr3"] == p.recipient.street
@@ -88,6 +90,43 @@ def test_invalid_line_hs_code(parcel, bad):
         fields(p, sender, "abc")
 
 
+@pytest.mark.parametrize("service", ["31", "32"])
+@pytest.mark.parametrize("country", ["DE", "US", "AU"])
+def test_product_identifiers_match_invoice_order(parcel, service, country):
+    sender, p = parcel
+    p.service, p.country = service, country
+    parts = ["00aB-1", "XY_999", "00aB-1", "0" * 70]
+    p.items = [p.items[0].model_copy(update={"part": part, "grams": 100}) for part in parts]
+    payload = fields(p, sender, "ref")
+    assert payload["mpid"] == payload["nspid"] == payload["modelno"] == ";".join(parts)
+    assert payload["spid"] == "NA;NA;NA;NA"
+    assert payload["number"] == "2;2;2;2"
+    for invalid in ("", "X" * 71, "X;Y", "X&Y", "X=Y", "X\nY"):
+        p.items[1].part = invalid
+        with pytest.raises(ValueError, match="Строка 2 · артикул"):
+            fields(p, sender, "ref")
+
+
+def test_archived_invoice_without_product_ids_stays_unchanged(parcel):
+    sender, p = parcel
+    snapshot = dict(number="OLD", itemized=True, sender=sender.model_dump(),
+                    parcel=p.model_dump(), reference="ERP", stamp="2026-12-18")
+    record = SimpleNamespace(id="old", snapshot="old", receipt={})
+    with (
+        patch.object(api, "decrypt", return_value=snapshot),
+        patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw,
+    ):
+        api.render_record(record)
+        printed = [c.args[3] for c in draw.call_args_list]
+        assert "Description / Part number" in printed and printed.count("TEST-001") == 1
+        assert not {"mpid", "nspid", "spid"}.intersection(printed)
+        draw.reset_mock()
+        snapshot["product_ids"] = True
+        api.render_record(record)
+        printed = [c.args[3] for c in draw.call_args_list]
+        assert printed.count("TEST-001") == 2 and printed.count("NA") == 2
+
+
 @pytest.mark.parametrize("count", [1, 4, 5, 15, 16, 30])
 def test_itemized_package(parcel, count):
     s, p = parcel
@@ -103,6 +142,8 @@ def test_itemized_package(parcel, count):
     values = fields(p, s, "abc")
     for key in ("contents", "EM_gubun", "number", "weight", "value", "hs_code", "origin", "modelno"):
         assert len(values[key].split(";")) == count
+    assert values["mpid"].split(";") == values["nspid"].split(";") == [i.part for i in p.items]
+    assert values["spid"].split(";") == ["NA"] * count
     assert values["weight"].split(";") == [str(i.grams) for i in p.items]
     assert values["contents"].split(";") == [i.description for i in p.items]
     assert values["origin"].split(";") == [i.origin for i in p.items]
@@ -118,6 +159,10 @@ def test_itemized_package(parcel, count):
     assert b"/Subtype /Link" in pdf and "See Commercial Invoice PW000000001KR" in printed
     for i, row in enumerate(p.items):
         assert printed.count(row.description) == printed.count(row.hs) == (2 if i < 4 else 1)
+    for key in ("mpid", "nspid", "spid", "NA"):
+        assert printed.count(key) == count
+    for pos, part in zip((idx for idx, value in enumerate(printed) if value == "mpid"), p.items):
+        assert printed[pos:pos+6] == ["mpid", part.part, "nspid", part.part, "spid", "NA"]
     assert printed.count("TOTAL   /   ALL GOODS") == 1
     assert printed.count("PAGE SUBTOTAL") == int(count > 15)
     assert str(p.net) in printed
@@ -337,6 +382,9 @@ def test_xml_and_only_development_endpoint(parcel):
         values = post.call_args.kwargs["data"]
         assert set(values) == {"key", "option", "regData"} and bytes.fromhex(values["regData"])
         assert "Sydney" not in str(values)
+        expected = fields(p, s, "ref")
+        expected.update(mpid="TEST-001;TEST-002", nspid="TEST-001;TEST-002", spid="NA;NA")
+        assert values["regData"] == koreapost.encrypt_request(creds, expected)
         for payment in ("10", ""):
             post.return_value = response("MG000000001KR", payment)
             with pytest.raises(koreapost.PaymentMismatch):
@@ -488,7 +536,7 @@ def test_api_duplicate_storage_and_auth():
             decoded = api.decrypt(saved.snapshot, saved.id)
             assert decoded["regenerated_from"] == result["id"]
             assert api.saved_parcel(decoded).options() == options.model_dump()
-            assert decoded["itemized"] and api.saved_parcel(decoded).net == 800
+            assert decoded["itemized"] and decoded["product_ids"] and api.saved_parcel(decoded).net == 800
         assert client.get("/api/ems/documents").json()[0]["options"] == options.model_dump()
         body["parcel"].update(options.model_dump())
         assert client.post(url + "/documents", json=body | {"confirm": False}).status_code == 422
@@ -793,7 +841,7 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
             for doc, hs in ((current, "123456"), (previous, "012345")):
                 record = db.get(EmsDocument, doc["id"])
                 data = api.decrypt(record.snapshot, record.id)
-                assert data["itemized"] and api.saved_parcel(data).items[0].hs == hs
+                assert data["itemized"] and data["product_ids"] and api.saved_parcel(data).items[0].hs == hs
         assert current["id"] == result["id"] and current["fee_usd"] == "37.50"
         assert previous["replaced_by"] == current["id"] and not current["replaced_by"]
         assert client.get("/api/ems/documents?offset=-1").status_code == 422

@@ -1,4 +1,4 @@
-"""Korea Post 2026-04, C01-02 and R01-01. Never retry registration."""
+"""Korea Post 2026-10, C01-02 and R01-01. Never retry registration."""
 
 import re
 from http.client import HTTPSConnection

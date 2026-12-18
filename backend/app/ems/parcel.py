@@ -35,6 +35,12 @@ class Line(Input):
     hs: str = ""
     origin: str = ""
 
+    @property
+    def product_ids(self) -> dict[str, str]:
+        # Derived from the 1C part number verified at issue time. Preserve
+        # punctuation, case, and leading zeroes, including on repeat lines.
+        return {"mpid": self.part, "nspid": self.part, "spid": "NA"}
+
 
 MAX_ITEMS = 30
 HS_PATTERN = r"[0-9]{6,10}"
@@ -156,8 +162,7 @@ def errors(p: Parcel, sender: Sender) -> list[str]:
     for pos, item in enumerate(p.items, 1):
         prefix = f"Строка {pos} · "
         check(item.description, prefix + "название на английском", 70, CONTENTS_PATTERN)
-        if item.part:
-            check(item.part, prefix + "артикул в 1С", 100, r"(?!.*[;=&])[ -~]+")
+        check(item.part, prefix + "артикул в 1С для mpid и nspid", 70, r"(?!.*[;=&])[ -~]+")
         check(item.hs, prefix + "HS-код (6–10 цифр)", 10, HS_PATTERN)
         if not item.grams:
             problems.append(prefix + "вес нетто в граммах")
@@ -200,8 +205,8 @@ def fields(p: Parcel, sender: Sender, order_ref: str) -> dict[str, str]:
             result[key + str(n)] = chunk
     if p.tax_id:
         result["cdremark" if p.country in ("BR", "ID") else "vatdscrnno"] = p.tax_id
-    # R01-01 p. 33, note 21. Every column uses the same order, including
-    # repeated SKUs. Neither an empty optional model number nor a zero shifts rows.
+    # R01-01 v3.0, pp. 33, 48–49. Each column has one value per line,
+    # even when an SKU repeats or the quantity is greater than one.
     result.update(
         EM_gubun=";".join(p.category for _ in p.items),
         contents=";".join(i.description for i in p.items),
@@ -210,9 +215,11 @@ def fields(p: Parcel, sender: Sender, order_ref: str) -> dict[str, str]:
         value=";".join(usd(i.cents) for i in p.items),
         hs_code=";".join(i.hs for i in p.items),
         origin=";".join(i.origin for i in p.items),
+        modelno=";".join(i.part for i in p.items),
     )
-    if any(i.part for i in p.items):
-        result["modelno"] = ";".join(i.part for i in p.items)
+    identifiers = [i.product_ids for i in p.items]
+    for key in ("mpid", "nspid", "spid"):
+        result[key] = ";".join(row[key] for row in identifiers)
     # R01-01, pp. 32–34, 49. Premium accepts a document flag. Standard EMS
     # registers an existing export declaration for this single parcel.
     if p.service == "32":

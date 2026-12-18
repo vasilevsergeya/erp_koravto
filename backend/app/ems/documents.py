@@ -41,6 +41,7 @@ def render(
     *,
     label_only: bool = False,
     legacy_hs: str | None = None,
+    show_product_ids: bool = True,
     postpaid: bool = True,
     production: bool = False,
 ) -> bytes:
@@ -185,7 +186,8 @@ def render(
     def invoice_table(y, rows, start, last):
         step = 24
         cols = [0, 24, 245, 281, 334, 401, 479, 540]
-        headings = ["#", "Description / Part number", "Qty", "Net (g)", "Value (USD)", "HS tariff no.", "Origin"]
+        heading = "Description / Product identifiers" if show_product_ids else "Description / Part number"
+        headings = ["#", heading, "Qty", "Net (g)", "Value (USD)", "HS tariff no.", "Origin"]
         box(0, y, w, 17, BLUE, "#EAF1F9")
         for i, heading in enumerate(headings):
             label(cols[i] + 5, y + 11, heading, 8, True, BLUE, cols[i+1] - cols[i] - 9)
@@ -197,7 +199,15 @@ def render(
             line(0, top_y, w, top_y)
             label(5, top_y + 15, start + n + 1, 8, False, BLUE, 14)
             label(29, top_y + 10, item.description, 8.5, True, INK, 211)
-            label(29, top_y + 20, item.part, 8, False, BLUE, 211)
+            if show_product_ids:
+                ids = item.product_ids
+                for key, x, offset, width in (
+                    ("mpid", 29, 19, 58), ("nspid", 111, 21, 60), ("spid", 199, 17, 24),
+                ):
+                    label(x, top_y + 20, key, 6.7, True, BLUE, offset - 2)
+                    label(x + offset, top_y + 20, ids[key], 7.4, False, INK, width)
+            else:
+                label(29, top_y + 20, item.part, 8, False, BLUE, 211)
             values = [item.qty, item.grams or "-", usd(item.cents), item.hs, item.origin]
             for i, value in enumerate(values, 2):
                 if value:
