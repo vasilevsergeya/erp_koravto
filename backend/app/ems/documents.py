@@ -3,6 +3,7 @@
 import re
 import unicodedata
 from io import BytesIO
+from typing import NamedTuple
 
 from iso3166 import countries_by_alpha2
 from reportlab.lib.colors import HexColor
@@ -20,6 +21,17 @@ RULE = "#97A7BA"
 WHITE = "#ffffff"
 
 
+class LegacyRow(NamedTuple):
+    """Only for reprinting a pre-itemization snapshot if the original PDF is unavailable."""
+
+    hs: str
+    qty: int
+    grams: int
+    cents: int
+    origin: str
+    description: str = "CAR PARTS"
+
+
 def render(
     p: Parcel,
     sender: Sender,
@@ -28,6 +40,7 @@ def render(
     receipt: dict,
     *,
     label_only: bool = False,
+    legacy_hs: str | None = None,
     postpaid: bool = True,
     production: bool = False,
 ) -> bytes:
@@ -134,7 +147,7 @@ def render(
             True,
         )
 
-    def table(y):
+    def legacy_table(y, item):
         rows, step = 1, 29
         cols = [0, 202, 240, 305, 379, 467, 540]
         box(0, y, w, 17, BLUE, "#EAF1F9")
@@ -146,7 +159,6 @@ def render(
         box(0, y, w, step * rows)
         for x in cols[1:-1]:
             line(x, y - 17, x, y + step * rows)
-        item = p.declaration
         if item.qty:
             label(5, y + 18, item.description, 9, True, INK, 192)
             for i, value in enumerate(
@@ -170,38 +182,86 @@ def render(
         label(389, y + 13, p.category.upper() + "  /  USD", 8, True)
         return y + 20
 
-    draw_label(c, p, sender, reference, stamp, receipt, destination, postpaid, production)
+    def invoice_table(y, rows, start, last):
+        step = 24
+        cols = [0, 24, 245, 281, 334, 401, 479, 540]
+        headings = ["#", "Description / Part number", "Qty", "Net (g)", "Value (USD)", "HS tariff no.", "Origin"]
+        box(0, y, w, 17, BLUE, "#EAF1F9")
+        for i, heading in enumerate(headings):
+            label(cols[i] + 5, y + 11, heading, 8, True, BLUE, cols[i+1] - cols[i] - 9)
+        y += 17
+        for n, item in enumerate(rows):
+            top_y = y + n * step
+            if n % 2:
+                box(0, top_y, w, step, RULE, "#F6F9FC")
+            line(0, top_y, w, top_y)
+            label(5, top_y + 15, start + n + 1, 8, False, BLUE, 14)
+            label(29, top_y + 10, item.description, 8.5, True, INK, 211)
+            label(29, top_y + 20, item.part, 8, False, BLUE, 211)
+            values = [item.qty, item.grams or "-", usd(item.cents), item.hs, item.origin]
+            for i, value in enumerate(values, 2):
+                if value:
+                    label(cols[i+1] - 5, top_y + 15, value, 9, False, INK,
+                          cols[i+1] - cols[i] - 10, True)
+        bottom = y + step * len(rows)
+        for x in cols:
+            line(x, y - 17, x, bottom)
+        box(0, bottom, w, 20, RULE, "#EAF1F9")
+        label(5, bottom + 13, "TOTAL   /   ALL GOODS" if last else "PAGE SUBTOTAL", 8, True)
+        goods = p.items if last else rows
+        totals = [sum(i.qty for i in goods), sum(i.grams for i in goods), usd(sum(i.cents for i in goods))]
+        for i, value in enumerate(totals, 2):
+            label(cols[i+1] - 5, bottom + 13, value, 9, True, INK, cols[i+1] - cols[i] - 10, True)
+        label(410, bottom + 13, p.category.upper() + "  /  USD", 8, True)
+        return bottom + 20
+
+    legacy = None
+    if legacy_hs is not None:
+        origins = {i.origin for i in p.items}
+        legacy = LegacyRow(
+            legacy_hs, p.quantity, (p.gross + p.quantity // 2) // p.quantity if p.quantity else 0,
+            p.total, next(iter(origins)) if len(origins) == 1 else "",
+        )
+    draw_label(c, p, sender, reference, stamp, receipt, destination, postpaid, production,
+               legacy=legacy, link_invoice=not label_only)
     if label_only:
         c.save()
         return data.getvalue()
-    if not production:
-        test(0)
-    label(0, 58, "COMMERCIAL INVOICE", 20, True, BLUE)
-    label(540, 45, service + "     /     " + (track or "PREVIEW"), 10, True, INK, 230, True)
-    label(540, 60, f"{stamp}     /     1 of 1", 9, False, INK, 230, True)
-    label(0, 80, "Reference   " + reference, 10, True, INK, 270)
-    if p.tax_id:
-        label(540, 80, "Tax ID   " + p.tax_id, 9, False, INK, 240, True)
-    address(0, 94, sender, True)
-    address(270, 94, p.recipient, False)
-    end = table(226)
-    label(
-        0,
-        end + 23,
-        f"Gross weight   {gross}       /       Dimensions   {dimensions}       /       Packages   1",
-        10,
-        True,
-    )
-    if postpaid:
-        label(0, end + 43, "Postage   /   Postpaid by contract", 9, True, BLUE, 210)
-    if p.export_required:
-        export = p.export_number or "Required"
-        label(540, end + 43, "Export declaration   /   " + export, 9, True, BLUE, 315, True)
-    label(0, end + 66, "I certify that the information in this invoice is true and correct.", 9)
-    line(0, end + 99, 260, end + 99)
-    label(0, end + 112, "Authorised signature and date", 8, True, BLUE)
-    if not production:
-        test(743)
-    c.showPage()
+    per_page = 15
+    pages = 1 if legacy else max(1, (len(p.items) + per_page - 1) // per_page)
+    c.bookmarkPage("invoice")
+    for page in range(pages):
+        start = page * per_page
+        if not production:
+            test(0)
+        label(0, 58, "COMMERCIAL INVOICE", 20, True, BLUE)
+        label(540, 45, service + "     /     Invoice No. " + (track or reference.split()[-1]), 10, True, INK, 230, True)
+        label(540, 60, f"{stamp}     /     {page + 1} of {pages}", 9, False, INK, 230, True)
+        label(0, 80, "Reference   " + reference, 10, True, INK, 270)
+        if p.tax_id:
+            label(540, 80, "Tax ID   " + p.tax_id, 9, False, INK, 240, True)
+        address(0, 94, sender, True)
+        address(270, 94, p.recipient, False)
+        end = legacy_table(226, legacy) if legacy else invoice_table(
+            226, p.items[start:start + per_page], start, page + 1 == pages
+        )
+        label(
+            0,
+            end + 23,
+            f"Gross weight   {gross}       /       Dimensions   {dimensions}       /       Packages   1",
+            10,
+            True,
+        )
+        if postpaid:
+            label(0, end + 43, "Postage   /   Postpaid by contract", 9, True, BLUE, 210)
+        if p.export_required:
+            export = p.export_number or "Required"
+            label(540, end + 43, "Export declaration   /   " + export, 9, True, BLUE, 315, True)
+        label(0, end + 66, "I certify that the information in this invoice is true and correct.", 9)
+        line(0, end + 99, 260, end + 99)
+        label(0, end + 112, "Authorised signature and date", 8, True, BLUE)
+        if not production:
+            test(743)
+        c.showPage()
     c.save()
     return data.getvalue()

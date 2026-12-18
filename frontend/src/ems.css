@@ -86,6 +86,27 @@
   white-space: nowrap;
   text-align: right;
 }
+.ems-scroll .ems-lines {
+  min-width: 860px;
+}
+.ems-lines th:first-child,
+.ems-lines td:first-child {
+  max-width: 155px;
+  overflow-wrap: anywhere;
+}
+.ems-lines th:nth-child(4) {
+  width: 90px;
+}
+.ems-lines th:nth-child(5) {
+  width: 134px;
+}
+.ems-lines th:nth-child(6) {
+  width: 108px;
+}
+.ems-lines tfoot {
+  font-weight: 650;
+  background: #f3f6fa;
+}
 .ems-doc {
   padding: 10px 0;
   border-top: 1px solid #e6ecf2;

@@ -152,7 +152,7 @@ class Sheet:
         self.text(430, 275, "Country", 8, 31, color=BLUE)
         self.text(463, 275, country, 10, 101)
 
-    def customs(self, p, sender):
+    def customs(self, p, sender, invoice_no, link_invoice, legacy):
         self.rect(27.5, 280, 357, 408)
         self.line(27.5, 299.5, 357, 299.5)
         self.line(27.5, 313.5, 357, 313.5)
@@ -160,11 +160,20 @@ class Sheet:
         self.center(81, 288.5, "Customs Declaration", 9, 105)
         self.center(81, 297, "세관신고서", 8, 100)
         self.text(331, 293, "CN23", 9, 24)
+        if legacy is None:
+            self.center(227, 288, f"See Commercial Invoice {invoice_no}", 7.5, 194, color=BLUE)
+            self.center(
+                227, 296, f"{len(p.items)} lines  /  {p.quantity} pcs  /  USD {usd(p.total)}",
+                6.5, 194,
+            )
+            if link_invoice:
+                self.c.linkRect("Commercial Invoice", "invoice", (129, HEIGHT-299, 326, HEIGHT-281),
+                                relative=0, thickness=0)
         columns = [27.5, 139, 168, 207.5, 248, 298.5, 357]
         headings = [
             ("Contents 내용품명", "(반드시 영문으로 구체적으로 기재)"),
             ("Quantity", "(개수)"),
-            ("Net Weight", "(g / pc)"),
+            ("Net Weight", "(g / pc)" if legacy else "(g / line)"),
             ("Value", "(가격:US$)"),
             ("HS Tariff", "Number(Hs)"),
             ("Country of", "Origin(생산지)"),
@@ -181,14 +190,23 @@ class Sheet:
         for y in (328.2, 342.8, 357.4):
             self.line(27.5, y, 357, y)
         self.c.restoreState()
-        item = p.declaration
-        if item.qty:
-            self.text(29.5, 323.2, item.description, 7.5, 107)
+        rows = [legacy] if legacy else p.items[:4]
+        for n, item in enumerate(rows):
+            y = 323.2 + n * 14.6
+            name = item.description
+            if self.c.stringWidth(name, "Helvetica", 7.5) <= 113:
+                self.text(29.5, y, name, 7.5, 107)
+            else:
+                middle = len(name) // 2
+                cut = min((i for i, ch in enumerate(name) if ch == " " and abs(i-middle) <= 8),
+                          key=lambda i: abs(i-middle), default=middle)
+                self.text(29.5, y - 4.1, name[:cut], 6, 107)
+                self.text(29.5, y + 2.4, name[cut:], 6, 107)
             for i, v in enumerate(
                 (item.qty, item.grams or "", usd(item.cents), item.hs, item.origin), 1
             ):
                 x, right = columns[i : i + 2]
-                self.center((x + right) / 2, 323.2, v, 7, right - x - 3)
+                self.center((x + right) / 2, y, v, 7, right - x - 3)
         self.line(248, 372, 248, 408)
         for y in (384, 396):
             self.line(27.5, y, 248, y)
@@ -314,6 +332,9 @@ def draw_label(
     country: str,
     postpaid: bool,
     production: bool = False,
+    *,
+    legacy=None,
+    link_invoice=False,
 ):
     sheet = Sheet(canvas, production)
     track = receipt.get("tracking", "")
@@ -339,7 +360,8 @@ def draw_label(
         color=BLUE if production else TEST,
     )
     sheet.text(348, 23, reference, 8, 219)
-    if not p.declaration.qty or not p.declaration.grams:
+    missing = not legacy.grams if legacy else any(not i.grams for i in p.items)
+    if not p.quantity or missing or not p.gross:
         sheet.text(326, 51, "CHECK INVOICE QUANTITY AND WEIGHT", 8, 235, color=TEST)
     sheet.center(194.5, 54, track or "PREVIEW", 18, 180)
     sheet.center(53.5, 86, "Item No.", 7, 45)
@@ -353,7 +375,7 @@ def draw_label(
     sheet.center(374, 105, "Post office code 우편용국기호", 7, 124)
     sheet.center(503, 105.5, receipt.get("office_code", ""), 8, 124)
     sheet.parties(sender, p, country)
-    sheet.customs(p, sender)
+    sheet.customs(p, sender, track or reference.split()[-1], link_invoice, legacy)
     sheet.postage(p, gross, fee, receipt.get("office", ""), postpaid, receipt.get("exchange", ""))
     canvas.saveState()
     canvas.setDash(2, 2)

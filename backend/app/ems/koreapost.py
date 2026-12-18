@@ -145,8 +145,8 @@ def _apply(credentials: Credentials, p: Parcel, sender: Sender, reference: str, 
         # ERR-223 covers unrelated errors. Never expose the raw message with shipment data.
         if code == "ERR-223":
             hs = re.search(r"HSCODE\s*:\s*([0-9]{6,10})\b", values.get("message", ""))
-            if hs and hs[1] == p.declaration.hs:
-                raise Rejection(f"{code}. Проверьте HS-код {hs[1]} в параметрах EMS.")
+            if hs and any(hs[1] == row.hs for row in p.items):
+                raise Rejection(f"{code}. Проверьте HS-код {hs[1]} в таблице товаров EMS.")
         raise Rejection(code if re.fullmatch(r"ERR-[0-9]{3}", code) else "API")
     tracking = values.get("regino", "")
     if values.get("orderno") != reference or not valid_track(

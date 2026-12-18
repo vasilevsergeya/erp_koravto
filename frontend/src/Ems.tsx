@@ -44,7 +44,6 @@ type Line = {
 type Options = {
   service: "31" | "32";
   category: "Sample" | "Merchandise";
-  hs_code: string;
   export_required: boolean;
   export_number: string;
   export_split: boolean;
@@ -81,7 +80,6 @@ type Invoice = {
   region_source?: "onec" | "geonames" | "empty" | "manual" | "pending";
   sender: Sender;
   parcel: Parcel;
-  declaration: Omit<Line, "part">;
 };
 type Config = {
   mode: "dev" | "production";
@@ -101,7 +99,8 @@ type Doc = PostalFee & {
   reference?: string;
   existing?: boolean;
   onec_sync?: string;
-  options?: Options;
+  options?: Options & { hs_code?: string };
+  line_count?: number;
   number?: string;
   created: string;
   state: string;
@@ -167,8 +166,6 @@ function ShippingDialog({ request, invoice, close, submit }: {
   const number = invoice.number;
   const [service, setService] = useState(source?.service ?? "31");
   const [category, setCategory] = useState(source?.category ?? "Sample");
-  const [hsCode, setHsCode] = useState(source.hs_code ?? invoice.declaration.hs);
-  const invalidHs = !/^[0-9]{6,10}$/.test(hsCode);
   const [required, setRequired] = useState(source?.export_required ?? false);
   const [declaration, setDeclaration] = useState(source?.export_number ?? "");
   const [split, setSplit] = useState(source?.export_split ?? false);
@@ -194,10 +191,10 @@ function ShippingDialog({ request, invoice, close, submit }: {
             <Radio value="32" label="EMS Premium" />
           </Group>
         </Radio.Group>
-        <TextInput label="HS-код" required inputMode="numeric" autoComplete="off"
-          description="Один код для всей посылки. Он попадёт в заявку Korea Post, CN23 и инвойс."
-          value={hsCode} onChange={(e) => setHsCode(e.currentTarget.value.trim())}
-          error={invalidHs ? "Введите от 6 до 10 цифр без пробелов и точек" : undefined} />
+        <Text size="sm">
+          В комплекте бланк EMS и Commercial Invoice. В инвойс и заявку Korea Post попадут
+          все позиции ({invoice.parcel.items.length}) на сумму {usd(invoice.parcel.items.reduce((v, i) => v + i.cents, 0))}.
+        </Text>
         <Checkbox label="수출면장건 · Требуется экспортная декларация"
           checked={required} onChange={(e) => setRequired(e.currentTarget.checked)} />
         {standardExport && (demoExport ? (
@@ -256,8 +253,8 @@ function ShippingDialog({ request, invoice, close, submit }: {
             : "Подтверждаю новую заявку. Прежняя заявка останется действующей."} />}
         <Group justify="flex-end" gap="xs">
           <Button variant="default" onClick={close}>Отмена</Button>
-          <Button disabled={invalidHs || invalid || demoExport || (needsConsent && !accepted)} onClick={() => submit({
-            service, category, hs_code: hsCode, export_required: required,
+          <Button disabled={invalid || demoExport || (needsConsent && !accepted)} onClick={() => submit({
+            service, category, export_required: required,
             export_number: standardExport ? declaration : "",
             export_split: standardExport && split,
           })}>
@@ -296,6 +293,9 @@ function AddressFields<T extends Address>({
   );
 }
 
+const validName = (name: string) => /[a-z]/i.test(name) && /^[a-z0-9 .,/()-]{1,70}$/i.test(name.trim());
+const validHs = (hs: string) => /^[0-9]{6,10}$/.test(hs);
+
 const documentsPath = (id?: string) =>
   endpoint + "/documents" + (id ? "?invoice_id=" + id : "");
 async function readInvoice(id: string) {
@@ -303,7 +303,7 @@ async function readInvoice(id: string) {
   if (result.id !== id) throw new Error("Не совпадает идентификатор накладной.");
   return {
     ...result,
-    originalOrigins: result.parcel.items.map((row) => row.origin),
+    originalItems: result.parcel.items,
   };
 }
 
@@ -319,7 +319,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
     [secrets, setSecrets] = useState<Record<string, string>>({});
   const [query, setQuery] = useState(""),
     [matches, setMatches] = useState<Match[]>(),
-    [invoice, setInvoice] = useState<Invoice & { originalOrigins: string[] }>(),
+    [invoice, setInvoice] = useState<Invoice & { originalItems: Line[] }>(),
     [docs, setDocs] = useState<Doc[]>([]);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
@@ -382,6 +382,13 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
     await recent(id);
   };
   const p = invoice?.parcel;
+  const items = p?.items ?? [];
+  const net = items.reduce((v, r) => v + r.grams, 0);
+  const invalidRows = items.map((row, i) => (
+    !validName(row.description) || !validHs(row.hs) || !row.grams || !row.origin || !countryName(row.origin)
+      ? i + 1 : 0
+  )).filter(Boolean);
+  const itemsBlocked = !items.length || items.length > 30 || !!invalidRows.length || net > (p?.gross ?? 0);
   const live = cfg?.mode === "production";
   const addressId = invoice?.id;
   const country = p?.country;
@@ -436,6 +443,9 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
       setNote("");
       setError("");
     }
+  };
+  const editLine = (index: number, patch: Partial<Line>) => {
+    update({ items: items.map((row, i) => i === index ? { ...row, ...patch } : row) });
   };
   const syncTrack = async (doc: Doc) => {
     const result = await api<Doc>(endpoint + "/documents/" + doc.id + "/sync-tracking", "POST");
@@ -737,72 +747,72 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                   />
                 ))}
               </div>
-              <h3>Товары для CN23</h3>
+              <h3>Товары для EMS и Commercial Invoice</h3>
+              <p>
+                Бланк EMS содержит {items.length > 4 ? "первые 4 позиции" : "все позиции"} и ссылку на инвойс.
+                В инвойс и Korea Post передаются все строки накладной. Сверьте HS-коды из ERP и заполните пропуски.
+              </p>
               <div className="ems-scroll">
-                <table>
+                <table className="ems-lines">
                   <thead>
                     <tr>
-                      {[
-                        "Наименование",
-                        "Шт.",
-                        "Вес 1 шт., г",
-                        "HS-код",
-                        "Страна",
-                        "Сумма",
-                      ].map((t) => (
+                      {["№ · Артикул", "Название на английском", "Шт.", "Нетто, г", "HS-код", "Страна", "Сумма"].map((t) => (
                         <th key={t}>{t}</th>
                       ))}
                     </tr>
                   </thead>
                   <tbody>
-                    <tr>
-                      <td>{invoice.declaration.description}</td>
-                      <td>{invoice.declaration.qty}</td>
-                      <td>{invoice.declaration.grams || "—"}</td>
-                      <td>{registered?.options?.hs_code ?? p.hs_code ?? invoice.declaration.hs}</td>
-                      <td>
-                        {countryText(invoice.declaration.origin) ||
-                          (new Set(invoice.originalOrigins.filter(Boolean))
-                            .size > 1 ? (
-                            <span>Разные страны</span>
-                          ) : (
-                            <>
-                            <span>{countryName(p.items.find((_, i) => !invoice.originalOrigins[i])?.origin || "")}</span>
-                            <TextInput
-                              size="xs"
-                              aria-label="Страна производства CAR PARTS"
-                              maxLength={2}
-                              placeholder="Код страны"
-                              value={
-                                p.items.find(
-                                  (_, i) => !invoice.originalOrigins[i],
-                                )?.origin || ""
-                              }
-                              onChange={(e) => {
-                                const origin =
-                                  e.currentTarget.value.toUpperCase();
-                                update({
-                                  items: p.items.map((row, i) => ({
-                                    ...row,
-                                    origin:
-                                      invoice.originalOrigins[i] || origin,
-                                  })),
-                                });
-                              }}
-                            />
-                            </>
-                          ))}
-                      </td>
-                      <td>{usd(invoice.declaration.cents)}</td>
-                    </tr>
+                    {items.map((row, i) => (
+                      <tr key={i}>
+                        <td>{i + 1} · {row.part}</td>
+                        <td>
+                          <TextInput size="xs" aria-label={`Название позиции ${i+1}`}
+                            value={row.description} maxLength={70} title={row.description}
+                            error={!validName(row.description) && "Латиница, до 70 знаков"}
+                            onChange={e => editLine(i, { description: e.currentTarget.value })} />
+                        </td>
+                        <td>{row.qty}</td>
+                        <td>{invoice.originalItems[i].grams || (
+                          <TextInput size="xs" aria-label={`Нетто строки ${i+1}, г`} inputMode="numeric"
+                            maxLength={7} placeholder="Граммы" value={row.grams || ""} error={!row.grams}
+                            onChange={e => {
+                              const v = e.currentTarget.value.trim();
+                              if (/^[0-9]{0,7}$/.test(v)) editLine(i, { grams: Number(v) });
+                            }} />
+                        )}</td>
+                        <td>
+                          <TextInput size="xs" aria-label={`HS-код позиции ${i+1}`} inputMode="numeric"
+                            autoComplete="off" placeholder="6–10 цифр" value={row.hs}
+                            error={!validHs(row.hs) && (row.hs ? "6–10 цифр" : "Укажите код")}
+                            onChange={e => editLine(i, { hs: e.currentTarget.value.trim() })} />
+                        </td>
+                        <td>{invoice.originalItems[i].origin ? countryText(row.origin) : (
+                          <TextInput size="xs" aria-label={`Страна производства позиции ${i+1}`}
+                            maxLength={2} placeholder="Код" value={row.origin}
+                            description={countryName(row.origin)} error={!countryName(row.origin)}
+                            onChange={e => editLine(i, { origin: e.currentTarget.value.toUpperCase() })} />
+                        )}</td>
+                        <td>{usd(row.cents)}</td>
+                      </tr>
+                    ))}
                   </tbody>
+                  <tfoot>
+                    <tr>
+                      <td colSpan={2}>Всего позиций · {items.length}</td>
+                      <td>{items.reduce((v, r) => v + r.qty, 0)}</td>
+                      <td>{net}</td>
+                      <td colSpan={2}>Брутто · {p.gross} г</td>
+                      <td>{usd(items.reduce((v, r) => v + r.cents, 0))}</td>
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
-              <p>
-                Вес одной штуки рассчитывается из общего веса и количества по
-                накладной с округлением до грамма. Сверьте описание и HS-код
-                с составом посылки. Код можно изменить в окне «Параметры EMS».
-              </p>
+              <p>Вес нетто указан за всю строку. Исправления относятся только к этому комплекту документов.</p>
+              {itemsBlocked && <Alert color="orange" title="Проверьте товары перед оформлением">
+                {(!items.length || items.length > 30) && <div>Для EMS нужно от 1 до 30 позиций. Заявка не отправлена.</div>}
+                {net > p.gross && <div>Вес нетто больше веса посылки. Сверьте данные с 1С.</div>}
+                {!!invalidRows.length && <div>Заполните выделенные поля в строках {invalidRows.join(", ")}.</div>}
+              </Alert>}
               <p>
                 Отправитель ·{" "}
                 {[
@@ -849,7 +859,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
               <Group mt="md">
                 {live && registered ? <Button
                   variant="light" leftSection={<RefreshCw size={16} />}
-                  disabled={pending || !!cfg.missing.length || !!invoice.blocked.length || !!waiting ||
+                  disabled={pending || itemsBlocked || !!cfg.missing.length || !!invoice.blocked.length || !!waiting ||
                     registered.state !== "ready" || !["synced", "conflict"].includes(registered.onec_sync || "")}
                   onClick={() => setRequest({ mode: "production", previous: registered })}
                 >
@@ -859,7 +869,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                   color={live ? "teal" : undefined}
                   leftSection={<PackageCheck size={16} />}
                   disabled={
-                    pending || !cfg?.mode || !!cfg.missing.length || !!invoice.blocked.length ||
+                    pending || itemsBlocked || !cfg?.mode || !!cfg.missing.length || !!invoice.blocked.length ||
                     !!waiting || (!live && !!invoice.current_tracking)
                   }
                   onClick={() => cfg && setRequest({ mode: cfg.mode })}
@@ -867,7 +877,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                   {live ? "Оформить EMS с трек-номером" : "Тест EMS с трек-номером"}
                 </Button>}
               </Group>
-              <small>Правки адреса и посылки действуют только для квитанции EMS.</small>
+              <small>При выпуске ERP сохранит бланк EMS и инвойс в одном PDF.</small>
             </div>
           </>
         )}
@@ -916,6 +926,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                 <span>{d.mode === "production" ? "Заявка Korea Post" : "Тест EMS"}</span>
                 {d.options && <span>
                   {d.options.service === "32" ? "EMS Premium" : "EMS"} · {d.options.category}
+                  {d.line_count && ` · Позиций в инвойсе ${d.line_count}`}
                   {d.options.hs_code && ` · HS ${d.options.hs_code}`}
                   {d.options.export_required && " · 수출면장건"}
                 </span>}

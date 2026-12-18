@@ -1,5 +1,8 @@
 """Read the selected 1C document again before processing. Never query customer defaults."""
 
+import re
+import sqlite3
+from contextlib import closing
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
 
@@ -7,7 +10,8 @@ import httpx
 from fastapi import HTTPException
 from pydantic import Field
 
-from app.ems.parcel import Address, Input, Line, Parcel
+from app.api.nomenclature import connection
+from app.ems.parcel import CONTENTS_PATTERN, HS_PATTERN, Address, Input, Line, Parcel
 from app.integrations.onec import OneCError, customer_endpoint
 from app.services.onec_customers import connection_settings
 
@@ -97,6 +101,52 @@ def units(number, scale):
     return int((Decimal(str(number or 0)) * scale).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
+def catalog_rows(rows):
+    parts = sorted({row.part.upper() for row in rows if row.part})
+    by_number = {}
+    if not parts:
+        return by_number
+    try:
+        # One read-only lookup per invoice, never a lookup for each line.
+        with closing(connection()) as catalog:
+            marks = ",".join("?" for _ in parts)
+            for hit in catalog.execute(
+                f"SELECT part_number, nomenclature_type, english_name, hs_code "
+                f"FROM articles WHERE part_number IN ({marks})", parts
+            ):
+                by_number.setdefault(hit["part_number"], []).append(dict(hit))
+    except (HTTPException, sqlite3.Error):
+        # Don't use a partial result or substitute 1C codes if the catalogue is offline.
+        return {}
+    return by_number
+
+
+def catalog_match(row, by_number):
+    aliases = {"MOBIS": "MOBS", "RNKR": "RENAULT", "SSANGYONG": "SSYG"}
+    keys = {x.upper() for x in (row.kind, row.kind_name) if x}
+    keys.update(aliases[k] for k in keys.copy() if k in aliases)
+    matches = [
+        hit for hit in by_number.get(row.part.upper(), ())
+        if not keys or (hit["nomenclature_type"] or "").upper() in keys
+    ]
+    return matches[0] if len(matches) == 1 else {}
+
+
+def invoice_line(row, catalog):
+    hit = catalog_match(row, catalog)
+    code = str(hit.get("hs_code") or "").strip()
+    name = row.description
+    if not re.fullmatch(CONTENTS_PATTERN, name) or len(name) > 70:
+        name = (hit.get("english_name") or name).strip()
+    weight = row.weight_kg or Decimal(0)
+    return Line(
+        part=row.part, description=name, qty=int(row.qty), cents=units(row.amount, 100),
+        grams=units(weight * row.qty, 1000) if weight > 0 else 0,
+        hs=code if re.fullmatch(HS_PATTERN, code) else "",
+        origin=row.origin.upper(),
+    )
+
+
 def load(db, ident):
     inv = request(db, ident=ident)
     if inv.currency.upper() not in ("840", "USD"):
@@ -107,14 +157,8 @@ def load(db, ident):
         raise HTTPException(
             422, "В 1С есть строка с дробным или нулевым количеством либо отрицательной суммой."
         )
-    # Only the shipment weight from the invoice header is authoritative.
-    # Preserve the individual lines to verify the submitted quantities and amounts.
-    lines = [
-        Line(
-            part=row.part, qty=int(row.qty), cents=units(row.amount, 100), origin=row.origin.upper()
-        )
-        for row in inv.items
-    ]
+    catalog = catalog_rows(inv.items)
+    lines = [invoice_line(row, catalog) for row in inv.items]
     parcel = Parcel(
         service="32" if "premium" in inv.carrier.lower() else "31",
         country=inv.country.upper(),

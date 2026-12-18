@@ -30,28 +30,20 @@ class Line(Input):
     description: str = ""
     qty: int = Field(strict=True, ge=1, le=9999999)
     cents: int = Field(strict=True, ge=0, le=999999999)
+    # Net grams for the entire line, rounded only after multiplying by quantity.
     grams: int = Field(default=0, strict=True, ge=0, le=9999999)
     hs: str = ""
     origin: str = ""
 
 
-EMS_CONTENTS = "CAR PARTS"
-EMS_HS = "8708999000"
-
-
-class Declaration(Input):
-    description: str = EMS_CONTENTS
-    hs: str
-    qty: int
-    grams: int
-    cents: int
-    origin: str
+MAX_ITEMS = 30
+HS_PATTERN = r"[0-9]{6,10}"
+CONTENTS_PATTERN = r"(?=.*[A-Za-z])[A-Za-z0-9 .,/()\-]+"
 
 
 class ShippingOptions(Input):
     service: Literal["31", "32"]
     category: Literal["Sample", "Merchandise"] = "Sample"
-    hs_code: str = Field(default=EMS_HS, pattern=r"^[0-9]{6,10}$")
     export_required: bool = Field(default=False, strict=True)
     export_number: str = Field(default="", pattern=r"^(?:[A-Za-z0-9]{14,15})?$")
     export_split: bool = Field(default=False, strict=True)
@@ -83,18 +75,12 @@ class Parcel(ShippingOptions):
         return sum(i.cents for i in self.items)
 
     @property
-    def declaration(self) -> Declaration:
-        # Keep the 1C lines for revision/amount checks. Old snapshots may contain
-        # catalog weights and HS codes. Neither is a source for the EMS row.
-        qty = sum(i.qty for i in self.items)
-        origins = {i.origin for i in self.items}
-        return Declaration(
-            hs=self.hs_code,
-            qty=qty,
-            grams=(self.gross + qty // 2) // qty if qty else 0,
-            cents=self.total,
-            origin=next(iter(origins)) if len(origins) == 1 else "",
-        )
+    def net(self):
+        return sum(i.grams for i in self.items)
+
+    @property
+    def quantity(self):
+        return sum(i.qty for i in self.items)
 
 
 def usd(cents):
@@ -159,19 +145,24 @@ def errors(p: Parcel, sender: Sender) -> list[str]:
         problems.append("Для передачи в EMS укажите номер экспортной декларации")
     if not all([p.length, p.width, p.height]):
         problems.append("Размеры коробки в см")
-    row = p.declaration
     if not p.gross:
         problems.append("В 1С не указан полный вес посылки")
-    elif row.qty and not row.grams:
-        problems.append("После деления веса на количество получается меньше одного грамма")
-    if not 1 <= row.qty <= 9999999:
-        problems.append("Проверьте общее количество товаров в накладной")
-    if not row.cents or len(usd(row.cents)) > 15:
+    elif p.net > p.gross:
+        problems.append("Суммарный вес нетто больше веса посылки. Сверьте вес в 1С.")
+    if not 1 <= len(p.items) <= MAX_ITEMS:
+        problems.append(f"Для EMS нужно от 1 до {MAX_ITEMS} позиций. Проверьте накладную в 1С.")
+    if not p.total:
         problems.append("Проверьте сумму накладной в USD")
-    if len({item.origin for item in p.items if item.origin}) > 1:
-        problems.append("В накладной разные страны производства. Проверьте состав отправки.")
-    elif row.origin not in countries_by_alpha2:
-        problems.append("Укажите страну производства для всей строки CAR PARTS")
+    for pos, item in enumerate(p.items, 1):
+        prefix = f"Строка {pos} · "
+        check(item.description, prefix + "название на английском", 70, CONTENTS_PATTERN)
+        if item.part:
+            check(item.part, prefix + "артикул в 1С", 100, r"(?!.*[;=&])[ -~]+")
+        check(item.hs, prefix + "HS-код (6–10 цифр)", 10, HS_PATTERN)
+        if not item.grams:
+            problems.append(prefix + "вес нетто в граммах")
+        if item.origin not in countries_by_alpha2:
+            problems.append(prefix + "страна производства")
     return problems
 
 
@@ -209,16 +200,19 @@ def fields(p: Parcel, sender: Sender, order_ref: str) -> dict[str, str]:
             result[key + str(n)] = chunk
     if p.tax_id:
         result["cdremark" if p.country in ("BR", "ID") else "vatdscrnno"] = p.tax_id
-    row = p.declaration
+    # R01-01 p. 33, note 21. Every column uses the same order, including
+    # repeated SKUs. Neither an empty optional model number nor a zero shifts rows.
     result.update(
-        EM_gubun=p.category,
-        contents=row.description,
-        number=str(row.qty),
-        weight=str(row.grams),
-        value=usd(row.cents),
-        hs_code=row.hs,
-        origin=row.origin,
+        EM_gubun=";".join(p.category for _ in p.items),
+        contents=";".join(i.description for i in p.items),
+        number=";".join(str(i.qty) for i in p.items),
+        weight=";".join(str(i.grams) for i in p.items),
+        value=";".join(usd(i.cents) for i in p.items),
+        hs_code=";".join(i.hs for i in p.items),
+        origin=";".join(i.origin for i in p.items),
     )
+    if any(i.part for i in p.items):
+        result["modelno"] = ";".join(i.part for i in p.items)
     # R01-01, pp. 32–34, 49. Premium accepts a document flag. Standard EMS
     # registers an existing export declaration for this single parcel.
     if p.service == "32":

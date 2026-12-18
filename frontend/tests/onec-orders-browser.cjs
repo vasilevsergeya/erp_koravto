@@ -27,6 +27,10 @@ async function run() {
   const page = await browser.newPage({ viewport: { width: 1366, height: 850 } });
   page.setDefaultTimeout(7500);
   const errors = [], emsCalls = [], documents = [], submissions = [];
+  const lines = Array.from({length: 15}, (_, n) => ({
+    part: "PART-" + (n + 1), qty: n ? 1 : 2, cents: 1000, description: "Filter " + (n + 1),
+    hs: n === 4 ? "" : "842123", origin: n === 4 ? "" : "KR", grams: n === 4 ? 0 : n ? 75 : 150,
+  }));
   let detailReads = 0;
   let failed = false, lastParams;
   page.on("pageerror", e => errors.push(e.message));
@@ -77,6 +81,10 @@ async function run() {
             return send(documents[0]);
           }
           if (body.mode !== "production" || !body.confirm || !p.includes(rows[25].id)) errors.push("wrong registration");
+          if (body.parcel.items?.length !== 15 || body.parcel.items[4].hs !== "012345" ||
+              body.parcel.items[4].grams !== 75 || body.parcel.items[4].origin !== "DE" ||
+              body.parcel.hs_code) errors.push("Incorrect declaration rows");
+          Object.assign(lines[4], body.parcel.items[4]);
           const replacement = !!body.reissue_of;
           const previous_tracking = rows[25].tracking || "";
           if (previous_tracking !== (documents[0]?.tracking || "") && !body.confirm_mismatch) {
@@ -96,8 +104,7 @@ async function run() {
         }
         return send({ ...rows[25], current_tracking: rows[25].tracking || "",
           sender: {}, blocked: [], issues: [], revision: "sample", region_source: "geonames",
-          declaration: { description: "CAR PARTS", hs: "1111", qty: 1, grams: 1500, origin: "KR", cents: 10000 },
-          parcel: { recipient, gross: 1500, country: "AU", items: [item], service: "31", tax_id: "" } });
+          parcel: { recipient, gross: 1500, country: "AU", items: lines, service: "31", tax_id: "" } });
       }
       if (p === "/api/conversations" || p.startsWith("/api/conversations/")) {
         const dialog = (id) => ({ id, chat_type: id.startsWith("mail") ? "email" : "whatsapp",
@@ -149,13 +156,24 @@ async function run() {
     assert.equal(await page.locator(".oc-complete").count(), 0);
     assert.equal(emsCalls.length, 0);
     await button("Сформировать EMS").click();
-    await text("CAR PARTS").waitFor();
+    await page.getByText(/Бланк EMS содержит первые 4 позиции/).waitFor();
+    assert.equal(await page.locator(".ems-lines tbody tr").count(), 15);
+    assert.equal(await page.getByLabel("HS-код позиции 15").inputValue(), "842123");
     assert.equal(await page.locator(".ems-search").count(), 0);
     assert.ok(emsCalls.includes("/api/ems/invoices/" + rows[25].id));
     assert.ok(emsCalls.filter(x => x.includes("/documents")).every(x => x.endsWith("?invoice_id=" + rows[25].id)));
     await text("Рабочий режим").waitFor();
     assert.equal(await button("Предпросмотр PDF").count(), 0);
     const register = button("Оформить EMS с трек-номером");
+    const code = page.getByLabel("HS-код позиции 5", {exact: true});
+    assert.equal(await code.inputValue(), "");
+    assert.ok(await register.isDisabled());
+    await page.getByLabel("Страна производства позиции 5").fill("de");
+    await page.getByLabel("Нетто строки 5, г").fill("75");
+    await code.fill("123");
+    assert.ok(await register.isDisabled());
+    await code.fill("012345");
+    assert.ok(await register.isEnabled());
     const region = page.getByLabel("Регион (Province code)", {exact:true});
     const zip = page.getByLabel("Индекс", {exact:true});
     const country = page.getByLabel("Код страны", {exact:true});

@@ -111,10 +111,13 @@ def recent(db: DB, user=Depends(writer), invoice_id: UUID | None = None, offset:
     for r in db.scalars(stmt):
         saved = decrypt(r.snapshot, r.id)
         options = saved_parcel(saved).options()
+        if not saved.get("itemized"):
+            options["hs_code"] = saved["parcel"].get("hs_code", "8708999000")
         documents.append(dict(
             describe(r), number=saved["number"], channel=saved.get("channel", ""),
             previous_tracking=saved.get("previous_tracking", ""),
             invoice_id=r.invoice_id, country=saved["parcel"]["country"], options=options,
+            line_count=len(saved["parcel"]["items"]) if saved.get("itemized") else None,
         ))
     return documents
 
@@ -152,7 +155,7 @@ def example():
                     part="TEST-001",
                     description="Oil filter",
                     qty=2,
-                    grams=245,
+                    grams=490,
                     cents=2640,
                     hs="8421231000",
                     origin="KR",
@@ -248,7 +251,6 @@ def invoice(ident: UUID, db: DB, user=Depends(writer)):
         id=ident,
         region_source=origin,
         revision=revision,
-        declaration=result["parcel"].declaration,
         issues=errors(result["parcel"], result["sender"]),
     )
 
@@ -265,7 +267,9 @@ class Issue(Input):
 
 def saved_parcel(data):
     # Older snapshots were always Merchandise and recorded no payment method.
-    return Parcel.model_validate({"category": "Merchandise", **data["parcel"]})
+    values = {"category": "Merchandise", **data["parcel"]}
+    values.pop("hs_code", None)
+    return Parcel.model_validate(values)
 
 
 def render_record(record, *, label_only: bool = False):
@@ -287,6 +291,7 @@ def render_record(record, *, label_only: bool = False):
         stamp,
         record.receipt,
         label_only=label_only,
+        legacy_hs=None if data.get("itemized") else data["parcel"].get("hs_code", "8708999000"),
         production=getattr(record, "mode", "preview") == "production",
         postpaid="category" in data["parcel"] and (
             not record.receipt.get("tracking")
@@ -351,7 +356,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         raise HTTPException(422, "Подтвердите перевыпуск с новым треком без отмены старой заявки.")
     source = order(db, ident)
     if signature(source) != body.revision:
-        raise HTTPException(409, "Накладная или отправитель изменились. Откройте накладную заново.")
+        raise HTTPException(409, "Данные 1С, каталога или отправителя изменились. Откройте накладную заново.")
     current_tracking = source.get("current_tracking", "")
     if not production and (body.confirm_mismatch or (register and current_tracking)):
         raise HTTPException(409, "Заменять трек можно только при рабочем оформлении EMS.")
@@ -363,19 +368,13 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         raise HTTPException(409, "Артикулы, количества и суммы должны совпадать с 1С.")
     if p.gross != original.gross:
         raise HTTPException(409, "Полный вес должен совпадать с накладной 1С.")
-    # Only missing origins may be edited on 1C lines. The single HS code
-    # for the whole shipment belongs to the parcel's shipping options.
-    for row, expected in zip(p.items, original.items):
+    # Descriptions and HS codes are editable for this issue only. Never let
+    # a client override measured weights or a known country of manufacture.
+    for pos, (row, expected) in enumerate(zip(p.items, original.items), 1):
         if expected.origin and row.origin != expected.origin:
-            raise HTTPException(409, "Страна производства расходится с 1С.")
-    p = p.model_copy(
-        update={
-            "items": [
-                row.model_copy(update={"origin": edited.origin})
-                for row, edited in zip(original.items, p.items)
-            ]
-        }
-    )
+            raise HTTPException(409, f"Строка {pos}. Страна производства расходится с 1С.")
+        if expected.grams and row.grams != expected.grams:
+            raise HTTPException(409, f"Строка {pos}. Вес нетто расходится с 1С.")
     sender = source["sender"]
     validation = errors(p, sender)
     creds = settings(db).credentials
@@ -386,7 +385,9 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             raise HTTPException(422, "В демо доступны только параметры отправки без номера декларации.")
         if problems := source["blocked"] + validation + creds.missing():
             raise HTTPException(422, "Проверьте поля. " + " · ".join(problems[:15]))
-    data = dict(number=source["number"], sender=sender.model_dump(), parcel=p.model_dump())
+    data = dict(
+        itemized=True, number=source["number"], sender=sender.model_dump(), parcel=p.model_dump()
+    )
     record_id = uid()
     reference = order_reference(record_id)
     # Changing dimensions, service, address or credentials cannot bypass the lock.
@@ -559,6 +560,7 @@ def regenerate(
         parcel=p.model_dump(),
         reference=order_reference(new_id),
         stamp=now().astimezone(ZoneInfo("Asia/Seoul")).date().isoformat(),
+        itemized=True,
         regenerated_from=str(ident),
     )
     record = EmsDocument(

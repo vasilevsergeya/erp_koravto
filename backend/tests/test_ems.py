@@ -1,4 +1,5 @@
 import re
+import sqlite3
 from decimal import Decimal
 from io import BytesIO
 from types import SimpleNamespace
@@ -41,19 +42,21 @@ def test_order_reference_preserves_full_uuid_within_dev_limit():
 def test_amounts_weights_and_addresses(parcel):
     s, p = parcel
     v = fields(p, s, "ref")
-    assert v["value"] == "42.10"
-    assert v["contents"] == "CAR PARTS" and v["number"] == "3"
-    assert v["weight"] == "330" and v["totweight"] == "990"
-    assert v["hs_code"] == "8708999000" and "modelno" not in v
-    assert v["EM_gubun"] == "Sample"
+    assert v["value"] == "26.40;15.70"
+    assert v["contents"] == "Oil filter;Air filter" and v["number"] == "2;1"
+    assert v["weight"] == "490;310" and v["totweight"] == "990"
+    assert v["hs_code"] == "8421231000;8421311000" and v["modelno"] == "TEST-001;TEST-002"
+    assert v["EM_gubun"] == "Sample;Sample" and v["origin"] == "KR;KR"
     assert v["xprtnoyn"] == "N" and "xprtno1" not in v
     assert v["receiveaddr1"] == "NSW" and v["receiveaddr3"] == p.recipient.street
     assert v["premiumcd"] == "31" and v["em_ee"] == "em"
     assert v["sendermobile1"] == "82" and v["sendermobile2"] == "10"
-    p.items[0].description = "a&orderno=bad"
-    p.items[0].grams = 99999
-    p.items[0].hs = "000000"
-    assert fields(p, s, "ref") == v
+    for field, value in [("description", "A&orderno=bad"), ("part", "A;B"), ("hs", "12;3456"),
+                         ("origin", "??"), ("grams", 99999), ("description", "X" * 71)]:
+        invalid = p.model_copy(deep=True)
+        setattr(invalid.items[0], field, value)
+        with pytest.raises(ValueError):
+            fields(invalid, s, "ref")
     p.gross = 0
     p.items[1].origin = ""
     assert len(errors(p, s)) == 2
@@ -63,11 +66,11 @@ def test_amounts_weights_and_addresses(parcel):
 
 @pytest.mark.parametrize("service", ["31", "32"])
 @pytest.mark.parametrize("hs_code", ["012345", "84212310", "8421231000"])
-def test_shipment_hs_code_in_request_cn23_and_invoice(parcel, service, hs_code):
-    sender, original = parcel
-    p = api.Parcel.model_validate(original.model_dump() | {"service": service, "hs_code": hs_code})
-    assert fields(p, sender, "ref")["hs_code"] == hs_code
-    assert p.declaration.hs == hs_code and original.declaration.hs == "8708999000"
+def test_line_hs_code_in_request_cn23_and_invoice(parcel, service, hs_code):
+    sender, p = parcel
+    p.service = service
+    p.items[0].hs = hs_code
+    assert fields(p, sender, "ref")["hs_code"] == hs_code + ";8421311000"
     with (
         patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw,
         patch("reportlab.pdfgen.canvas.Canvas.drawRightString", autospec=True) as right,
@@ -77,29 +80,51 @@ def test_shipment_hs_code_in_request_cn23_and_invoice(parcel, service, hs_code):
         assert printed.count(hs_code) == 2 and "8708999000" not in printed
 
 
-@pytest.mark.parametrize("bad", ["", "12345", "12345678901", "123.456", "１２３４５６", "A23456", 123456, None])
-def test_invalid_shipment_hs_code(bad):
-    with pytest.raises(ValidationError):
-        ShippingOptions(service="31", hs_code=bad)
+@pytest.mark.parametrize("bad", ["", "12345", "12345678901", "123.456", "１２３４５６", "A23456"])
+def test_invalid_line_hs_code(parcel, bad):
+    sender, p = parcel
+    p.items[1].hs = bad
+    with pytest.raises(ValueError, match="Строка 2 · HS-код"):
+        fields(p, sender, "abc")
 
 
-def test_premium_and_many_source_rows(parcel):
+@pytest.mark.parametrize("count", [1, 4, 5, 15, 16, 30])
+def test_itemized_package(parcel, count):
     s, p = parcel
     p.service = "32"
     p.country = "MX"
     assert errors(p, s)
     p.tax_id = "ABCD1234567EF"
-    p.items *= 20
+    p.items = [p.items[i % 2].model_copy(update={
+        "description": f"Part {i+1}", "hs": str(880000+i), "grams": i+100,
+        "origin": "KR" if i % 2 == 0 else "DE",
+    }) for i in range(count)]
     p.gross = 10000
-    assert not errors(p, s)
-    assert fields(p, s, "abc")["premiumcd"] == "32"
-    pdf = render(p, s, "sample", "2026-12-14", {"tracking": "PW000000001KR"})
-    assert pdf.startswith(b"%PDF-") and pdf.count(b"/Type /Page\n") == 2
-    assert p.declaration.qty == 60 and p.declaration.grams == 167
-    assert fields(p, s, "abc")["totweight"] == "10000"
-    p.items[1].origin = "DE"
-    assert p.declaration.origin == ""
-    assert errors(p, s)
+    values = fields(p, s, "abc")
+    for key in ("contents", "EM_gubun", "number", "weight", "value", "hs_code", "origin", "modelno"):
+        assert len(values[key].split(";")) == count
+    assert values["weight"].split(";") == [str(i.grams) for i in p.items]
+    assert values["contents"].split(";") == [i.description for i in p.items]
+    assert values["origin"].split(";") == [i.origin for i in p.items]
+    assert values["hs_code"].split(";") == [i.hs for i in p.items]
+    assert values["totweight"] == "10000"
+    with (
+        patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw,
+        patch("reportlab.pdfgen.canvas.Canvas.drawRightString", autospec=True) as right,
+    ):
+        pdf = render(p, s, "sample", "2026-12-14", {"tracking": "PW000000001KR"})
+        printed = [call.args[3] for call in draw.call_args_list + right.call_args_list]
+    assert pdf.count(b"/Type /Page\n") == 2 + int(count > 15)
+    assert b"/Subtype /Link" in pdf and "See Commercial Invoice PW000000001KR" in printed
+    for i, row in enumerate(p.items):
+        assert printed.count(row.description) == printed.count(row.hs) == (2 if i < 4 else 1)
+    assert printed.count("TOTAL   /   ALL GOODS") == 1
+    assert printed.count("PAGE SUBTOTAL") == int(count > 15)
+    assert str(p.net) in printed
+    assert printed.count("COMMERCIAL INVOICE") == 1 + int(count > 15)
+    p.items = [p.items[0]] * 31
+    with pytest.raises(ValueError, match="30 позиций"):
+        fields(p, s, "abc")
 
 
 def test_preview_prints_sales_number_and_marks_unmeasured_box(parcel):
@@ -156,16 +181,22 @@ def test_onec_values_and_header_weight(parcel):
                 description="Test",
                 qty=2,
                 amount=Decimal("10.13"),
-                weight_kg=None,
-                hs="",
+                weight_kg=Decimal("0.1234"),
+                hs="999999",
                 origin="",
             )
         ],
     )
-    with patch.object(invoices, "request", return_value=inv):
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.execute("CREATE TABLE articles(part_number, nomenclature_type, english_name, hs_code)")
+    db.executemany("INSERT INTO articles VALUES (?,?,?,?)", [
+        ("A", "MOBS", "Oil filter", "012345"), ("A", "SSYG", "Other", "777777"),
+    ])
+    with patch.object(invoices, "request", return_value=inv), patch.object(invoices, "connection", return_value=db):
         _, p = invoices.load(None, inv.id)
-    assert p.gross == 1234 and p.declaration.grams == 617 and p.total == 1013
-    assert p.declaration.hs == "8708999000" and not p.declaration.origin
+    assert p.gross == 1234 and p.net == 247 and p.total == 1013
+    assert p.items[0].hs == "012345" and not p.items[0].origin
     p.items[0].origin = "KR"
     request = fields(p, sender, "TEST")
     keys = ("boxlength", "boxwidth", "boxheight", "totweight")
@@ -178,8 +209,8 @@ def test_onec_values_and_header_weight(parcel):
         printed = [call.args[3] for call in draw.call_args_list + right.call_args_list]
         assert printed.count("1234 g") == 4  # Label, two receipts and tear-off stub
         assert "34 * 21 * 12" in printed
-        assert printed.count("CAR PARTS") == printed.count("8708999000") == 2
-        assert printed.count("617") == 2 and "Test" not in printed
+        assert printed.count("Test") == printed.count("012345") == 2
+        assert printed.count("247") >= 2 and "999999" not in printed
         assert sum("1234 g" in line and "34 x 21 x 12 cm" in line for line in printed) == 1
 
 
@@ -194,7 +225,7 @@ def test_options_in_api_cn23_and_invoice(parcel, service, category, export):
             fields(p, s, "ref")
         p.export_number = "AAA00000000001"
     v = fields(p, s, "ref")
-    assert (v["premiumcd"], v["EM_gubun"]) == (service, category)
+    assert (v["premiumcd"], v["EM_gubun"]) == (service, category + ";" + category)
     assert "paytypecd" not in v and "prcpaymethcd" not in v
     if service == "32":
         assert v["premiumexportyn"] == ("Y" if export else "N")
@@ -231,14 +262,22 @@ def test_bad_options_and_legacy_snapshot(parcel):
     s, p = parcel
     old = p.model_dump(exclude={"category", "export_required", "export_number", "export_split", "hs_code"})
     saved = api.saved_parcel({"parcel": old})
-    assert saved.category == "Merchandise" and saved.declaration.hs == "8708999000"
+    assert saved.category == "Merchandise"
     snapshot = dict(number="OLD", sender=s.model_dump(), parcel=old, reference="ERP", stamp="TEST")
     record = SimpleNamespace(id="test", snapshot="encrypted", receipt={})
     with (
         patch.object(api, "decrypt", return_value=snapshot),
         patch("app.ems.label.Sheet.checkbox", autospec=True) as check,
     ):
-        api.render_record(record, label_only=True)
+        with patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw:
+            api.render_record(record, label_only=True)
+            texts = [c.args[3] for c in draw.call_args_list]
+            assert "CAR PARTS" in texts and "8708999000" in texts and "330" in texts
+            old["hs_code"] = "654321"
+            draw.reset_mock()
+            api.render_record(record)
+            texts = [c.args[3] for c in draw.call_args_list]
+            assert "654321" in texts and "8421231000" not in texts
         boxes = {(c.args[1], c.args[2]): c.args[3] for c in check.call_args_list}
         assert boxes[131, 375] and not boxes[30, 375] and not boxes[371, 358]
 
@@ -305,7 +344,7 @@ def test_xml_and_only_development_endpoint(parcel):
         post.return_value = response("EG000000001KR")
         with pytest.raises(ValueError):
             koreapost.apply_dev(creds, p, s, "ref")
-        for hs in ("8708999000", "999999"):
+        for hs in ("8421311000", "999999"):
             post.return_value = httpx.Response(
                 200,
                 request=httpx.Request("POST", koreapost.DEV_URL),
@@ -318,7 +357,7 @@ def test_xml_and_only_development_endpoint(parcel):
                 koreapost.apply_dev(creds, p, s, "ref")
             message = str(rejection.value)
             assert message.startswith("ERR-223") and "private" not in message
-            assert (hs in message) == (hs == p.declaration.hs)
+            assert (hs in message) == (hs == p.items[1].hs)
 
 
 class S3:
@@ -366,9 +405,13 @@ def test_api_duplicate_storage_and_auth():
     url = "/api/ems/invoices/" + str(api.DEMO)
     data = client.get(url).json()
     body = {"mode": "preview", "revision": data["revision"], "parcel": data["parcel"]}
-    assert data["declaration"] == dict(
-        description="CAR PARTS", hs="8708999000", qty=3, cents=4210, origin="KR", grams=330
-    )
+    assert [i["grams"] for i in data["parcel"]["items"]] == [490, 310]
+    assert "hs_code" not in data["parcel"]
+    for field, value in [("grams", 245), ("origin", "DE"), ("part", "CHANGED")]:
+        items = body["parcel"]["items"].copy()
+        items[0] = items[0] | {field: value}
+        bad = body | {"parcel": body["parcel"] | {"items": items}}
+        assert client.post(url + "/documents", json=bad).status_code == 409
     body["parcel"]["gross"] = 100
     assert client.post(url + "/documents", json=body).status_code == 409
     body["parcel"]["gross"] = 990
@@ -445,7 +488,7 @@ def test_api_duplicate_storage_and_auth():
             decoded = api.decrypt(saved.snapshot, saved.id)
             assert decoded["regenerated_from"] == result["id"]
             assert api.saved_parcel(decoded).options() == options.model_dump()
-            assert api.Parcel.model_validate(decoded["parcel"]).declaration.grams == 740
+            assert decoded["itemized"] and api.saved_parcel(decoded).net == 800
         assert client.get("/api/ems/documents").json()[0]["options"] == options.model_dump()
         body["parcel"].update(options.model_dump())
         assert client.post(url + "/documents", json=body | {"confirm": False}).status_code == 422
@@ -490,8 +533,8 @@ def test_a4_form_receipts_barcodes_and_preview(parcel, track):
     assert strings.count("TEST") == 3 and any("NOT VALID FOR POSTING" in t for t in strings)
     assert strings.count(p.recipient.name) == 4
     assert "CHECK WEIGHT" not in " ".join(strings)
-    assert strings.count("CAR PARTS") == 1 and "8708999000" in strings
-    assert "266" in strings and "42.10" in strings and "3" in strings
+    assert "Oil filter" in strings and "8421311000" in strings and "CAR PARTS" not in strings
+    assert "490" in strings and "310" in strings and any("3 pcs  /  USD 42.10" in v for v in strings)
     assert "1064 g" in strings
     if track:
         assert strings.count(track) == 4 and strings.count("44,000 원") == 3
@@ -502,27 +545,37 @@ def test_a4_form_receipts_barcodes_and_preview(parcel, track):
         assert "PREVIEW" in strings and "44,000 원" not in strings
 
 
-@pytest.mark.parametrize(
-    "grams,qty,expected", [(1480, 2, 740), (1481, 2, 741), (1000, 3, 333), (0, 3, 0)]
-)
-def test_header_only_rounding(parcel, grams, qty, expected):
-    sender, p = parcel
-    p.gross = grams
-    p.items[0].qty = qty - 1
-    assert p.declaration.qty == qty
-    assert p.declaration.grams == expected
-    if grams:
-        assert fields(p, sender, "test")["weight"] == str(expected)
-    else:
-        with pytest.raises(ValueError):
-            fields(p, sender, "test")
+def test_catalog_no_cross_type_or_onec_fallback():
+    row = invoices.Row(part="a", kind="RNKR", kind_name="", hs="123456", qty=4,
+                       origin="kr", weight_kg=None, amount=20, description="Фильтр")
+    hit = dict(nomenclature_type="RENAULT", english_name="Filter", hs_code="012345")
+    matched = invoices.invoice_line(row, {"A": [hit]})
+    assert matched.description == "Filter" and matched.hs == "012345" and matched.grams == 0
+    for data in ({}, {"A": [hit, hit]}, {"A": [hit | {"nomenclature_type": "MOBS"}]},
+                 {"A": [hit | {"hs_code": "bad"}]}):
+        assert invoices.invoice_line(row, data).hs == ""
+    with patch.object(invoices, "connection", side_effect=sqlite3.OperationalError):
+        assert invoices.catalog_rows([row]) == {}
+
+
+def test_missing_or_inconsistent_weights_and_empty_invoice(parcel):
+    s, p = parcel
+    p.gross = 799
+    with pytest.raises(ValueError, match="больше веса"):
+        fields(p, s, "abc")
+    p.items[0].grams = 0
+    with pytest.raises(ValueError, match="Строка 1 · вес"):
+        fields(p, s, "abc")
     p.items = []
-    assert p.declaration.grams == 0 and errors(p, sender)
+    with pytest.raises(ValueError, match="30 позиций"):
+        fields(p, s, "abc")
 
 
 @pytest.mark.parametrize("service,prefix", [("31", "EG"), ("32", "UP")])
 def test_production_receipts_require_matching_postpaid_response(parcel, service, prefix):
     sender, p = parcel
+    # SKUs now print on the invoice. Keep them distinct from the TEST watermark.
+    p.items[0].part, p.items[1].part = "OIL-001", "AIR-002"
     p.service = service
     creds = koreapost.Credentials(
         key="test", customer="0011223344", security="0123456789ABCDEF", approval="TEST"
@@ -576,6 +629,8 @@ def test_production_receipts_require_matching_postpaid_response(parcel, service,
         assert pdf.count(b"/Type /Page\n") == 2
         strings = [call.args[3] for call in draw.call_args_list]
         assert strings.count(tracking) == 4 and barcode.call_count == 4
+        assert "OIL-001" in strings and "AIR-002" in strings
+        assert f"See Commercial Invoice {tracking}" in strings
         assert "12345" in strings and "AUSYD" in strings
         assert all("TEST" not in t and "PREVIEW" not in t and "NOT VALID" not in t for t in strings)
         for invalid in ({}, {"tracking": "MG000000001KR"}, {"prcpaymethcd": "10"}):
@@ -636,6 +691,11 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         assert submit(body | {"revision": "a" * 64}).status_code == 409
         assert submit(body | {"mode": "preview", "confirm": False}).status_code == 409
         assert submit(body | {"parcel": body["parcel"] | {"hs_code": "123"}}).status_code == 422
+        for key, value in [("hs", ""), ("description", "Part;bad"), ("hs", "12&34")]:
+            items = body["parcel"]["items"].copy()
+            items[0] = items[0] | {key: value}
+            invalid = body | {"parcel": body["parcel"] | {"items": items}}
+            assert submit(invalid).status_code == 422
         source["blocked"] = ["closed"]
         assert submit(body | {"revision": api.signature(source)}).status_code == 422
         source["blocked"] = []
@@ -644,14 +704,14 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         rejected = submit(body).json()
         assert rejected["state"] == "rejected"
         send.side_effect = None
-        body["parcel"]["hs_code"] = "8421231000"
+        body["parcel"]["items"][0]["hs"] = "012345"
         issued = submit(body).json()
-        assert send.call_args.args[1].declaration.hs == "8421231000"
+        assert send.call_args.args[1].items[0].hs == "012345"
         assert issued["state"] == "saving" and issued["tracking"] == receipt["tracking"]
         assert issued["reference"] != rejected["reference"]
         assert issued["onec_sync"] == "pending" and sync.call_count == 1
         assert sync.call_args.args[1:] == (url.split("/")[-1], "INV", receipt["tracking"])
-        changed = body | {"parcel": body["parcel"] | {"service": "32", "width": 12, "hs_code": "123456"}}
+        changed = body | {"parcel": body["parcel"] | {"service": "32", "width": 12}}
         assert submit(changed).json()["existing"]
         s3.blocked = False
         base = "/api/ems/documents/" + issued["id"]
@@ -705,9 +765,9 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         assert denied["state"] == "rejected" and not denied["tracking"]
         send.side_effect = None
         send.return_value = receipt | dict(tracking="EG000000002KR", fee="50000", reservation="12345")
-        second["parcel"] = second["parcel"] | {"hs_code": "8421311000"}
+        second["parcel"]["items"][0]["hs"] = "123456"
         result = submit(second).json()
-        assert send.call_args.args[1].declaration.hs == "8421311000"
+        assert send.call_args.args[1].items[0].hs == "123456"
         assert result["state"] == "ready" and result["id"] != issued["id"]
         assert result["previous_id"] == issued["id"] and result["reservation"] == "12345"
         assert result["fee_usd"] == "37.50" and result["fee_krw"] == "50000"
@@ -728,8 +788,12 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         all_docs = client.get(history).json()
         assert len(all_docs) == 5
         current, previous = [d for d in all_docs if d["printable"]]
-        assert current["options"]["hs_code"] == "8421311000"
-        assert previous["options"]["hs_code"] == "8421231000"
+        assert current["line_count"] == previous["line_count"] == 2
+        with session() as db:
+            for doc, hs in ((current, "123456"), (previous, "012345")):
+                record = db.get(EmsDocument, doc["id"])
+                data = api.decrypt(record.snapshot, record.id)
+                assert data["itemized"] and api.saved_parcel(data).items[0].hs == hs
         assert current["id"] == result["id"] and current["fee_usd"] == "37.50"
         assert previous["replaced_by"] == current["id"] and not current["replaced_by"]
         assert client.get("/api/ems/documents?offset=-1").status_code == 422
