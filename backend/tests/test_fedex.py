@@ -104,12 +104,22 @@ def pdf(case, doc, name="label"):
     return case.client.get("/api/fedex/documents/" + doc["id"] + "/" + name + ".pdf")
 
 
+@pytest.mark.parametrize("value", ["&&", "&amp;", "123+45", "套件 & Kit", "A" * 66 + "&B"])
+def test_invalid_or_expanded_description_not_sent(case, value):
+    body = case.body()
+    body["parcel"]["items"][0]["description"] = value
+    assert case.client.post(case.url, json=body).status_code == 422
+    case.provider.assert_not_called()
+    case.write.assert_not_called()
+
+
 @pytest.mark.parametrize("duties,payer", [("DDP", "SENDER"), ("DDU", "RECIPIENT")])
 @pytest.mark.parametrize("mode", ["ETD", "MANUAL"])
 def test_issue(case, duties, payer, mode):
     case.provider.return_value = response(etd=mode == "ETD")
     data = case.body() | dict(duties=duties, invoice=mode)
     data["parcel"]["items"][0]["hs"] = "012345"
+    data["parcel"]["items"][0]["description"] = "GASKET & CAP &amp; SEAL"
     doc = case.client.post(case.url, json=data).json()
     assert doc["tracking"] == TRACK and doc["state"] == "ready" and doc["onec_sync"] == "synced"
     route, packet = case.provider.call_args.args
@@ -121,6 +131,8 @@ def test_issue(case, duties, payer, mode):
     assert req["shippingChargesPayment"]["paymentType"] == "SENDER"
     assert customs["totalCustomsValue"] == dict(currency="USD", amount=42.1)
     first, second = customs["commodities"]
+    assert first["description"] == "GASKET AND CAP AND SEAL"
+    assert first["partNumber"] == "TEST-001" and second["description"] == "Air filter"
     assert first["harmonizedCode"] == "012345" and second["harmonizedCode"] == "8421311000"
     assert first["quantity"] == 2 and first["unitPrice"]["amount"] == 13.2
     assert first["weight"]["value"] == .49 and first["customsValue"]["amount"] == 26.4

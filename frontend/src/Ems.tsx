@@ -21,7 +21,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { EmsFee, type PostalFee } from "./EmsFee";
 import {
-  AddressFields, checkGoods, countryName, countryText, InvoiceLines, usd,
+  AddressFields, checkGoods, countryName, countryText, InvoiceLines, shippingItems, usd,
   AmountSummary, type Address, type AmountMode, type Line, type Sender, type Valuation,
 } from "./ShippingFields";
 import "./ems.css";
@@ -396,7 +396,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
   };
   const issue = async ({ mode, previous }: Request, options: Options) => {
     if (!invoice || !p) return;
-    const parcel = { ...p, ...options };
+    const parcel = { ...p, ...options, items: shippingItems(p.items) };
     update(options);
     const d = await api<Doc>(
       endpoint + "/invoices/" + invoice.id + "/documents",

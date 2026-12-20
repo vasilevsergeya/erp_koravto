@@ -47,6 +47,27 @@ HS_PATTERN = r"[0-9]{6,10}"
 CONTENTS_PATTERN = r"(?=.*[A-Za-z])[A-Za-z0-9 .,/()\-]+"
 
 
+def shipping_description(value: str, *, submitted: bool = False) -> str:
+    """Prepare a product name before serialization, never a whole JSON string."""
+    # Keep this in sync with ShippingFields.tsx. A symbol alone must not
+    # introduce the first Latin letter (e.g. "&" becoming a valid "AND").
+    name = re.sub(r"&amp;", "&", value, flags=re.ASCII | re.I)
+    # Keep rejecting unescaped field/row delimiters in direct API requests.
+    # The form converts them before sending the JSON payload.
+    if submitted and (";" in name or "=" in name):
+        return value
+    if not re.search("[A-Za-z]", name) or re.fullmatch(CONTENTS_PATTERN, name):
+        return name
+    name = name.translate(str.maketrans({
+        "&": " AND ", "+": " PLUS ", "%": " PERCENT ", "×": " X ",
+        "\\": "/", "[": "(", "]": ")", ";": ",", "=": " EQUALS ",
+    }))
+    name = re.sub(r"[‐‑‒–—−]", "-", name)
+    # Replace punctuation with word boundaries. Never drop non-Latin words.
+    name = re.sub(r"""[\x00-\x1f!"#$'*:<>?@^_\x60{|}~\x7f«»‘’“”…•]""", " ", name)
+    return re.sub(r" +,", ",", " ".join(name.split()))
+
+
 class ShippingOptions(Input):
     service: Literal["31", "32"]
     category: Literal["Sample", "Merchandise"] = "Sample"
@@ -75,6 +96,17 @@ class Parcel(ShippingOptions):
 
     def options(self):
         return self.model_dump(include=set(ShippingOptions.model_fields))
+
+    def for_shipping(self):
+        """Create a copy for validation, carrier requests and the document snapshot."""
+        lines = []
+        for line in self.items:
+            name = shipping_description(line.description, submitted=True)
+            # Keep the original invalid input for correction. Never truncate a name.
+            if name != line.description and len(name) <= 70:
+                line = line.model_copy(update={"description": name})
+            lines.append(line)
+        return self.model_copy(update={"items": lines})
 
     @property
     def total(self):

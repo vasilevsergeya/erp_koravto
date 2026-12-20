@@ -82,13 +82,42 @@ export function AddressFields<T extends Address>({
   );
 }
 
-const validName = (name: string) => /[a-z]/i.test(name) && /^[a-z0-9 .,/()-]{1,70}$/i.test(name.trim());
+// Keep in sync with shipping_description in app/ems/parcel.py.
+function shippingDescription(value: string) {
+  const name = value.trim().replace(/&amp;/gi, "&");
+  if (!/[a-z]/i.test(name) || /^[a-z0-9 .,/()-]+$/i.test(name)) return name;
+  return name.replaceAll("&", " AND ")
+    .replaceAll("+", " PLUS ").replaceAll("%", " PERCENT ").replaceAll("×", " X ")
+    .replaceAll("\\", "/").replaceAll("[", "(").replaceAll("]", ")")
+    .replaceAll(";", ",").replaceAll("=", " EQUALS ")
+    .replace(/[‐‑‒–—−]/g, "-")
+    .replace(/[!"#$'*:<>?@^_`{|}~«»‘’“”…•]|\p{Cc}/gu, " ")
+    .replace(/\s+/g, " ").replace(/ +,/g, ",").trim();
+}
+
+export function shippingItems(items: Line[]) {
+  return items.map(row => ({ ...row, description: shippingDescription(row.description) }));
+}
+
+function nameError(name: string) {
+  if (name.length > 70) return `Сократите название до 70 знаков. Сейчас в нём ${name.length}.`;
+  if (!/[a-z]/i.test(name) || !/^[a-z0-9 .,/()-]+$/i.test(name)) return "Укажите название на английском латиницей";
+  return false;
+}
+
+function descriptionProps(value: string) {
+  const name = shippingDescription(value);
+  const error = nameError(name);
+  const description = !error && name !== value.trim() ? `В документах будет «${name}»` : undefined;
+  return { error, description };
+}
+
 const validHs = (hs: string) => /^[0-9]{6,10}$/.test(hs);
 
 export function checkGoods(items: Line[], gross: number) {
   const net = items.reduce((v, r) => v + r.grams, 0);
   const invalidRows = items.map((row, i) => (
-    !validName(row.description) || !validHs(row.hs) || !row.grams || !row.origin || !countryName(row.origin)
+    nameError(shippingDescription(row.description)) || !validHs(row.hs) || !row.grams || !row.origin || !countryName(row.origin)
       ? i + 1 : 0
   )).filter(Boolean);
   const itemsBlocked = !items.length || items.length > 30 || !!invalidRows.length || net > gross;
@@ -142,8 +171,8 @@ export function InvoiceLines({ items, original, gross, carrier, editLine, valuat
                 <td>{i + 1} · {row.part}</td>
                 <td>
                   <TextInput size="xs" aria-label={`Название позиции ${i+1}`}
-                    value={row.description} maxLength={70} title={row.description}
-                    error={!validName(row.description) && "Латиница, до 70 знаков"}
+                    value={row.description} maxLength={250} title={row.description}
+                    {...descriptionProps(row.description)}
                     onChange={e => editLine(i, { description: e.currentTarget.value })} />
                 </td>
                 <td>{row.qty}</td>

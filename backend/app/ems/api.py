@@ -365,7 +365,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     if not production and (body.confirm_mismatch or (register and current_tracking)):
         raise HTTPException(409, "Заменять трек можно только при рабочем оформлении EMS.")
     original = valuation.selected(source["parcel"], source.get("valuation"), body.amount_mode)
-    p = body.parcel
+    p = body.parcel.for_shipping()
     invoices.check_lines(p, original)
     sender = source["sender"]
     validation = errors(p, sender)

@@ -105,7 +105,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     if info["revision"] != body.revision:
         raise HTTPException(409, "Накладная, курс или каталог изменились. Обновите данные.")
     original = valuation.selected(original, info.get("valuation"), body.amount_mode)
-    p = body.parcel.as_parcel()
+    p = body.parcel.as_parcel().for_shipping()
     if p.country != original.country:
         raise HTTPException(409, "Страна доставки должна совпадать с 1С.")
     invoices.check_lines(p, original)

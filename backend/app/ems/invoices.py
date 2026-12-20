@@ -12,7 +12,15 @@ from pydantic import Field
 
 from app.api.nomenclature import connection
 from app.ems import valuation
-from app.ems.parcel import CONTENTS_PATTERN, HS_PATTERN, Address, Input, Line, Parcel
+from app.ems.parcel import (
+    CONTENTS_PATTERN,
+    HS_PATTERN,
+    Address,
+    Input,
+    Line,
+    Parcel,
+    shipping_description,
+)
 from app.integrations.onec import OneCError, customer_endpoint
 from app.services.onec_customers import connection_settings
 
@@ -136,12 +144,14 @@ def catalog_match(row, by_number):
 def invoice_line(row, catalog, *, amount_in_usd=True):
     hit = catalog_match(row, catalog)
     code = str(hit.get("hs_code") or "").strip()
-    name = row.description
+    raw = row.description
+    name = shipping_description(raw)
     if not re.fullmatch(CONTENTS_PATTERN, name) or len(name) > 70:
-        name = (hit.get("english_name") or name).strip()
+        raw = (hit.get("english_name") or raw).strip()
+        name = shipping_description(raw)
     weight = row.weight_kg or Decimal(0)
     return Line(
-        part=row.part, description=name, qty=int(row.qty),
+        part=row.part, description=name if len(name) <= 70 else raw, qty=int(row.qty),
         cents=units(row.amount, 100) if amount_in_usd else 0,
         grams=units(weight * row.qty, 1000) if weight > 0 else 0,
         hs=code if re.fullmatch(HS_PATTERN, code) else "",

@@ -22,7 +22,7 @@ from app.api.auth import current_user
 from app.core.db import get_db
 from app.ems import api, invoices, koreapost, money, tracking
 from app.ems.documents import render
-from app.ems.parcel import ShippingOptions, errors, fields
+from app.ems.parcel import ShippingOptions, errors, fields, shipping_description
 from app.models import AuditEvent, EmsDocument, Setting, User
 
 
@@ -593,6 +593,40 @@ def test_a4_form_receipts_barcodes_and_preview(parcel, track):
         assert "PREVIEW" in strings and "44,000 원" not in strings
 
 
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("Piston&Pin & Ring", "Piston AND Pin AND Ring"),
+    ("Filter &amp; Seal", "Filter AND Seal"),
+    ('Clip "A"\\B: [L] – 2×3', "Clip A /B (L) - 2 X 3"),
+    ("Set+Cap; Qty=2", "Set PLUS Cap, Qty EQUALS 2"),
+    ("Filter\t#1\n50%", "Filter 1 50 PERCENT"),
+    ("Seal  (A-1/B), 3.2", "Seal  (A-1/B), 3.2"),
+])
+def test_shipping_description_at_invoice_load(parcel, raw, expected):
+    sender, p = parcel
+    row = invoices.Row(part="A-1", kind="MOBS", kind_name="", hs="", qty=1,
+                       origin="KR", weight_kg="0.1", amount=10, description=raw)
+    hit = dict(nomenclature_type="MOBS", english_name="Other", hs_code="012345")
+    line = invoices.invoice_line(row, {"A-1": [hit]})
+    assert line.description == shipping_description(expected) == expected
+    assert row.description == raw
+    row.description = "Деталь"
+    hit["english_name"] = raw
+    assert invoices.invoice_line(row, {"A-1": [hit]}) == line
+    p.items[0] = line
+    for service in ("31", "32"):
+        p.service = service
+        data = fields(p, sender, "ref")
+        assert data["contents"] == expected + ";Air filter"
+        assert data["mpid"] == "A-1;TEST-002"
+
+
+def test_expanded_description_does_not_break_invoice_load():
+    raw = "Clip" + "+" * 60
+    row = invoices.Row(part="A", kind="", kind_name="", hs="", qty=1,
+                       origin="KR", weight_kg="0.1", amount=10, description=raw)
+    assert invoices.invoice_line(row, {}).description == raw
+
+
 def test_catalog_no_cross_type_or_onec_fallback():
     row = invoices.Row(part="a", kind="RNKR", kind_name="", hs="123456", qty=4,
                        origin="kr", weight_kg=None, amount=20, description="Фильтр")
@@ -753,8 +787,10 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         assert rejected["state"] == "rejected"
         send.side_effect = None
         body["parcel"]["items"][0]["hs"] = "012345"
+        body["parcel"]["items"][0]["description"] = "Oil filter & cap"
         issued = submit(body).json()
         assert send.call_args.args[1].items[0].hs == "012345"
+        assert send.call_args.args[1].items[0].description == "Oil filter AND cap"
         assert issued["state"] == "saving" and issued["tracking"] == receipt["tracking"]
         assert issued["reference"] != rejected["reference"]
         assert issued["onec_sync"] == "pending" and sync.call_count == 1

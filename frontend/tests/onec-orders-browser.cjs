@@ -90,7 +90,7 @@ async function run() {
           sender: {name: "Test Sender", city: "Seoul", phone: "123456789"}, blocked: [],
           parcel: { recipient: {...recipient, phone:"1234567", email:"test@example.invalid"},
             gross: 1500, country: "AU", length: 10, width: 10, height: 10,
-            items: [{...lines[0], hs: "", cents: 0}], tax_id: "" } });
+            items: [{...lines[0], description: "GASKET & CAP & SEAL", hs: "", cents: 0}], tax_id: "" } });
       }
       if (p.startsWith("/api/ems/")) {
         emsCalls.push(p + url.search);
@@ -212,6 +212,15 @@ async function run() {
       const control = i ? button("Перевыпустить квитанцию FedEx") : fedexRegister;
       assert.ok(await control.isDisabled());
       await page.getByRole("radio", {name: i ? /Суммы уже в USD/ : /Пересчитать из RUB/}).check();
+      await text("В документах будет «GASKET AND CAP AND SEAL»").waitFor();
+      const description = page.getByLabel("Название позиции 1", {exact:true});
+      assert.equal(await description.inputValue(), "GASKET & CAP & SEAL");
+      await description.fill("A".repeat(66) + "&B");
+      assert.ok(await control.isDisabled());
+      await description.fill("&&");
+      assert.ok(await control.isDisabled());
+      await description.fill("GASKET & CAP & SEAL");
+      assert.ok(await control.isEnabled());
       assert.equal(await page.locator(".ems-lines tfoot td").last().innerText(), i ? "10.00 USD" : "0.10 USD");
       await (i ? button("Перевыпустить квитанцию FedEx") : fedexRegister).click();
       const request = button("Получить трек FedEx");
@@ -232,6 +241,7 @@ async function run() {
       assert.equal(sent.duties, duties);
       assert.equal(sent.confirm_reissue, !!i);
       assert.equal(sent.parcel.items[0].hs, "012345");
+      assert.equal(sent.parcel.items[0].description, "GASKET AND CAP AND SEAL");
       assert.equal(sent.reissue_of, i ? "fed-1" : undefined);
       await button("Перевыпустить квитанцию FedEx").waitFor();
     }
@@ -256,6 +266,7 @@ async function run() {
     await code.fill("123");
     assert.ok(await register.isDisabled());
     await code.fill("012345");
+    await page.getByLabel("Название позиции 5", {exact:true}).fill('Filter & "Seal"; [L] – 2×3');
     assert.ok(await register.isDisabled());
     await page.getByRole("radio", {name: /Суммы уже в USD/}).check();
     assert.ok(await register.isEnabled());
@@ -314,6 +325,8 @@ async function run() {
     assert.equal(submissions[0].parcel.category, "Merchandise");
     assert.equal(submissions[0].parcel.export_number, "AAA00000000001");
     assert.equal(submissions[0].parcel.service, "31");
+    assert.equal(submissions[0].parcel.items[4].description, "Filter AND Seal, (L) - 2 X 3");
+    assert.equal(submissions[0].parcel.items[4].part, "PART-5");
     await page.locator(".oc-register .oc-track").filter({hasText:"EG000000001KR"}).waitFor();
     await button("Повторить запись трека в 1С").click();
     await text("Трек в 1С").waitFor();

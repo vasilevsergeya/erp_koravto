@@ -6,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileText, PackageCheck, RefreshCw } from "lucide-react";
 import { api } from "./api";
 import {
-  AddressFields, checkGoods, countryText, InvoiceLines, usd, type Address, type Line, type Sender,
+  AddressFields, checkGoods, countryText, InvoiceLines, shippingItems, usd, type Address, type Line, type Sender,
   AmountSummary, type AmountMode, type Valuation,
 } from "./ShippingFields";
 import "./ems.css";
@@ -78,7 +78,8 @@ function Confirm({ order, parcel, previous, close, issue, amountMode }: {
         <Button variant="default" onClick={close}>Назад</Button>
         <Button color="violet" disabled={!service || !duties || !invoice || !agreed || needsEmail}
           onClick={() => issue({
-            service, duties, invoice, parcel, revision: order.revision, confirm: true, amount_mode: amountMode,
+            service, duties, invoice, parcel: { ...parcel, items: shippingItems(parcel.items) },
+            revision: order.revision, confirm: true, amount_mode: amountMode,
             confirm_mismatch: mismatch, reissue_of: previous?.id, confirm_reissue: !!previous,
           })}>Получить трек FedEx</Button>
       </Group>
