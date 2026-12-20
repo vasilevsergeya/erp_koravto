@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.api.inbox import writer
 from app.core.db import get_db
 from app.core.security import decrypt, encrypt
-from app.ems import invoices, regions
+from app.ems import invoices, regions, valuation
 from app.ems.api import DEMO, bucket, order_reference, settings, signature
 from app.ems.documents import render
 from app.fedex.model import FedexDocument as Doc
@@ -32,6 +32,7 @@ def source(db, ident):
     if ident == DEMO:
         raise HTTPException(422, "Для FedEx нужна расходная накладная 1С.")
     inv, p = invoices.load(db, ident)
+    amounts = valuation.options(inv)
     sender = settings(db).sender
     blocked = []
     if inv.closed or inv.returns:
@@ -41,6 +42,8 @@ def source(db, ident):
     result = dict(number=inv.number, channel=inv.channel, carrier=inv.carrier,
                   current_tracking=inv.tracking.strip(), sender=sender, blocked=blocked,
                   parcel=p.model_dump(include=set(Package.model_fields)))
+    if amounts:
+        result["valuation"] = amounts
     result["revision"] = signature(result)
     return result, p
 
@@ -100,7 +103,8 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         raise HTTPException(422, "Подтвердите перевыпуск квитанции.")
     info, original = source(db, ident)
     if info["revision"] != body.revision:
-        raise HTTPException(409, "Накладная или каталог изменились. Обновите данные.")
+        raise HTTPException(409, "Накладная, курс или каталог изменились. Обновите данные.")
+    original = valuation.selected(original, info.get("valuation"), body.amount_mode)
     p = body.parcel.as_parcel()
     if p.country != original.country:
         raise HTTPException(409, "Страна доставки должна совпадать с 1С.")
@@ -133,6 +137,8 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         number=info["number"], current_tracking=current, confirm_mismatch=body.confirm_mismatch,
         sender=sender.model_dump(), parcel=p.model_dump(), stamp=request["shipDateStamp"],
     )
+    if body.amount_mode:
+        snapshot.update(valuation=info["valuation"], amount_mode=body.amount_mode)
     # Commit the unique reservation BEFORE transport. A second click, stale tab, timeout
     # or crashed process cannot trigger another billable shipment.
     slot = signature(["fedex", str(ident), previous_id])

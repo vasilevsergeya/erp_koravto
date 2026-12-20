@@ -47,8 +47,8 @@ class Summary(BaseModel):
     client_code: str
     project: str
     amount: Decimal
-    currency: str
-    currency_name: str
+    currency: str = ""
+    currency_name: str = ""
     country: str
     country_name: str
     status: str
@@ -357,11 +357,9 @@ def delivery(order_id: UUID, db: DB) -> DeliveryEstimate:
     recipient = order.recipient
     quantity = sum(item.qty for item in order.items)
     value = sum(item.amount for item in order.items)
-    currency = next(
-        (code for code in (order.currency.strip().upper(), order.currency_name.strip().upper())
-         if len(code) == 3 and code.isascii() and code.isalpha()),
-        "",
-    )
+    # Only include a customs amount for a confirmed USD invoice. For other
+    # invoices request the transport rate without guessing the denomination.
+    currency = "USD" if order.currency.strip().upper() in {"840", "USD"} else ""
     parcel = {
         "country": country,
         "city": recipient.city.strip(),

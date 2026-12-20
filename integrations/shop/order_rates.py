@@ -136,8 +136,6 @@ def fedex(parcel, cfg, partner):
         missing.append("индекс")
     if country in ("US", "CA") and not re.fullmatch("[A-Z]{2}", region):
         missing.append("двухбуквенный код штата или провинции")
-    if not parcel["currency"]:
-        missing.append("валюта товаров")
     if not parcel["quantity"] or Decimal(parcel["value"]) <= 0:
         missing.append("количество и сумма товаров")
     if missing:
@@ -162,7 +160,9 @@ def fedex(parcel, cfg, partner):
         "requestedPackageLineItems": [{"groupPackageCount": 1, "weight": weight,
                                        "dimensions": {**dimensions, "units": "CM"}}],
     }
-    if country != origin["countryCode"]:
+    # A transport-only quote does not need a customs value. Never attach a
+    # currency to an amount whose denomination has not been confirmed.
+    if country != origin["countryCode"] and parcel.get("currency"):
         shipment["customsClearanceDetail"] = {"commodities": [{
             "description": "Automotive parts", "quantity": parcel["quantity"],
             "quantityUnits": "PCS", "weight": weight,

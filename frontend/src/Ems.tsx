@@ -22,7 +22,7 @@ import { api } from "./api";
 import { EmsFee, type PostalFee } from "./EmsFee";
 import {
   AddressFields, checkGoods, countryName, countryText, InvoiceLines, usd,
-  type Address, type Line, type Sender,
+  AmountSummary, type Address, type AmountMode, type Line, type Sender, type Valuation,
 } from "./ShippingFields";
 import "./ems.css";
 
@@ -52,6 +52,8 @@ type Match = {
   country: string;
 };
 type Invoice = {
+  valuation?: Valuation;
+  amountMode?: AmountMode;
   id: string;
   number: string;
   channel: string;
@@ -162,6 +164,7 @@ function ShippingDialog({ request, invoice, close, submit }: {
           В комплекте бланк EMS и Commercial Invoice. В инвойс и заявку Korea Post попадут
           все позиции ({invoice.parcel.items.length}) на сумму {usd(invoice.parcel.items.reduce((v, i) => v + i.cents, 0))}.
         </Text>
+        <AmountSummary info={invoice.valuation} mode={invoice.amountMode} />
         <Checkbox label="수출면장건 · Требуется экспортная декларация"
           checked={required} onChange={(e) => setRequired(e.currentTarget.checked)} />
         {standardExport && (demoExport ? (
@@ -320,7 +323,8 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
   };
   const p = invoice?.parcel;
   const items = p?.items ?? [];
-  const { itemsBlocked } = checkGoods(items, p?.gross ?? 0);
+  const itemsBlocked = checkGoods(items, p?.gross ?? 0).itemsBlocked ||
+    (!!invoice?.valuation && !invoice.amountMode);
   const live = cfg?.mode === "production";
   const addressId = invoice?.id;
   const country = p?.country;
@@ -353,7 +357,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
     (d.state === "requesting" || d.state === "uncertain"));
   const mismatch = live && invoice && !invoice.blocked.length && !waiting &&
     registered?.onec_sync !== "pending" && tracksDiffer(invoice, registered);
-  const update = (patch: Partial<Parcel>) => {
+  const update = (patch: Partial<Parcel>, amountMode = invoice?.amountMode) => {
     if (invoice) {
       const before = invoice.parcel;
       const parcel = { ...before, ...patch };
@@ -368,6 +372,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
       }
       setInvoice({
         ...invoice,
+        amountMode,
         region_source: source,
         parcel,
         issues: [],
@@ -396,7 +401,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
     const d = await api<Doc>(
       endpoint + "/invoices/" + invoice.id + "/documents",
       "POST",
-      { mode, parcel, revision: invoice.revision, confirm: true,
+      { mode, parcel, revision: invoice.revision, confirm: true, amount_mode: invoice.amountMode,
         ...(mode === "production" && tracksDiffer(invoice, previous) && { confirm_mismatch: true }),
         ...(previous && { reissue_of: previous.id, confirm_reissue: true }) },
     ).catch(async (err) => {
@@ -685,6 +690,8 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
                 В инвойс и Korea Post передаются все строки накладной. Сверьте HS-коды из ERP и заполните пропуски.
               </p>
               <InvoiceLines items={items} original={invoice.originalItems} gross={p.gross}
+                valuation={invoice.valuation} mode={invoice.amountMode}
+                choose={(mode, lines) => update({items: lines}, mode)}
                 carrier="EMS" editLine={editLine} />
               <p>
                 Отправитель ·{" "}
@@ -776,7 +783,7 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
               leftSection={<RefreshCw size={13} />}
               onClick={() => void run(async () => {
                 await recent(invoice?.id);
-                if (invoice && (waiting || registered)) {
+                if (invoice && (waiting || registered || invoice.valuation)) {
                   const fresh = await readInvoice(invoice.id);
                   if (fresh.revision !== invoice.revision) setInvoice(fresh);
                 }

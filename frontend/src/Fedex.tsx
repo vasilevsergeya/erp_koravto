@@ -7,6 +7,7 @@ import { FileText, PackageCheck, RefreshCw } from "lucide-react";
 import { api } from "./api";
 import {
   AddressFields, checkGoods, countryText, InvoiceLines, usd, type Address, type Line, type Sender,
+  AmountSummary, type AmountMode, type Valuation,
 } from "./ShippingFields";
 import "./ems.css";
 
@@ -15,6 +16,7 @@ type Parcel = {
   length: number; width: number; height: number; gross: number;
 };
 type Order = {
+  valuation?: Valuation;
   id: string; number: string; channel: string; carrier: string; revision: string;
   sender: Sender; parcel: Parcel; suggested: boolean; blocked: string[];
   services: Record<string, string>; current_tracking: string;
@@ -29,7 +31,8 @@ const state: Record<string, string> = {
   requesting: "Запрошено", uncertain: "Сверить с FedEx", rejected: "Отклонено",
 };
 
-function Confirm({ order, parcel, previous, close, issue }: {
+function Confirm({ order, parcel, previous, close, issue, amountMode }: {
+  amountMode?: AmountMode;
   order: Order; parcel: Parcel; previous?: Doc; close: () => void;
   issue: (params: object) => void;
 }) {
@@ -45,6 +48,7 @@ function Confirm({ order, parcel, previous, close, issue }: {
       <Text size="sm">Заказ {order.channel || order.number} · {parcel.recipient.name} · {countryText(parcel.country)}
         <br />1 место · {parcel.gross} г · {parcel.items.length} поз. · {usd(parcel.items.reduce((v, i) => v + i.cents, 0))}
       </Text>
+      <AmountSummary info={order.valuation} mode={amountMode} />
       <NativeSelect label="Услуга FedEx" value={service} onChange={e => setService(e.currentTarget.value)}
         data={[{ value: "", label: "Выберите услугу" },
           ...Object.entries(order.services).map(([value, label]) => ({ value, label }))]} />
@@ -74,7 +78,7 @@ function Confirm({ order, parcel, previous, close, issue }: {
         <Button variant="default" onClick={close}>Назад</Button>
         <Button color="violet" disabled={!service || !duties || !invoice || !agreed || needsEmail}
           onClick={() => issue({
-            service, duties, invoice, parcel, revision: order.revision, confirm: true,
+            service, duties, invoice, parcel, revision: order.revision, confirm: true, amount_mode: amountMode,
             confirm_mismatch: mismatch, reissue_of: previous?.id, confirm_reissue: !!previous,
           })}>Получить трек FedEx</Button>
       </Group>
@@ -85,7 +89,7 @@ function Confirm({ order, parcel, previous, close, issue }: {
 export function Fedex({ id }: { id: string }) {
   const queries = useQueryClient();
   const url = "/api/fedex/invoices/" + id;
-  const [changes, setChanges] = useState<Parcel>();
+  const [changes, setChanges] = useState<{ parcel: Parcel; amountMode?: AmountMode }>();
   const [confirm, setConfirm] = useState(false);
   const [revision, setRevision] = useState("");
   const options = { retry: false, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false };
@@ -114,13 +118,14 @@ export function Fedex({ id }: { id: string }) {
   const previous = docs.find(d => d.state === "ready" || d.state === "saving");
   const waiting = docs.some(d => ["requesting", "uncertain"].includes(d.state));
   const o = order.data;
-  const p = revision === o?.revision && changes ? changes : o?.parcel;
+  const edits = revision === o?.revision ? changes : undefined;
+  const p = edits?.parcel ?? o?.parcel;
   const busy = action.isPending || order.isFetching || history.isFetching;
-  const update = (patch: Partial<Parcel>) => {
+  const update = (patch: Partial<Parcel>, amountMode = edits?.amountMode) => {
     if (!o || !p) return;
     action.reset();
     setRevision(o.revision);
-    setChanges({ ...p, ...patch });
+    setChanges({ parcel: { ...p, ...patch }, amountMode });
   };
   return <section className="ems-panel surface">
     <Group justify="space-between">
@@ -198,18 +203,22 @@ export function Fedex({ id }: { id: string }) {
         <h3>Товары для FedEx и Commercial Invoice</h3>
         <p>Проверьте названия и HS-коды из каталога ERP. Заполните недостающие данные.</p>
         <InvoiceLines items={p.items} original={o.parcel.items} gross={p.gross} carrier="FedEx"
+          valuation={o.valuation} mode={edits?.amountMode}
+          choose={(mode, lines) => update({ items: lines }, mode)}
           editLine={(index, patch) => update({items: p.items.map((row, i) => i === index ? {...row, ...patch} : row)})} />
         {o.blocked.length > 0 && <Alert color="orange" mb="sm">{o.blocked.join(" ")}</Alert>}
         {previous && (previous.state === "saving" || previous.onec_sync === "pending") &&
           <p>Перевыпуск будет доступен после сохранения PDF в S3 и завершения записи трека в 1С.</p>}
         <Button color="violet" leftSection={<PackageCheck size={16} />}
           disabled={busy || !history.isSuccess || !order.isSuccess || waiting || !!o.blocked.length ||
+            (!!o.valuation && !edits?.amountMode) ||
             previous?.state === "saving" || previous?.onec_sync === "pending" || checkGoods(p.items, p.gross).itemsBlocked}
           onClick={() => setConfirm(true)}>
           {previous ? "Перевыпустить квитанцию FedEx" : "Оформить FedEx с трек-номером"}
         </Button>
       </div>
       {confirm && <Confirm order={o} parcel={p} previous={previous} close={() => setConfirm(false)}
+        amountMode={edits?.amountMode}
         issue={body => { setConfirm(false); action.mutate({route: url + "/documents", body}); }} />}
     </fieldset>}
   </section>;

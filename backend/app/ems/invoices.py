@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from pydantic import Field
 
 from app.api.nomenclature import connection
+from app.ems import valuation
 from app.ems.parcel import CONTENTS_PATTERN, HS_PATTERN, Address, Input, Line, Parcel
 from app.integrations.onec import OneCError, customer_endpoint
 from app.services.onec_customers import connection_settings
@@ -37,7 +38,7 @@ class Invoice(Input):
     tracking: str
     closed: bool
     returns: bool
-    currency: str
+    currency: str = ""
     country: str
     weight_kg: Decimal | None = None
     length: int
@@ -132,7 +133,7 @@ def catalog_match(row, by_number):
     return matches[0] if len(matches) == 1 else {}
 
 
-def invoice_line(row, catalog):
+def invoice_line(row, catalog, *, amount_in_usd=True):
     hit = catalog_match(row, catalog)
     code = str(hit.get("hs_code") or "").strip()
     name = row.description
@@ -140,7 +141,8 @@ def invoice_line(row, catalog):
         name = (hit.get("english_name") or name).strip()
     weight = row.weight_kg or Decimal(0)
     return Line(
-        part=row.part, description=name, qty=int(row.qty), cents=units(row.amount, 100),
+        part=row.part, description=name, qty=int(row.qty),
+        cents=units(row.amount, 100) if amount_in_usd else 0,
         grams=units(weight * row.qty, 1000) if weight > 0 else 0,
         hs=code if re.fullmatch(HS_PATTERN, code) else "",
         origin=row.origin.upper(),
@@ -149,16 +151,14 @@ def invoice_line(row, catalog):
 
 def load(db, ident):
     inv = request(db, ident=ident)
-    if inv.currency.upper() not in ("840", "USD"):
-        raise HTTPException(
-            422, "Валюта накладной не USD. Для декларации нужна стоимость товаров в USD."
-        )
     if any(line.qty <= 0 or line.qty != int(line.qty) or line.amount < 0 for line in inv.items):
         raise HTTPException(
             422, "В 1С есть строка с дробным или нулевым количеством либо отрицательной суммой."
         )
     catalog = catalog_rows(inv.items)
-    lines = [invoice_line(row, catalog) for row in inv.items]
+    # Non-USD goods are priced only after the manager confirms the denomination.
+    amount_in_usd = valuation.code(inv.currency) == "USD"
+    lines = [invoice_line(row, catalog, amount_in_usd=amount_in_usd) for row in inv.items]
     parcel = Parcel(
         service="32" if "premium" in inv.carrier.lower() else "31",
         country=inv.country.upper(),

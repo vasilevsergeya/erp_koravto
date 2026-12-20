@@ -102,3 +102,14 @@ class OrderRates(unittest.TestCase):
         self.assertEqual(shipment["totalPackageCount"], 1)
         self.assertEqual(shipment["requestedPackageLineItems"][0]["weight"]["value"], 1.25)
         self.assertEqual(shipment["customsClearanceDetail"]["commodities"][0]["quantity"], 2)
+        self.assertEqual(shipment["customsClearanceDetail"]["commodities"][0]["customsValue"],
+                         {"amount": 20.0, "currency": "USD"})
+
+        # A freight-only rate request must still reach the quote endpoint.
+        post.reset_mock()
+        self.assertEqual(rates.fedex(dict(PARCEL, currency=""), cfg, CFG["partner"]), rows)
+        post.assert_called_once()
+        self.assertTrue(post.call_args.args[0].endswith("/rate/v1/rates/quotes"))
+        quick = post.call_args.kwargs["json"]["requestedShipment"]
+        self.assertNotIn("customsClearanceDetail", quick)
+        self.assertEqual(quick["requestedPackageLineItems"], shipment["requestedPackageLineItems"])

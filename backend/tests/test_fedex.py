@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import sessionmaker
@@ -78,7 +78,7 @@ def case(monkeypatch):
     user = SimpleNamespace(role="manager", id=str(uuid4()))
     app.dependency_overrides[current_user] = lambda: user
     sender, p = ems.example()
-    inv = SimpleNamespace(number="INV-TEST", channel="TEST", tracking="", carrier="FedEx",
+    inv = SimpleNamespace(number="INV-TEST", channel="TEST", tracking="", carrier="FedEx", currency="840",
                           closed=False, returns=False)
     monkeypatch.setattr(api.invoices, "load", lambda db, ident: (inv, p))
     monkeypatch.setattr(api, "settings", lambda db: SimpleNamespace(sender=sender))

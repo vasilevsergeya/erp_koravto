@@ -1,4 +1,4 @@
-import { Alert, TextInput } from "@mantine/core";
+import { Alert, Radio, Stack, TextInput } from "@mantine/core";
 
 export type Address = {
   name: string;
@@ -36,6 +36,24 @@ const labels: Record<keyof Sender, string> = {
   mobile: "Мобильный",
 };
 export const usd = (cents: number) => (cents / 100).toFixed(2) + " USD";
+
+export type AmountMode = "already_usd" | "convert";
+export type Valuation = {
+  currency: string; total: string; source: string[];
+  as_of?: string; per_usd?: string; convert?: number[] | null; already_usd: number[] | null;
+};
+
+const sumUsd = (amounts: number[]) => usd(amounts.reduce((sum, value) => sum + value, 0));
+const rateDate = (day?: string) => day?.split("-").reverse().join(".");
+
+export function AmountSummary({ info, mode }: { info?: Valuation; mode?: AmountMode }) {
+  if (!info || !mode) return null;
+  return <Alert color="blue">
+    {mode === "convert"
+      ? <>В 1С указано {info.total} {info.currency}. Курс на {rateDate(info.as_of)} · 1 USD = {info.per_usd} {info.currency}.</>
+      : <>Суммы строк уже в USD. Пересчёта по валюте 1С ({info.currency}) не будет.</>}
+  </Alert>;
+}
 
 export function AddressFields<T extends Address>({
   value,
@@ -77,16 +95,38 @@ export function checkGoods(items: Line[], gross: number) {
   return { net, invalidRows, itemsBlocked };
 }
 
-export function InvoiceLines({ items, original, gross, carrier, editLine }: {
+export function InvoiceLines({ items, original, gross, carrier, editLine, valuation, mode, choose }: {
   items: Line[];
   original: Line[];
   gross: number;
   carrier: "EMS" | "FedEx";
   editLine: (index: number, patch: Partial<Line>) => void;
+  valuation?: Valuation;
+  mode?: AmountMode;
+  choose: (mode: AmountMode, items: Line[]) => void;
 }) {
   const { net, invalidRows, itemsBlocked } = checkGoods(items, gross);
+  const pending = !!valuation && !mode;
   return (
     <>
+      {valuation && <Alert color="blue" mb="sm" title="Стоимость товаров для инвойса">
+        <Radio.Group label={`Сумма строк в 1С · ${valuation.total} · валюта ${valuation.currency}`}
+          value={mode ?? ""} onChange={(v) => {
+            const selected = v as AmountMode;
+            const cents = valuation[selected];
+            if (cents) choose(selected, items.map((item, i) => ({...item, cents: cents[i]})));
+          }}>
+          <Stack gap="xs" mt="xs">
+            {valuation.convert ? <Radio value="convert"
+              label={`Пересчитать из ${valuation.currency} в USD · ${sumUsd(valuation.convert)}`}
+              description={`1 USD = ${valuation.per_usd} ${valuation.currency} · Frankfurter · ${rateDate(valuation.as_of)}`} />
+              : <span>Пересчёт в USD недоступен. Проверьте валюту, курс и суммы строк.</span>}
+            {valuation.already_usd && <Radio value="already_usd"
+              label={`Суммы уже в USD · ${sumUsd(valuation.already_usd)}`}
+              description="Выберите, только если цены в накладной фактически указаны в долларах." />}
+          </Stack>
+        </Radio.Group>
+      </Alert>}
       <div className="ems-scroll">
         <table className="ems-lines">
           <thead>
@@ -127,7 +167,9 @@ export function InvoiceLines({ items, original, gross, carrier, editLine }: {
                     description={countryName(row.origin)} error={!countryName(row.origin)}
                     onChange={e => editLine(i, { origin: e.currentTarget.value.toUpperCase() })} />
                 )}</td>
-                <td>{usd(row.cents)}</td>
+                <td>{!pending && usd(row.cents)}
+                  {valuation && <div><small>1С · {valuation.source[i]}</small></div>}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -137,7 +179,7 @@ export function InvoiceLines({ items, original, gross, carrier, editLine }: {
               <td>{items.reduce((v, r) => v + r.qty, 0)}</td>
               <td>{net}</td>
               <td colSpan={2}>Брутто · {gross} г</td>
-              <td>{usd(items.reduce((v, r) => v + r.cents, 0))}</td>
+              <td>{pending ? "—" : usd(items.reduce((v, r) => v + r.cents, 0))}</td>
             </tr>
           </tfoot>
         </table>

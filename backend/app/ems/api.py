@@ -21,7 +21,7 @@ from app.core.config import config
 from app.core.db import get_db
 from app.core.security import decrypt, encrypt
 from app.core.settings import direct_secret, put_setting
-from app.ems import invoices, koreapost, money, regions, registration_mode
+from app.ems import invoices, koreapost, money, regions, registration_mode, valuation
 from app.ems.documents import render
 from app.ems.parcel import Address, Input, Line, Parcel, Sender, ShippingOptions, errors
 from app.ems.tracking import check_replacement, confirmed_track, sync_tracking
@@ -188,6 +188,7 @@ def order(db, ident):
             demo=True,
         )
     inv, p = invoices.load(db, ident)
+    amounts = valuation.options(inv)
     blocked = []
     if inv.closed:
         blocked.append("Накладная в 1С закрыта.")
@@ -207,6 +208,7 @@ def order(db, ident):
         parcel=p,
         blocked=blocked,
         demo=False,
+        **({"valuation": amounts} if amounts else {}),
     )
 
 
@@ -251,11 +253,12 @@ def invoice(ident: UUID, db: DB, user=Depends(writer)):
         id=ident,
         region_source=origin,
         revision=revision,
-        issues=errors(result["parcel"], result["sender"]),
+        issues=errors(result["parcel"], result["sender"], pending_amounts="valuation" in result),
     )
 
 
 class Issue(Input):
+    amount_mode: valuation.Mode | None = None
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     mode: Literal["preview", "dev", "production"]
     parcel: Parcel
@@ -357,11 +360,11 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         raise HTTPException(422, "Подтвердите перевыпуск с новым треком без отмены старой заявки.")
     source = order(db, ident)
     if signature(source) != body.revision:
-        raise HTTPException(409, "Данные 1С, каталога или отправителя изменились. Откройте накладную заново.")
+        raise HTTPException(409, "Данные накладной или курс изменились. Откройте накладную заново.")
     current_tracking = source.get("current_tracking", "")
     if not production and (body.confirm_mismatch or (register and current_tracking)):
         raise HTTPException(409, "Заменять трек можно только при рабочем оформлении EMS.")
-    original = source["parcel"]
+    original = valuation.selected(source["parcel"], source.get("valuation"), body.amount_mode)
     p = body.parcel
     invoices.check_lines(p, original)
     sender = source["sender"]
@@ -378,6 +381,8 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         itemized=True, product_ids=True, number=source["number"],
         sender=sender.model_dump(), parcel=p.model_dump()
     )
+    if body.amount_mode:
+        data.update(valuation=source["valuation"], amount_mode=body.amount_mode)
     record_id = uid()
     reference = order_reference(record_id)
     # Changing dimensions, service, address or credentials cannot bypass the lock.
@@ -531,6 +536,8 @@ def regenerate(
     invoice_id = UUID(previous.invoice_id)
     before = saved_parcel(decrypt(previous.snapshot, previous.id))
     source = order(db, invoice_id)
+    if source.get("valuation"):
+        raise HTTPException(409, "Откройте накладную заново и проверьте суммы в USD.")
     p = source["parcel"].model_copy(update=options.model_dump() if options else before.options())
     # A missing region was sometimes supplied by the manager. Keep it only
     # while the destination is unchanged. 1C wins when it supplies a region.

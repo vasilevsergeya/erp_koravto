@@ -22,4 +22,5 @@ Pillow>=13,<14
 pillow-heif>=1.4,<2
 reportlab==4.4.9
 iso3166==2.1.1
+iso4217==1.16.20260101
 xlsxwriter==3.2.5

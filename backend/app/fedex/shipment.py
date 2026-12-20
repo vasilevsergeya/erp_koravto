@@ -12,6 +12,7 @@ from iso3166 import countries_by_alpha2
 from pydantic import Field
 
 from app.ems.parcel import Address, Input, Line, Parcel, Sender, check, goods_errors
+from app.ems.valuation import Mode
 from app.models import now
 
 SERVICES = {
@@ -36,6 +37,7 @@ class Package(Input):
 
 
 class Issue(Input):
+    amount_mode: Mode | None = None
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     parcel: Package
     service: str

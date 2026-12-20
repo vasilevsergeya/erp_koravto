@@ -368,10 +368,34 @@ def test_quote_rereads_header_after_missing_values_and_sends_only_totals(client)
         assert read.call_count == 2 and read.call_args.args[1] == {"id": order["id"]}
         provider.assert_called_once_with("order-rates", {
             "country": "DE", "city": "", "region": "", "postal": "", "kg": "1.25",
-            "cm": ["20", "15", "10"], "value": "6.00", "quantity": 4, "currency": "EUR",
+            "cm": ["20", "15", "10"], "value": "6.00", "quantity": 4, "currency": "",
         })
         provider.return_value = [{"amount": "bad"}]
         assert client.post(path).status_code == 503
+
+
+@pytest.mark.parametrize("code,label", [
+    ("643", "руб."), ("410", "₩"), ("840", "USD"), ("", ""), ("LOCAL", "у.е."),
+])
+def test_quote_is_independent_of_invoice_currency(client, code, label):
+    order = detail()
+    order.update(currency=code, currency_name=label, country="AU", weight_kg="1.25",
+                 length=20, width=15, height=10)
+    order["recipient"].update(city="Sydney", postal="2000")
+    order["items"] = [dict(order["items"][0], qty=2, amount="10.25")]
+    rates = [{"name": "FedEx", "amount": "35", "currency": "USD"}]
+    with patch.object(orders, "fetch", return_value=order), patch(
+        "app.shop.orders.provider", return_value=rates
+    ) as provider:
+        result = client.post(f"{url}/{order['id']}/delivery", json={"currency": "EUR", "value": "1"})
+    assert result.status_code == 200
+    data = result.json()
+    assert data["order"]["currency"] == code and data["order"]["currency_name"] == label
+    assert data["options"][0]["amount"] == "35"
+    parcel = provider.call_args.args[1]
+    assert parcel["quantity"] == 2
+    assert parcel["currency"] == ("USD" if code == "840" else "")
+    assert "client" not in parcel and "recipient" not in parcel
 
 
 def test_receipts_and_hidden_buyer_contacts(client):

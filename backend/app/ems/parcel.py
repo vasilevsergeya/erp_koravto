@@ -106,7 +106,7 @@ def check(problems, value, label, size, pattern=r"[a-zA-Z0-9 .,/()\-]+"):
         problems.append(f"{label} (проверьте формат, до {size} знаков)")
 
 
-def errors(p: Parcel, sender: Sender) -> list[str]:
+def errors(p: Parcel, sender: Sender, *, pending_amounts: bool = False) -> list[str]:
     """Never infer country of manufacture or use the catalog's retail price."""
     problems = []
 
@@ -150,10 +150,10 @@ def errors(p: Parcel, sender: Sender) -> list[str]:
         check(problems, p.tax_id, "Налоговый номер", 25)
     if p.service == "31" and p.export_required and not p.export_number:
         problems.append("Для передачи в EMS укажите номер экспортной декларации")
-    return problems + goods_errors(p, "EMS")
+    return problems + goods_errors(p, "EMS", pending_amounts=pending_amounts)
 
 
-def goods_errors(p: Parcel, carrier: str) -> list[str]:
+def goods_errors(p: Parcel, carrier: str, *, pending_amounts: bool = False) -> list[str]:
     problems = []
     if not all([p.length, p.width, p.height]):
         problems.append("Размеры коробки в см")
@@ -163,7 +163,7 @@ def goods_errors(p: Parcel, carrier: str) -> list[str]:
         problems.append("Суммарный вес нетто больше веса посылки. Сверьте вес в 1С.")
     if not 1 <= len(p.items) <= MAX_ITEMS:
         problems.append(f"Для {carrier} нужно от 1 до {MAX_ITEMS} позиций. Проверьте накладную в 1С.")
-    if not p.total:
+    if not p.total and not pending_amounts:
         problems.append("Проверьте сумму накладной в USD")
     for pos, item in enumerate(p.items, 1):
         prefix = f"Строка {pos} · "

@@ -32,6 +32,11 @@ async function run() {
     hs: n === 4 ? "" : "842123", origin: n === 4 ? "" : "KR", grams: n === 4 ? 0 : n ? 75 : 150,
   }));
   const fedexDocs = [], fedexRequests = [];
+  const nonDollar = costs => ({
+    currency: "RUB", total: String(costs.reduce((sum, v) => sum + v / 100, 0)),
+    as_of: "2026-01-15", per_usd: "100", already_usd: costs,
+    source: costs.map(c => String(c / 100)), convert: costs.map(c => c / 100),
+  });
   let detailReads = 0;
   let failed = false, lastParams;
   page.on("pageerror", e => errors.push(e.message));
@@ -80,11 +85,12 @@ async function run() {
         }
         if (p.endsWith("/documents")) return send(fedexDocs);
         return send({ ...sample, carrier: "FedEx", current_tracking: fedexDocs[0]?.tracking || "",
+          valuation: nonDollar([1000]),
           services: {INTERNATIONAL_ECONOMY: "FedEx International Economy"}, revision: "sample",
           sender: {name: "Test Sender", city: "Seoul", phone: "123456789"}, blocked: [],
           parcel: { recipient: {...recipient, phone:"1234567", email:"test@example.invalid"},
             gross: 1500, country: "AU", length: 10, width: 10, height: 10,
-            items: [{...lines[0], hs: ""}], tax_id: "" } });
+            items: [{...lines[0], hs: "", cents: 0}], tax_id: "" } });
       }
       if (p.startsWith("/api/ems/")) {
         emsCalls.push(p + url.search);
@@ -125,6 +131,7 @@ async function run() {
           return send(documents[0]);
         }
         return send({ ...rows[25], current_tracking: rows[25].tracking || "",
+          valuation: !documents.length && !rows[25].tracking ? nonDollar(lines.map(l => l.cents)) : undefined,
           sender: {}, blocked: [], issues: [], revision: "sample", region_source: "geonames",
           parcel: { recipient, gross: 1500, country: "AU", items: lines, service: "31", tax_id: "" } });
       }
@@ -202,6 +209,10 @@ async function run() {
     assert.ok(await fedexRegister.isDisabled());
     for (const [i, duties, mode] of [[0,"DDP","ETD"], [1,"DDU","MANUAL"]]) {
       await page.getByLabel("HS-код позиции 1", {exact:true}).fill("012345");
+      const control = i ? button("Перевыпустить квитанцию FedEx") : fedexRegister;
+      assert.ok(await control.isDisabled());
+      await page.getByRole("radio", {name: i ? /Суммы уже в USD/ : /Пересчитать из RUB/}).check();
+      assert.equal(await page.locator(".ems-lines tfoot td").last().innerText(), i ? "10.00 USD" : "0.10 USD");
       await (i ? button("Перевыпустить квитанцию FedEx") : fedexRegister).click();
       const request = button("Получить трек FedEx");
       assert.ok(await request.isDisabled());
@@ -215,6 +226,8 @@ async function run() {
       await page.locator('a[href="/api/fedex/documents/fed-' + (i+1) + '/label.pdf"]').waitFor();
       await page.locator('a[href="/api/fedex/documents/fed-' + (i+1) + '/invoice.pdf"]').waitFor();
       const sent = fedexRequests[i];
+      assert.equal(sent.amount_mode, i ? "already_usd" : "convert");
+      assert.equal(sent.parcel.items[0].cents, i ? 1000 : 10);
       assert.equal(sent.invoice, mode);
       assert.equal(sent.duties, duties);
       assert.equal(sent.confirm_reissue, !!i);
@@ -243,6 +256,8 @@ async function run() {
     await code.fill("123");
     assert.ok(await register.isDisabled());
     await code.fill("012345");
+    assert.ok(await register.isDisabled());
+    await page.getByRole("radio", {name: /Суммы уже в USD/}).check();
     assert.ok(await register.isEnabled());
     const region = page.getByLabel("Регион (Province code)", {exact:true});
     const zip = page.getByLabel("Индекс", {exact:true});
@@ -292,6 +307,7 @@ async function run() {
     await text("Бланк EMS · A4").waitFor();
     assert.equal(await button("Перегенерировать").count(), 0);
     assert.equal(submissions[0].mode, "production");
+    assert.equal(submissions[0].amount_mode, "already_usd");
     const replace = button("Перевыпустить квитанцию");
     assert.ok(await replace.isDisabled());
     assert.ok(submissions[0].confirm);
