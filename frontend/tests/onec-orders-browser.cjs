@@ -21,6 +21,8 @@ const mail = {id: "mail-1", channel: "email", label: "First mailbox"};
 rows[0].linked_dialogs = [chat, mail];
 rows[26].linked_dialogs = [mail, {...mail, id: "mail-2", label: "Second mailbox"}];
 rows[27].linked_dialogs = [chat];
+rows[56].tracking = "EG123450067KR";
+rows[57].tracking = "000987654321";
 
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
@@ -55,7 +57,8 @@ async function run() {
         lastParams = q;
         const field = (r, key) => key === "amount" ? Number(r.amount) : key === "country" ? r.country_name
           : key === "order" ? r.channel : r[key];
-        const filtered = rows.filter(r => r.number.includes(q.get("q") || "") &&
+        const search = q.get("q") || "";
+        const filtered = rows.filter(r => (r.number.includes(search) || r.tracking?.includes(search)) &&
           (!q.has("date_from") || r.date.slice(0, 10) >= q.get("date_from")) &&
           (!q.has("date_to") || r.date.slice(0, 10) <= q.get("date_to")) &&
           ["country", "project", "status"].every(key => !q.has(key) || field(r, key) === q.get(key)));
@@ -544,6 +547,18 @@ async function run() {
     await text("1–25 из 60").waitFor();
     await page.getByLabel("Заказов на странице").selectOption("50");
     await text("1–50 из 60").waitFor();
+    const search = page.getByLabel("Поиск заказов");
+    assert.match(await search.getAttribute("placeholder"), /трек-номер/);
+    await page.locator(".oc-pager").getByText("2", { exact: true }).click();
+    await text("51–60 из 60").waitFor();
+    for (const [term, i] of [[rows[56].tracking, 56], [rows[57].tracking, 57], ["450067", 56]]) {
+      await search.fill(" " + term + " ");
+      await search.press("Enter");
+      await text("1–1 из 1").waitFor();
+      await rowFor(i).locator(".oc-track").getByText(rows[i].tracking, {exact: true}).waitFor();
+      assert.equal(lastParams.get("q"), term);
+      assert.equal(lastParams.get("page"), "1");
+    }
     await page.getByLabel("Поиск заказов").fill("1059");
     await button("Найти").click();
     await text("1–1 из 1").waitFor();

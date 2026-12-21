@@ -541,7 +541,8 @@ export function OnecOrders() {
           setPage(1);
           setSearch(input.trim());
         }}>
-          <TextInput size="sm" placeholder="Номер, клиент или код" title="Номер заказа или накладной, имя или код клиента" aria-label="Поиск заказов"
+          <TextInput size="sm" placeholder="Заказ, трек-номер, клиент или код"
+            title="Номер заказа или накладной, трек-номер или его часть, имя или код клиента" aria-label="Поиск заказов"
             maxLength={100} value={input} onChange={(e) => setInput(e.currentTarget.value)}
             leftSection={<Search size={16} />}
             rightSection={(input || search) && <ActionIcon variant="subtle" color="gray" aria-label="Сбросить поиск" onClick={resetSearch}><X size={15} /></ActionIcon>}
