@@ -299,7 +299,8 @@ def render(
         number = invoice_number if fedex_terms and invoice_number else track or reference.split()[-1]
         label(540, 45, service + "     /     Invoice No. " + number, 10, True, INK, 230, True)
         label(540, 60, f"{stamp}     /     {page + 1} of {pages}", 9, False, INK, 230, True)
-        label(0, 80, "Reference   " + reference, 10, True, INK, 270)
+        shipment_id = f"AWB {track}" if fedex_terms else "Reference   " + reference
+        label(0, 80, shipment_id, 10, True, INK, 270)
         if p.tax_id:
             label(540, 80, "Tax ID   " + p.tax_id, 9, False, INK, 240, True)
         address(0, 94, sender, True)

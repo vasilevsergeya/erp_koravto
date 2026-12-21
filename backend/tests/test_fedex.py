@@ -176,6 +176,9 @@ def test_issue(case, duties, payer, mode):
     route, packet = case.provider.call_args.args
     assert route == "fedex-ship" and packet["reference"] == doc["reference"]
     req = packet["shipment"]
+    assert req["requestedPackageLineItems"][0]["customerReferences"] == [
+        {"customerReferenceType": "CUSTOMER_REFERENCE", "value": doc["reference"]}
+    ]
     customs = req["customsClearanceDetail"]
     terms = "DDP" if payer == "SENDER" else "DAP"
     assert doc["duties"] == customs["commercialInvoice"]["termsOfSale"] == terms
@@ -402,6 +405,8 @@ def test_manual_invoice_prints_all_ids_and_exporter(case, monkeypatch):
     body = case.body() | {"invoice": "MANUAL", "duties": "DAP"}
     result = case.client.post(case.url, json=body).json()
     assert result["has_invoice"] and result["state"] == "ready"
+    assert labels.count(f"AWB {TRACK}") == 1
+    assert all("Reference" not in label and result["reference"] not in label for label in labels)
     assert "Shipper/Exporter" in labels
     assert "Test Export Co, REG NO: 000-00-00000" in labels
     assert "TEL: +82 32 000 0000" in labels

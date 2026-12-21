@@ -219,7 +219,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     notices = []
     if body.invoice == "MANUAL":
         try:
-            manual = render(p, sender, f"{ref} / AWB {track}", request["shipDateStamp"], {"tracking": track},
+            manual = render(p, sender, ref, request["shipDateStamp"], {"tracking": track},
                             invoice_number=info["invoice_number"], fedex_products=info["product_ids"],
                             production=True, postpaid=False, fedex_terms=body.incoterms,
                             fedex_registration=sender.registration)
