@@ -76,6 +76,16 @@ def search(body: Search, db: DB, user=Depends(writer)):
     return invoices.request(db, number=body.number)
 
 
+def rejected_hs(record):
+    # Historical records contain the sanitized error only. ERR-223 alone
+    # has other meanings. Only match the specific, carrier-confirmed HS hint.
+    if record.state == "rejected":
+        match = re.search(r"\bERR-223\. Проверьте HS-код ([0-9]{6,10})\b", record.error or "")
+        if match:
+            return match[1]
+    return None
+
+
 def describe(record):
     return {
         "id": record.id,
@@ -90,6 +100,7 @@ def describe(record):
         "onec_sync": record.receipt.get("onec_sync", ""),
         "reference": order_reference(record.id) if record.mode == "production" else "",
         "error": record.error,
+        "rejected_hs": rejected_hs(record),
         "printable": record.state in ("saving", "ready"),
     }
 

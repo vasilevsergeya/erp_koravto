@@ -94,6 +94,7 @@ type Doc = PostalFee & {
   tracking: string;
   mode: string;
   error: string;
+  rejected_hs?: string | null;
   printable: boolean;
   issues?: string[];
 };
@@ -163,6 +164,9 @@ function ShippingDialog({ request, invoice, close, submit }: {
         <Text size="sm">
           В комплекте бланк EMS и Commercial Invoice. В инвойс и заявку Korea Post попадут
           все позиции ({invoice.parcel.items.length}) на сумму {usd(invoice.parcel.items.reduce((v, i) => v + i.cents, 0))}.
+        </Text>
+        <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+          HS-коды по порядку строк · {invoice.parcel.items.map(item => item.hs).join(", ")}
         </Text>
         <AmountSummary info={invoice.valuation} mode={invoice.amountMode} />
         <Checkbox label="수출면장건 · Требуется экспортная декларация"
@@ -328,6 +332,10 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
   const live = cfg?.mode === "production";
   const addressId = invoice?.id;
   const country = p?.country;
+  const rejectedHs = new Set(docs.flatMap(d =>
+    d.invoice_id === addressId && d.mode === cfg?.mode && d.country === country &&
+    d.state === "rejected" && d.rejected_hs ? [d.rejected_hs] : []
+  ));
   const postal = p?.recipient.postal;
   const pending = invoice?.region_source === "pending";
   useEffect(() => {
@@ -692,7 +700,13 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
               <InvoiceLines items={items} original={invoice.originalItems} gross={p.gross}
                 valuation={invoice.valuation} mode={invoice.amountMode}
                 choose={(mode, lines) => update({items: lines}, mode)}
-                carrier="EMS" editLine={editLine} />
+                carrier="EMS" editLine={editLine} rejectedHs={rejectedHs} />
+              {rejectedHs.size > 0 && <Alert color="orange" title="Korea Post уже отклоняла заявки по этой накладной">
+                В ответах ERR-223 указаны HS-коды {Array.from(rejectedHs).join(", ")}.
+                {" "}Сверьте полный код товара в разделе «상품(HSCODE)검색» на{" "}
+                <a href="https://ems.epost.go.kr/front.EmsApply1100c.postal" target="_blank" rel="noreferrer">сайте Korea Post</a>.
+                {" "}Введите его целиком в строке товара. ERP передаёт все цифры без изменений.
+              </Alert>}
               <p>
                 Отправитель ·{" "}
                 {[

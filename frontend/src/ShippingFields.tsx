@@ -120,21 +120,23 @@ export function checkGoods(items: Line[], gross: number) {
     nameError(shippingDescription(row.description)) || !validHs(row.hs) || !row.grams || !row.origin || !countryName(row.origin)
       ? i + 1 : 0
   )).filter(Boolean);
-  const itemsBlocked = !items.length || items.length > 30 || !!invalidRows.length || net > gross;
-  return { net, invalidRows, itemsBlocked };
+  const itemsBlocked = !items.length || items.length > 30 || !!invalidRows.length || !(gross > 0);
+  const weightMismatch = gross > 0 && items.length > 0 && items.every(row => row.grams > 0) && net !== gross;
+  return { net, invalidRows, itemsBlocked, weightMismatch };
 }
 
-export function InvoiceLines({ items, original, gross, carrier, editLine, valuation, mode, choose }: {
+export function InvoiceLines({ items, original, gross, carrier, editLine, valuation, mode, choose, rejectedHs }: {
   items: Line[];
   original: Line[];
   gross: number;
   carrier: "EMS" | "FedEx";
+  rejectedHs?: ReadonlySet<string>;
   editLine: (index: number, patch: Partial<Line>) => void;
   valuation?: Valuation;
   mode?: AmountMode;
   choose: (mode: AmountMode, items: Line[]) => void;
 }) {
-  const { net, invalidRows, itemsBlocked } = checkGoods(items, gross);
+  const { net, invalidRows, itemsBlocked, weightMismatch } = checkGoods(items, gross);
   const pending = !!valuation && !mode;
   return (
     <>
@@ -187,6 +189,7 @@ export function InvoiceLines({ items, original, gross, carrier, editLine, valuat
                 <td>
                   <TextInput size="xs" aria-label={`HS-код позиции ${i+1}`} inputMode="numeric"
                     autoComplete="off" placeholder="6–10 цифр" value={row.hs}
+                    description={rejectedHs?.has(row.hs) ? "Был отказ EMS" : undefined}
                     error={!validHs(row.hs) && (row.hs ? "6–10 цифр" : "Укажите код")}
                     onChange={e => editLine(i, { hs: e.currentTarget.value.trim() })} />
                 </td>
@@ -213,10 +216,14 @@ export function InvoiceLines({ items, original, gross, carrier, editLine, valuat
           </tfoot>
         </table>
       </div>
+      {weightMismatch && <Alert color="orange" mt="xs" title="Вес посылки отличается от веса товаров">
+        Посылка весит {gross} г, товары — {net} г. Посылка {gross > net ? "тяжелее" : "легче"} на {Math.abs(gross - net)} г.
+        {" "}Оформление доступно без изменения веса.
+      </Alert>}
       <p>Вес нетто указан за всю строку. Исправления относятся только к этому комплекту документов.</p>
       {itemsBlocked && <Alert color="orange" title="Проверьте товары перед оформлением">
         {(!items.length || items.length > 30) && <div>Для {carrier} нужно от 1 до 30 позиций. Заявка не отправлена.</div>}
-        {net > gross && <div>Вес нетто больше веса посылки. Сверьте данные с 1С.</div>}
+        {!(gross > 0) && <div>Укажите полный вес посылки в 1С.</div>}
         {!!invalidRows.length && <div>Заполните выделенные поля в строках {invalidRows.join(", ")}.</div>}
       </Alert>}
     </>

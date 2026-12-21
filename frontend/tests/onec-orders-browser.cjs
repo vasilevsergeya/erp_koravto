@@ -89,7 +89,7 @@ async function run() {
           services: {INTERNATIONAL_ECONOMY: "FedEx International Economy"}, revision: "sample",
           sender: {name: "Test Sender", city: "Seoul", phone: "123456789"}, blocked: [],
           parcel: { recipient: {...recipient, phone:"1234567", email:"test@example.invalid"},
-            gross: 1500, country: "AU", length: 10, width: 10, height: 10,
+            gross: 120, country: "AU", length: 10, width: 10, height: 10,
             items: [{...lines[0], description: "GASKET & CAP & SEAL", hs: "", cents: 0}], tax_id: "" } });
       }
       if (p.startsWith("/api/ems/")) {
@@ -206,6 +206,7 @@ async function run() {
     await button("Сформировать FedEx").click();
     const fedexRegister = button("Оформить FedEx с трек-номером");
     await fedexRegister.waitFor();
+    await page.getByText(/Посылка легче на 30 г/).waitFor();
     assert.ok(await fedexRegister.isDisabled());
     for (const [i, duties, mode] of [[0,"DDP","ETD"], [1,"DDU","MANUAL"]]) {
       await page.getByLabel("HS-код позиции 1", {exact:true}).fill("012345");
@@ -235,6 +236,8 @@ async function run() {
       await page.locator('a[href="/api/fedex/documents/fed-' + (i+1) + '/label.pdf"]').waitFor();
       await page.locator('a[href="/api/fedex/documents/fed-' + (i+1) + '/invoice.pdf"]').waitFor();
       const sent = fedexRequests[i];
+      assert.equal(sent.parcel.gross, 120);
+      assert.equal(sent.parcel.items[0].grams, 150);
       assert.equal(sent.amount_mode, i ? "already_usd" : "convert");
       assert.equal(sent.parcel.items[0].cents, i ? 1000 : 10);
       assert.equal(sent.invoice, mode);
@@ -262,7 +265,11 @@ async function run() {
     assert.equal(await code.inputValue(), "");
     assert.ok(await register.isDisabled());
     await page.getByLabel("Страна производства позиции 5").fill("de");
-    await page.getByLabel("Нетто строки 5, г").fill("75");
+    const netWeight = page.getByLabel("Нетто строки 5, г");
+    const mismatch = text("Вес посылки отличается от веса товаров");
+    assert.equal(await mismatch.count(), 0);
+    await netWeight.fill("75");
+    await page.getByText(/Посылка тяжелее на 300 г/).waitFor();
     await code.fill("123");
     assert.ok(await register.isDisabled());
     await code.fill("012345");
@@ -270,6 +277,14 @@ async function run() {
     assert.ok(await register.isDisabled());
     await page.getByRole("radio", {name: /Суммы уже в USD/}).check();
     assert.ok(await register.isEnabled());
+    await netWeight.fill("375");
+    assert.equal(await mismatch.count(), 0);
+    await netWeight.fill("376");
+    await page.getByText(/Посылка легче на 1 г/).waitFor();
+    assert.ok(await register.isEnabled());
+    await netWeight.fill("");
+    assert.ok(await register.isDisabled());
+    await netWeight.fill("75");
     const region = page.getByLabel("Регион (Province code)", {exact:true});
     const zip = page.getByLabel("Индекс", {exact:true});
     const country = page.getByLabel("Код страны", {exact:true});
@@ -296,6 +311,7 @@ async function run() {
     const radio = name => dialog.getByRole("radio", {name, exact:true});
     const exportFlag = dialog.getByRole("checkbox", { name: /수출면장건/ });
     await dialog.getByText(/요금후납/).waitFor();
+    await dialog.getByText(/HS-коды по порядку строк .*012345/).waitFor();
     await dialog.getByText("Реальная заявка на забор посылки").waitFor();
     assert.ok(await radio("Sample 상품견본").isChecked());
     assert.ok(await radio("EMS").isChecked());
@@ -373,8 +389,18 @@ async function run() {
     await button("К заказу").click();
     assert.equal(submissions.length, 3);
     documents.length = 0;
+    documents.push({ id: "declined", mode: "production", state: "rejected", country: "AU",
+      invoice_id: rows[25].id, rejected_hs: "012345", created: new Date().toISOString() });
     await button("Квитанция EMS").click();
     await page.getByText(/В ERP ещё нет квитанции EMS/).waitFor();
+    await text("Был отказ EMS").waitFor();
+    await page.getByText(/В ответах ERR-223 указаны HS-коды 012345/).waitFor();
+    await code.fill("0123456789");
+    assert.equal(await text("Был отказ EMS").count(), 0);
+    await register.click();
+    await dialog.getByText(/HS-коды по порядку строк .*0123456789/).waitFor();
+    await dialog.getByText("Отмена").click();
+    await code.fill("012345");
     await register.click();
     await dialog.getByText(external, {exact:true}).waitFor();
     assert.ok(await issueAgain.isDisabled());

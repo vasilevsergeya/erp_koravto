@@ -97,7 +97,17 @@ def case(monkeypatch):
         return dict(parcel=data["parcel"], revision=data["revision"], service="INTERNATIONAL_ECONOMY",
                     duties="DDP", invoice="ETD", confirm=True)
     return SimpleNamespace(client=client, url=url + "/documents", user=user, body=body, inv=inv,
-                           provider=provider, write=write, storage=storage, session=session)
+                           provider=provider, write=write, storage=storage, session=session, parcel=p)
+
+
+@pytest.mark.parametrize("gross", [799, 800, 990])
+def test_known_weights_sent_unchanged(case, gross):
+    case.parcel.gross = gross
+    assert case.client.post(case.url, json=case.body()).json()["state"] == "ready"
+    req = case.provider.call_args.args[1]["shipment"]
+    assert req["requestedPackageLineItems"][0]["weight"]["value"] == gross / 1000
+    rows = req["customsClearanceDetail"]["commodities"]
+    assert [row["weight"]["value"] for row in rows] == [0.49, 0.31]
 
 
 def pdf(case, doc, name="label"):

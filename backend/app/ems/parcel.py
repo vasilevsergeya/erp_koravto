@@ -191,8 +191,8 @@ def goods_errors(p: Parcel, carrier: str, *, pending_amounts: bool = False) -> l
         problems.append("Размеры коробки в см")
     if not p.gross:
         problems.append("В 1С не указан полный вес посылки")
-    elif p.net > p.gross:
-        problems.append("Суммарный вес нетто больше веса посылки. Сверьте вес в 1С.")
+    # A difference between two known weights is advisory for all carriers.
+    # Preserve gross and each line's net weight in the request and documents.
     if not 1 <= len(p.items) <= MAX_ITEMS:
         problems.append(f"Для {carrier} нужно от 1 до {MAX_ITEMS} позиций. Проверьте накладную в 1С.")
     if not p.total and not pending_amounts:

@@ -54,7 +54,7 @@ def test_amounts_weights_and_addresses(parcel):
     assert v["premiumcd"] == "31" and v["em_ee"] == "em"
     assert v["sendermobile1"] == "82" and v["sendermobile2"] == "10"
     for field, value in [("description", "A&orderno=bad"), ("part", "A;B"), ("hs", "12;3456"),
-                         ("origin", "??"), ("grams", 99999), ("description", "X" * 71)]:
+                         ("origin", "??"), ("grams", 0), ("description", "X" * 71)]:
         invalid = p.model_copy(deep=True)
         setattr(invalid.items[0], field, value)
         with pytest.raises(ValueError):
@@ -640,11 +640,31 @@ def test_catalog_no_cross_type_or_onec_fallback():
         assert invoices.catalog_rows([row]) == {}
 
 
-def test_missing_or_inconsistent_weights_and_empty_invoice(parcel):
+@pytest.mark.parametrize("service", ["31", "32"])
+@pytest.mark.parametrize("gross", [799, 800, 990])
+def test_known_weights_sent_unchanged(parcel, service, gross):
     s, p = parcel
-    p.gross = 799
-    with pytest.raises(ValueError, match="больше веса"):
+    p.service, p.gross = service, gross
+    data = fields(p, s, "abc")
+    assert data["totweight"] == str(gross)
+    assert data["weight"] == "490;310"
+
+
+def test_ems_rejected_hs_only_for_explicit_hints():
+    record = SimpleNamespace(state="rejected", error="Korea Post отклонила заявку. Код ERR-223")
+    assert api.rejected_hs(record) is None
+    record.error += ". Проверьте HS-код 0123456789 в таблице товаров EMS."
+    assert api.rejected_hs(record) == "0123456789"
+    record.state = "uncertain"
+    assert api.rejected_hs(record) is None
+
+
+def test_missing_weights_and_empty_invoice(parcel):
+    s, p = parcel
+    p.gross = 0
+    with pytest.raises(ValueError, match="полный вес"):
         fields(p, s, "abc")
+    p.gross = 990
     p.items[0].grams = 0
     with pytest.raises(ValueError, match="Строка 1 · вес"):
         fields(p, s, "abc")
