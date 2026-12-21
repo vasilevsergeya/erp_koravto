@@ -24,6 +24,7 @@ from app.integrations.onec import OneCError, customer_endpoint
 from app.models import EmsDocument
 from app.services.onec_customers import connection_settings
 from app.services.order_dialogs import order_dialogs, register_dialogs
+from app.services.procurement_progress import Progress, SupplyItem, attach_progress
 
 
 def order_reader(user=Depends(current_user)):
@@ -55,6 +56,8 @@ class Summary(BaseModel):
     country: str
     country_name: str
     status: str
+    supply_items: list[SupplyItem] | None = Field(default=None, exclude=True)
+    procurement: Progress | None = None
     tracking: str = ""
     fedex_tracking: str = ""
     fedex_sync: str = ""
@@ -263,6 +266,7 @@ def orders(
     project: FilterValue = None,
     country: FilterValue = None,
     status: FilterValue = None,
+    procurement: bool = False,
     sort: SortKey = "date",
     direction: Literal["asc", "desc"] = "desc",
 ) -> Page:
@@ -281,6 +285,8 @@ def orders(
             params[key] = value
     if (sort, direction) != ("date", "desc"):
         params.update(sort=sort, direction=direction)
+    if procurement:
+        params["procurement"] = 1
     try:
         result = Page.model_validate(fetch(db, {**params, "contacts": 1}))
     except ValidationError:
@@ -303,6 +309,8 @@ def orders(
         or len({row.id for row in result.orders}) != len(result.orders)
     ):
         raise HTTPException(502, "Получена некорректная страница заказов из 1С.")
+    if procurement:
+        attach_progress(db, result.orders)
     attach_ems_tracking(db, result.orders)
     links = register_dialogs(db, result.orders)
     for row in result.orders:
@@ -327,6 +335,8 @@ def detail(order_id: UUID, db: DB) -> Detail:
         order.extra_received = []
         for item in order.items:
             item.received_qty = None
+    if order.receipt_status == "ok":
+        attach_progress(db, [order])
     return order
 
 

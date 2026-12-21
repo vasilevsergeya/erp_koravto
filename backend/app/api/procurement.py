@@ -1,13 +1,12 @@
-"""Supplier requests. Only read 1C, commit all allocations together in PostgreSQL."""
+"""Supplier requests. Commit allocations before notifying 1C of complete orders."""
 
 import json
-from collections import defaultdict
 from contextlib import closing
 from datetime import date
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -16,6 +15,18 @@ from app.api import nomenclature, onec_orders
 from app.api.auth import current_user
 from app.api.onec_orders import DB, order_reader
 from app.services.onec_suppliers import fetch_suppliers
+from app.services.procurement_progress import (
+    allocation_history,
+    availability,
+    invoice_lines,
+    summarize,
+)
+from app.services.procurement_sync import (
+    invoice_lock,
+    sync_summary,
+    sync_waiting,
+    waiting_payload,
+)
 from app.services.supply_excel import supply_excel
 
 router = APIRouter(prefix="/api/procurement", dependencies=[Depends(order_reader)])
@@ -213,51 +224,6 @@ def supplier_types(db, supplier_id):
     return codes
 
 
-def invoice_lines(order):
-    # 1C supplies no stable line IDs. Fold repeats by invoice, article and type,
-    # independent of display order. Different types may share the same part number.
-    blocked = ""
-    if order.closed or order.status in {"Отправлен", "Доставлен", "Упакован", "Готов к отправке"}:
-        blocked = "Заказ закрыт или подготовлен к отправке"
-    elif order.status in {"Ожидаем доплату", "На удержании", "Отменён", "Отменен"}:
-        blocked = order.status
-    elif order.receipt_status != "ok":
-        blocked = "Нет данных о приёмке из 1С"
-    result = {}
-    for item in order.items:
-        part, kind = item.part.strip().upper(), (item.kind_name or item.kind).strip().upper()
-        line = result.setdefault(
-            (part, kind),
-            dict(
-                invoice=order.id,
-                number=order.number,
-                part=part,
-                kind=kind,
-                type_code=item.kind.strip(),
-                name=item.description.strip() or part,
-                qty=0,
-                onec=0,
-                blocked=blocked,
-                price=None,
-            ),
-        )
-        # A legacy allocation key cannot separate identical article/name
-        # pairs with distinct 1C codes. Never allocate their combined quantity.
-        if line["type_code"] != item.kind.strip():
-            line["type_code"] = ""
-        line["qty"] += int(item.qty)
-        line["onec"] += int(item.received_qty or 0)
-        if not part or item.qty <= 0 or item.qty != int(item.qty):
-            line["blocked"] = "Проверьте артикул и количество в 1С"
-        if (
-            item.received_qty is None
-            or item.received_qty < 0
-            or item.received_qty != int(item.received_qty)
-        ):
-            line["blocked"] = "Проверьте приёмку в 1С"
-    return result
-
-
 def catalog(lines):
     with closing(nomenclature.connection()) as conn:
         for line in lines:
@@ -271,50 +237,6 @@ def catalog(lines):
                 line["price"] = int(item[1]) if item[1] else None
 
 
-def allocation_history(db, invoice, exclude):
-    result = defaultdict(list)
-    for row in rows(
-        db,
-        """
-        SELECT l.part,l.kind,l.asked,l.promised,l.refused,l.received,r.id,r.stage,
-               r.supplier_id,s.name AS supplier
-        FROM supply_line l JOIN supply_request r ON r.id=l.request_id
-        JOIN supply_supplier s ON s.id=r.supplier_id
-        WHERE l.invoice=:invoice AND r.stage<>'cancelled' AND r.id<>:exclude ORDER BY r.id DESC
-    """,
-        invoice=invoice,
-        exclude=exclude,
-    ):
-        result[row["part"], row["kind"]].append(row)
-    return result
-
-
-def availability(line, history):
-    reserved = received = waiting = pending = 0
-    declined = set()
-    for entry in history:
-        if entry["stage"] == "draft":
-            reserved += entry["asked"]
-            continue
-        received += entry["received"]
-        waiting += entry["promised"] - entry["received"]
-        pending += entry["asked"] - entry["promised"] - entry["refused"]
-        if entry["refused"]:
-            declined.add(entry["supplier_id"])
-    # Both systems can record the same physical receipt.
-    delivered = max(received, line["onec"])
-    return dict(
-        **line,
-        history=history,
-        reserved=reserved,
-        received=delivered,
-        waiting=waiting,
-        pending=pending,
-        declined=sorted(declined),
-        free=max(0, line["qty"] - reserved - delivered - pending - waiting),
-    )
-
-
 @router.get("/orders/{invoice}")
 def pick_order(invoice: UUID, db: DB, supplier_id: int, exclude: int = 0):
     codes = supplier_types(db, supplier_id)
@@ -322,24 +244,33 @@ def pick_order(invoice: UUID, db: DB, supplier_id: int, exclude: int = 0):
     all_items = invoice_lines(order)
     items = {key: line for key, line in all_items.items() if line["type_code"] in codes}
     catalog(items.values())
-    history = allocation_history(db, invoice, exclude)
+    history = allocation_history(db, invoice, 0)
+    progress = summarize(all_items, history)
+    if exclude:
+        # Editing releases only this draft for selection, not for the saved status.
+        for key in history:
+            history[key] = [row for row in history[key] if row["id"] != exclude]
     return dict(
         id=invoice,
         number=order.number,
         client=order.client,
         status=order.status,
+        procurement=progress,
         excluded_count=len(all_items) - len(items),
-        lines=[availability(line, history[key]) for key, line in items.items()],
+        lines=[availability(line, history.get(key, [])) for key, line in items.items()],
     )
 
 
-def snapshots(db, selections, supplier_id):
+def snapshots(db, selections, supplier_id, orders=None):
     # Both external reads release the DB connection. Check the latest supplier
     # settings after reading invoices and before taking any write locks.
     ids = sorted({line.invoice for line in selections})
     if len(ids) > 50:
         raise HTTPException(422, "В одну заявку можно включить до 50 заказов.")
-    result = {key: invoice_lines(read_order(db, key)) for key in ids}
+    if orders is None:
+        orders = {}
+    orders.update({key: read_order(db, key) for key in ids})
+    result = {key: invoice_lines(orders[key]) for key in ids}
     codes = supplier_types(db, supplier_id)
     for selection in selections:
         item = result[selection.invoice].get((selection.part, selection.kind))
@@ -354,7 +285,7 @@ def snapshots(db, selections, supplier_id):
 def validate(db, source, selections, supplier, exclude):
     history = {}
     for invoice in sorted(source):
-        db.execute(text("SELECT pg_advisory_xact_lock(31561,hashtext(:id))"), {"id": str(invoice)})
+        invoice_lock(db, invoice)
         history[invoice] = allocation_history(db, invoice, exclude)
     seen = set()
     for selection in selections:
@@ -422,6 +353,8 @@ def requests(db: DB, supplier_id: int = 0, q: str = "", page: int = 1, stage: st
 def request_info(key: int, db: DB):
     result = document(db, key)
     result["lines"] = lines_for(db, key)
+    if result["stage"] == "sent":
+        result["status_updates"] = sync_summary(db, key)
     return result
 
 
@@ -464,11 +397,12 @@ def draft(body: Draft, db: DB, actor: User, key: int | None = None):
 
 
 @router.post("/requests/{key}/sent")
-def mark_sent(key: int, body: Version, db: DB, actor: User):
+def mark_sent(key: int, body: Version, db: DB, actor: User, tasks: BackgroundTasks):
     original = document(db, key)
     check_version(original, body.version, "draft")
     lines = [Selection(**{k: row[k] for k in Selection.model_fields}) for row in lines_for(db, key)]
-    source = snapshots(db, lines, original["supplier_id"])
+    orders = {}
+    source = snapshots(db, lines, original["supplier_id"], orders)
     doc = document(db, key, True)
     check_version(doc, body.version, "draft")
     validate(db, source, lines, doc["supplier_id"], key)
@@ -477,7 +411,35 @@ def mark_sent(key: int, body: Version, db: DB, actor: User):
         WHERE id=:key"""),
         dict(key=key),
     )
-    return finish(db, key, actor, "sent", {})
+    waiting = []
+    for order in orders.values():
+        payload = waiting_payload(order, allocation_history(db, order.id))
+        if payload:
+            waiting.append(payload)
+    result = finish(db, key, actor, "sent", {"waiting": waiting})
+    if waiting:
+        tasks.add_task(sync_waiting, key, str(actor.id))
+    return result
+
+
+@router.post("/requests/{key}/sync")
+def retry_sync(key: int, body: Version, db: DB, actor: User, tasks: BackgroundTasks):
+    check_version(document(db, key), body.version, "sent")
+    if not any(r["state"] in ("failed", "pending") for r in sync_summary(db, key)):
+        raise HTTPException(409, "Нет статусов для повторной синхронизации.")
+    # Keep a visible pending state while the new attempt is running.
+    db.execute(text("""
+        INSERT INTO supply_event(request_id,actor,action,data)
+        SELECT :key,:actor,'waiting',jsonb_build_object('id', last.invoice, 'state', 'pending')
+        FROM (
+            SELECT DISTINCT ON (data->>'id') data->>'id' AS invoice, data->>'state' AS state
+            FROM supply_event WHERE request_id=:key AND action='waiting'
+            ORDER BY data->>'id', id DESC
+        ) last WHERE last.state='failed'
+    """), dict(key=key, actor=str(actor.id)))
+    db.commit()
+    tasks.add_task(sync_waiting, key, str(actor.id))
+    return {"id": key}
 
 
 @router.post("/requests/{key}/cancel")
@@ -496,6 +458,7 @@ def answer(key: int, line_id: int, body: Answer, db: DB, actor: User):
     line = one(
         db, "SELECT * FROM supply_line WHERE id=:id AND request_id=:key", id=line_id, key=key
     )
+    invoice_lock(db, line["invoice"])
     if (
         body.promised + body.refused > line["asked"]
         or body.received > body.promised

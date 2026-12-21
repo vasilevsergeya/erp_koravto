@@ -10,6 +10,7 @@ import {
   Truck,
 } from "lucide-react";
 import { api, downloadFile, type User } from "./api";
+import { PurchaseStatus, type PurchaseProgress } from "./ProcurementProgress";
 import "./procurement.css";
 
 const root = "/api/procurement";
@@ -97,6 +98,11 @@ type Doc = {
   owner: string;
   header: Header;
   stage: string;
+  status_updates?: {
+    number: string;
+    state: "pending" | "failed" | "synced" | "obsolete";
+    error: string;
+  }[];
   lines: Line[];
 };
 type RecordRow = Doc &
@@ -124,6 +130,7 @@ type Invoice = {
   number: string;
   client: string;
   status: string;
+  procurement?: PurchaseProgress | null;
   date: string;
   channel: string;
 };
@@ -823,6 +830,7 @@ function Picker({
   const [input, setInput] = useState(""),
     [search, setSearch] = useState(""),
     [page, setPage] = useState(1);
+  const [orderStatus, setOrderStatus] = useState("Заказ принят");
   const [opened, setOpened] = useState<string[]>(() =>
     Array.from(new Set(doc?.lines.map((l) => l.invoice))),
   );
@@ -832,7 +840,9 @@ function Picker({
     q: search,
     page: String(page),
     page_size: "6",
+    procurement: "1",
   });
+  if (orderStatus) params.set("status", orderStatus);
   const list = useQuery({
     queryKey: ["supply", "orders", params.toString()],
     enabled,
@@ -858,6 +868,19 @@ function Picker({
       <div className="pr-card">
         <h3>Подбор из заказов покупателей</h3>
         <div className="pr-tools">
+          <select
+            aria-label="Статус заказа в 1С"
+            value={orderStatus}
+            onChange={(e) => {
+              setOrderStatus(e.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="Заказ принят">Заказ принят</option>
+            <option value="Ждем товары">Ждём товары</option>
+            <option value="Частично получен">Частично получен</option>
+            <option value="">Все статусы</option>
+          </select>
           <input
             aria-label="Заказ или клиент"
             type="search"
@@ -932,6 +955,7 @@ function Picker({
                 <small>
                   {date(o.date.slice(0, 10))} · {o.status || "Без статуса"}
                 </small>
+                <PurchaseStatus data={o.procurement} compact />
               </button>
             ))}
           </div>
@@ -1063,6 +1087,7 @@ function PickOrder({
         <h3>
           {data ? data.number + " · " + data.client : "Заказ 1С"}
           <small>{data?.status}</small>
+          <PurchaseStatus data={data?.procurement} />
         </h3>
         <Button
           size="xs"
@@ -1465,6 +1490,8 @@ function DocumentView({
   const path = root + "/requests/" + doc.id;
   const draft = doc.stage === "draft",
     sent = doc.stage === "sent";
+  const updates = doc.status_updates ?? [];
+  const retryable = updates.some((u) => ["pending", "failed"].includes(u.state));
   const groups = new Map<string, Line[]>();
   for (const line of doc.lines) {
     const k = groupKey(line);
@@ -1527,6 +1554,22 @@ function DocumentView({
         )}
       </div>
       <Notice error={error} />
+      {sent && updates.length > 0 && (
+        <Alert color={updates.some((u) => u.state === "failed") ? "orange" : "blue"}
+          title="Статусы заказов покупателей в 1С">
+          {updates.map((u, i) => (
+            <div key={i}>
+              {u.number} · {u.state === "synced" ? "Переход в «Ждём товары» подтверждён"
+                : u.state === "pending" ? "Ожидаем подтверждения 1С" : u.error}
+            </div>
+          ))}
+          {retryable && (
+            <Button mt="xs" size="xs" variant="default" loading={busy} onClick={() => post("sync")}>
+              Повторить синхронизацию с 1С
+            </Button>
+          )}
+        </Alert>
+      )}
       <section className="pr-card">
         <div className="pr-stats">
           {Object.entries({
@@ -1613,7 +1656,7 @@ function DocumentView({
         )}
         {sent && (
           <p>
-            Приёмка учитывается в закупках ERP. В 1С данные не записываются.
+            Приёмка и отказы учитываются в закупках ERP. Приход товаров оформляется в 1С отдельно.
           </p>
         )}
       </div>
@@ -1625,7 +1668,7 @@ function DocumentView({
             onClick={() => {
               if (
                 confirm(
-                  "Поставщику уже передали заявку? Позиции перейдут в «Ждём ответа». ERP ничего не отправит автоматически.",
+                  "Поставщику уже передали заявку? ERP отметит её как отправленную. Заказы, полностью распределённые по отправленным заявкам, перейдут в 1С из «Заказ принят» в «Ждём товары». Поставщику ничего не отправится.",
                 )
               )
                 post("sent");
@@ -1724,6 +1767,9 @@ export function Procurement({
     queryKey: ["supply", "doc", docId],
     queryFn: () => api<Doc>(root + "/requests/" + docId),
     enabled: !!docId,
+    refetchInterval: (query) =>
+      query.state.data?.status_updates?.some((u) => u.state === "pending") &&
+      query.state.dataUpdateCount < 60 ? 2000 : false,
     retry: false,
     gcTime: 0,
     refetchOnWindowFocus: false,

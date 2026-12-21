@@ -557,3 +557,22 @@ def test_register_same_buyer_different_orders_and_overlapping_channels():
         assert [item["id"] for item in result[d.id]] == ["n"]
         assert e.id not in result
         assert links.register_dialogs(db, []) == {}
+
+
+def test_procurement_page_filter_and_private_items(client):
+    order = row() | dict(status="Заказ принят", supply_items=[
+        dict(part="001", kind="A", kind_name="Type", qty=3, received_qty=0)
+    ])
+    page = dict(page=1, page_size=6, total=1, orders=[order],
+                filters=dict(projects=[], countries=[], statuses=["Заказ принят"]))
+    with patch.object(orders, "fetch", return_value=page) as read:
+        result = client.get(url, params={"status": "Заказ принят", "procurement": 1, "page_size": 6})
+        assert result.status_code == 200
+        assert read.call_args.args[1]["procurement"] == 1
+        assert read.call_args.args[1]["status"] == "Заказ принят"
+        item = result.json()["orders"][0]
+        assert "supply_items" not in item
+        assert item["procurement"]["free"] == 3
+        assert item["procurement"]["status"] == "К закупке"
+        del order["supply_items"]
+        assert client.get(url, params={"procurement": 1, "page_size": 6}).json()["orders"][0]["procurement"] is None

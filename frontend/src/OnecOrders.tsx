@@ -10,6 +10,7 @@ import type { DialogOrder } from "./OneCCustomerDetails";
 import { Fedex } from "./Fedex";
 import { Ems } from "./Ems";
 import { EmsFee, type PostalFee } from "./EmsFee";
+import { PurchaseStatus, type PurchaseProgress } from "./ProcurementProgress";
 import "./order-register.css";
 
 type Order = PostalFee & {
@@ -26,6 +27,7 @@ type Order = PostalFee & {
   country: string;
   country_name: string;
   status: string;
+  procurement?: PurchaseProgress | null;
   tracking: string;
   fedex_tracking: string;
   fedex_sync: string;
@@ -262,7 +264,7 @@ function OrderDetails({ order: o, onEms, onFedex }: {
             <dt>Дата</dt><dd>{day(o.date)} · {time(o.date)}</dd>
             <dt>Канал продаж</dt><dd>{display(o.project)}</dd>
             <dt>Заказ в канале</dt><dd>{display(o.channel)}</dd>
-            <dt>Статус</dt><dd>{display(o.status)}</dd>
+            <dt>Статус</dt><dd>{display(o.status)}<PurchaseStatus data={o.procurement} /></dd>
             <dt>Документ</dt><dd>{o.posted ? "Проведён" : "Не проведён"}{o.closed && " · Закрыт"}</dd>
             <dt>PayPal</dt><dd>{display(o.payment)}</dd>
           </dl>
@@ -509,6 +511,7 @@ export function OnecOrders() {
     const value = filters[key];
     if (value !== null) params.set(key, value);
   }
+  params.set("procurement", "1");
   params.set("sort", sorting.key);
   params.set("direction", sorting.direction);
   const query = params.toString();
@@ -625,6 +628,7 @@ export function OnecOrders() {
                 <td>{country(o)}</td>
                 <td>
                   {o.status ? <span className="oc-status">{o.status}</span> : "—"}
+                  <PurchaseStatus data={o.procurement} compact />
                   {o.fedex_tracking && <small className="oc-track">FedEx · <span>{o.fedex_tracking}</span></small>}
                   {o.fedex_sync === "pending" && <small>FedEx ожидает записи в 1С</small>}
                   {o.fedex_sync === "conflict" && <small className="oc-conflict">Сверить FedEx с 1С</small>}

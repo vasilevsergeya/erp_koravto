@@ -5,7 +5,8 @@ const path = require("node:path");
 
 const invoice = {
   id: "00000000-0000-4000-8000-000000000123",
-  number: "INV-007", channel: "Test", date: "2026-01-03", client: "Test", status: "Открыт",
+  number: "INV-007", channel: "Test", date: "2026-01-03", client: "Test", status: "Заказ принят",
+  procurement: { status: "Частично распределён", total: 12, free: 9, received: 3, reserved: 0, sent: 0 },
 };
 const [a, b, c, other] = ["AAA", "BBB", "CCC", "DDD"].map((name, i) => ({ code: "0" + i, name }));
 const vendors = [[a, c], [b], [], null, [other]].map((product_types, i) => ({
@@ -24,7 +25,8 @@ async function run() {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.setDefaultTimeout(6000);
-  const errors = [], picks = [], saves = [];
+  const errors = [], picks = [], saves = [], searches = [], actions = [];
+  let doc;
   page.on("pageerror", e => errors.push(e.message));
   page.on("dialog", dialog => dialog.accept());
   try {
@@ -41,9 +43,26 @@ async function run() {
       if (p === "/api/procurement/requests") {
         if (request.method() === "GET") return send([]);
         saves.push(request.postDataJSON());
-        return send({ detail: "Проверка сохранения" }, 409);
+        if (saves.length === 1) return send({ detail: "Проверка сохранения" }, 409);
+        doc = { ...saves.at(-1), id: 8, version: 1, stage: "draft",
+          lines: [{ ...item(a), id: 1, asked: 3, promised: 0, refused: 0, received: 0 }] };
+        return send({ id: 8 });
       }
-      if (p === "/api/onec-orders") return send({ total: 1, orders: [invoice] });
+      if (p === "/api/procurement/requests/8") return send(doc);
+      if (p === "/api/procurement/requests/8/sent" || p === "/api/procurement/requests/8/sync") {
+        actions.push(p.split("/").pop());
+        doc.stage = "sent";
+        doc.version = 2;
+        doc.status_updates = [{ number: invoice.number, state: actions.length === 1 ? "failed" : "synced",
+          error: actions.length === 1 ? "Нет связи с 1С" : "" }];
+        return send({ id: 8 });
+      }
+      if (p === "/api/onec-orders") {
+        searches.push(Object.fromEntries(searchParams));
+        return send({ total: 7, orders: [{ ...invoice,
+          status: searchParams.get("status") || "Все",
+          number: invoice.number + "-" + searchParams.get("page") }] });
+      }
       if (p === "/api/procurement/orders/" + invoice.id) {
         const id = Number(searchParams.get("supplier_id"));
         picks.push(id);
@@ -81,6 +100,26 @@ async function run() {
     await page.setViewportSize({ width: 1280, height: 900 });
     await text("Новая заявка").click();
     await visible("Типы товаров · AAA, CCC");
+    const filter = page.getByLabel("Статус заказа в 1С");
+    const list = page.locator(".pr-invoices");
+    await list.getByText(/Закупка · Частично распределён/).waitFor();
+    assert.equal(searches.at(-1).status, "Заказ принят");
+    assert.equal(searches.at(-1).procurement, "1");
+    await text("Далее").click();
+    await list.getByText(/INV-007-2/).waitFor();
+    await filter.selectOption("Ждем товары");
+    await list.getByText(/Ждем товары/).waitFor();
+    assert.equal(searches.at(-1).page, "1");
+    await page.getByLabel("Заказ или клиент").fill("007");
+    await Promise.all([page.waitForResponse(r => r.url().includes("q=007")), text("Найти в 1С").click()]);
+    await filter.selectOption("Частично получен");
+    await list.getByText(/Частично получен/).waitFor();
+    assert.equal(searches.at(-1).q, "007");
+    await filter.selectOption("");
+    await list.getByText(/· Все$/).waitFor();
+    assert.ok(!("status" in searches.at(-1)));
+    await filter.selectOption("Заказ принят");
+    await list.getByText(/Заказ принят/).waitFor();
     await page.locator(".pr-invoices button").first().click();
     await visible("PART-AAA");
     await visible("PART-CCC");
@@ -110,6 +149,15 @@ async function run() {
     await visible("PART-AAA");
     assert.equal(await text("PART-BBB").count(), 0);
     assert.ok(!picks.includes(3) && !picks.includes(4));
+    await text("Весь доступный остаток").click();
+    await filter.selectOption("Частично получен");
+    await visible("Выбрано · 1");
+    await text("Сохранить черновик").click();
+    await text("Отметить отправку").click();
+    await page.getByText(/Нет связи с 1С/).waitFor();
+    await text("Повторить синхронизацию с 1С").click();
+    await page.getByText(/Переход в «Ждём товары» подтверждён/).waitFor();
+    assert.deepEqual(actions, ["sent", "sync"]);
     assert.deepEqual(errors, []);
     console.log("OK: type search, filter, bulk pick, change, save, empty, legacy, no matches, refresh");
   } catch (error) {
