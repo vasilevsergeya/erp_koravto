@@ -273,7 +273,10 @@ def _reorder_candidates(db, q):
 # Bound concurrent reads across pickers. Workers get only HTTP settings, never
 # the request's SQLAlchemy session. Do not fetch contact lists or dialog links.
 _picker_reads = ThreadPoolExecutor(max_workers=3)
-PickerStatus = Literal["default", "reorder", "Заказ принят", "Ждем товары", "Частично получен", "all"]
+PickerStatus = Literal[
+    "default", "accepted_reorder", "reorder", "all",
+    "Готов к закупке", "Заказ принят", "Ждем товары", "Частично получен",
+]
 
 
 def _selection_batches(db, status, q, date_from=None, date_to=None):
@@ -291,7 +294,11 @@ def _selection_batches(db, status, q, date_from=None, date_to=None):
             params["date_to"] = date_to.isoformat()
         return onec_orders.parse_page(onec_orders.fetch_connected(connection, params), params)
 
-    primary = "Заказ принят" if status in {"all", "default"} else status
+    primary = {
+        "default": "Готов к закупке",
+        "accepted_reorder": "Заказ принят",
+        "all": "Заказ принят",
+    }.get(status, status)
     first = _picker_reads.submit(read, (primary, 1)).result()
     heads = [(primary, first)]
     if status == "all":
@@ -324,7 +331,7 @@ def selection_orders(
     db: DB,
     supplier_id: Annotated[int, Query(gt=0)],
     page: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
-    page_size: Annotated[int, Query(ge=1, le=100)] = 32,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 16,
     q: Annotated[str, Query(max_length=100)] = "",
     status: PickerStatus = "default",
     exclude: Annotated[int, Query(ge=0)] = 0,
@@ -335,7 +342,7 @@ def selection_orders(
     if date_from and date_to and date_from > date_to:
         raise HTTPException(422, "Дата начала позже даты окончания.")
     codes = supplier_types(db, supplier_id)
-    retry = _reorder_candidates(db, q) if status in {"default", "reorder"} else []
+    retry = _reorder_candidates(db, q) if status in {"default", "accepted_reorder", "reorder"} else []
     regular = _selection_batches(db, status, q, date_from, date_to) if status != "reorder" else []
     # Refusals are read by invoice ID outside the paged 1C query. Apply the
     # same inclusive calendar dates to both sources before pagination.

@@ -148,18 +148,19 @@
 }
 .pr-invoices {
   display: grid;
-  grid-template-columns: repeat(16, minmax(0, 1fr));
-  gap: 5px;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 6px;
 }
 .pr-invoices button {
   container-type: inline-size;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  align-content: start;
   gap: 2px;
   background: #fff;
   border: 1px solid #dce5ed;
   border-radius: 7px;
-  padding: 6px 5px;
+  padding: 7px;
   cursor: pointer;
   color: inherit;
   text-align: left;
@@ -170,8 +171,7 @@
 }
 .pr-invoices b,
 .pr-invoice-meta span,
-.pr-invoice-client,
-.pr-invoice-need {
+.pr-invoice-client {
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -189,6 +189,20 @@
 }
 .pr-invoice-meta span {
   color: #086e77;
+  font-weight: 600;
+}
+.pr-invoice-project,
+.pr-invoice-status,
+.pr-invoice-need {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.pr-invoice-project {
+  font-weight: 600;
+}
+.pr-invoice-status {
+  color: #22566b;
+  font-size: 11px;
   font-weight: 600;
 }
 .pr-invoice-need {
@@ -224,25 +238,20 @@
     padding-inline: 3px;
   }
 }
-@container picker (max-width: 895px) {
-  .pr-invoices {
-    grid-template-columns: repeat(8, minmax(0, 1fr));
-  }
-}
-@container picker (max-width: 700px) {
+@container picker (max-width: 820px) {
   .pr-invoices {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 @container picker (max-width: 500px) {
+  .pr-invoices {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .pr-pick-filters > select {
     width: 100%;
   }
 }
 @container picker (max-width: 360px) {
-  .pr-invoices {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
   .pr-period {
     gap: 4px;
   }
@@ -254,9 +263,6 @@
     align-self: flex-end;
   }
 }
-.pr-invoice-short {
-  display: none;
-}
 @container (max-width: 78px) {
   .pr-invoice-prefix {
     display: none;
@@ -265,21 +271,6 @@
 @container (max-width: 70px) {
   .pr-invoice-meta {
     flex-direction: column;
-  }
-  .pr-invoice-meta span:empty::after {
-    content: "—";
-  }
-  .pr-invoice-wide {
-    display: none;
-  }
-  .pr-invoice-short {
-    display: inline;
-    font-size: 10px;
-    letter-spacing: -0.025em;
-  }
-  .pr-invoice-need,
-  .pr-invoice-client {
-    font-size: 11px;
   }
 }
 .pr-invoices b,

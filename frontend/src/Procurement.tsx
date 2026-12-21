@@ -134,6 +134,7 @@ type Invoice = {
   procurement?: PurchaseProgress | null;
   date: string;
   channel: string;
+  project: string;
 };
 type Order = Invoice & { lines: Available[]; excluded_count: number };
 type Selection = Part & { asked: number };
@@ -815,7 +816,7 @@ function RequestList({
     </>
   );
 }
-const pickerPageSize = 32;
+const pickerPageSize = 16;
 
 function InvoiceCard({
   order,
@@ -826,14 +827,17 @@ function InvoiceCard({
   opened: boolean;
   onOpen: () => void;
 }) {
-  const { number, client, channel, status, procurement } = order;
+  const { number, client, channel, project, status, procurement } = order;
   const day = date(order.date.slice(0, 10));
+  const salesChannel = project.trim() || "Канал не указан";
+  const orderStatus = status.trim() || "Без статуса";
   const prefix = number.match(/^.+-(?=\d{6,}$)/)?.[0] || "";
   const retry = procurement?.status === "Нужна дозакупка";
   const details = [
     [number, channel].filter(Boolean).join(" · "),
+    salesChannel,
     client,
-    day + " · " + (status || "Без статуса"),
+    day + " · " + orderStatus,
     procurement && "Закупка · " + procurement.status,
     procurement &&
       "Осталось " + procurement.free + " из " + procurement.total + " шт.",
@@ -862,25 +866,17 @@ function InvoiceCard({
           </bdi>
         </b>
         <span className="pr-invoice-meta">
-          <span>{channel}</span>
+          <span>{channel || "—"}</span>
           <time dateTime={order.date.slice(0, 10)}>{day.slice(0, 5)}</time>
         </span>
+        <span className="pr-invoice-project">{salesChannel}</span>
         <span className="pr-invoice-client">{client || "—"}</span>
-        <span className="pr-invoice-need">
-          {retry ? (
-            <>
-              <span className="pr-invoice-wide">Дозакупка</span>
-              <span className="pr-invoice-short">Добрать</span>
-            </>
-          ) : procurement ? (
-            <>
-              <span className="pr-invoice-wide">Ост. </span>
-              {procurement.free} из {procurement.total}
-            </>
-          ) : (
-            status || "Без статуса"
-          )}
-        </span>
+        <span className="pr-invoice-status">{orderStatus}</span>
+        {procurement && (
+          <span className="pr-invoice-need">
+            {retry ? "Нужна дозакупка" : `Ост. ${procurement.free} из ${procurement.total}`}
+          </span>
+        )}
       </button>
     </Tooltip>
   );
@@ -957,8 +953,10 @@ function Picker({
               setPage(1);
             }}
           >
-            <option value="default">Заказ принят + дозакупка</option>
+            <option value="default">Готов к закупке + дозакупка</option>
+            <option value="Готов к закупке">Готов к закупке</option>
             <option value="reorder">Нужна дозакупка</option>
+            <option value="accepted_reorder">Заказ принят + дозакупка</option>
             <option value="Заказ принят">Заказ принят</option>
             <option value="Ждем товары">Ждём товары</option>
             <option value="Частично получен">Частично получен</option>

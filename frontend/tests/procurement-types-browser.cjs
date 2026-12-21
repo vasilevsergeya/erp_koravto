@@ -5,7 +5,7 @@ const path = require("node:path");
 
 const invoice = {
   id: "00000000-0000-4000-8000-000000000123",
-  number: "INV-007", channel: "Test", date: "2026-01-03", client: "Test", status: "Заказ принят",
+  number: "INV-007", channel: "#7020", project: "Shopify", date: "2026-01-03", client: "Test", status: "Заказ принят",
   procurement: { status: "Частично распределён", total: 12, free: 9, received: 3, reserved: 0, sent: 0 },
 };
 const [a, b, c, other] = ["AAA", "BBB", "CCC", "DDD"].map((name, i) => ({ code: "0" + i, name }));
@@ -62,20 +62,22 @@ async function run() {
         searches.push(query);
         const types = vendors[Number(query.supplier_id) - 1]?.onec.product_types || [];
         if (![a, b, c].some(type => types.includes(type))) return send({ total: 0, orders: [] });
-        if (!["default", "reorder"].includes(query.status)) {
-          return send({ total: 33, orders: [{ ...invoice,
+        if (!["default", "reorder", "accepted_reorder"].includes(query.status)) {
+          return send({ total: 17, orders: [{ ...invoice,
             status: query.status === "all" ? "Все" : query.status,
             number: invoice.number + "-" + query.page }] });
         }
         const retry = { ...invoice, status: "Ждем товары",
           procurement: { status: "Нужна дозакупка", total: 4, free: 1, received: 0, reserved: 0, sent: 3 } };
         if (query.status === "reorder") return send({ total: 1, orders: [retry] });
-        return send({ total: 33, orders: searchParams.get("page") === "1"
-          ? [retry, ...Array.from({ length: 31 }, (_, i) => ({
-              ...invoice, id: "test-" + i, number: "00НФ-" + String(100000 - i).padStart(6, "0"),
+        const status = query.status === "default" ? "Готов к закупке" : "Заказ принят";
+        return send({ total: 17, orders: searchParams.get("page") === "1"
+          ? [retry, ...Array.from({ length: 15 }, (_, i) => ({
+              ...invoice, status, id: "test-" + i, number: "00НФ-" + String(100000 - i).padStart(6, "0"),
+              project: i === 0 ? "" : "Korean.parts",
               channel: i % 4 === 0 ? "" : "#" + (1001 + i), client: "Test buyer " + i,
             }))]
-          : [{ ...invoice, number: "INV-007-2" }] });
+          : [{ ...invoice, status, number: "INV-007-2" }] });
       }
       if (p === "/api/procurement/orders/" + invoice.id) {
         const id = Number(searchParams.get("supplier_id"));
@@ -118,26 +120,40 @@ async function run() {
     const list = page.locator(".pr-invoices");
     const regular = list.getByRole("button", { name: /Закупка · Частично распределён/ }).first();
     await regular.waitFor();
+    assert.equal(await filter.locator(":checked").innerText(), "Готов к закупке + дозакупка");
+    assert.equal(await regular.locator(".pr-invoice-status").innerText(), "Готов к закупке");
     assert.equal(await filter.inputValue(), "default");
     assert.equal(searches.at(-1).supplier_id, "1");
     assert.equal(searches.at(-1).exclude, "0");
     assert.equal(searches.at(-1).status, "default");
-    assert.equal(searches.at(-1).page_size, "32");
+    assert.equal(searches.at(-1).page_size, "16");
     assert.ok(!("date_from" in searches.at(-1)) && !("date_to" in searches.at(-1)));
     assert.match(await list.locator("button").first().getAttribute("aria-label"), /Нужна дозакупка/);
+    const retryCard = list.locator("button[data-reorder]");
+    assert.equal(await retryCard.locator(".pr-invoice-project").innerText(), "Shopify");
+    assert.equal(await retryCard.locator(".pr-invoice-meta span").innerText(), "#7020");
+    assert.equal(await retryCard.locator(".pr-invoice-status").innerText(), "Ждем товары");
+    assert.equal(await retryCard.locator(".pr-invoice-need").innerText(), "Нужна дозакупка");
+    assert.equal(await regular.locator(".pr-invoice-project").innerText(), "Канал не указан");
+    assert.equal(await regular.locator(".pr-invoice-need").innerText(), "Ост. 9 из 12");
     const picker = page.locator(".pr-picker");
     for (const width of [2048, 1920, 1440, 1280, 768, 390]) {
       await page.setViewportSize({ width, height: 980 });
       const grid = await list.evaluate(el => {
         const cards = [...el.querySelectorAll("button")];
         const rows = new Set(cards.map(card => card.offsetTop));
-        return [cards.length, rows.size, el.scrollWidth <= el.clientWidth];
+        const fields = el.querySelectorAll(".pr-invoice-project, .pr-invoice-status, .pr-invoice-need");
+        return [cards.length, rows.size, el.scrollWidth <= el.clientWidth,
+          cards.filter(card => card.offsetTop === cards[0].offsetTop).length,
+          [...fields].every(field => field.clientHeight > 0 && field.scrollWidth <= field.clientWidth)];
       });
-      assert.equal(grid[0], 32);
+      assert.equal(grid[0], 16);
       assert.equal(grid[2], true);
-      if (width >= 1280) assert.equal(grid[1], 2);
-      assert.ok(await list.locator("button[data-reorder] .pr-invoice-need")
-        .evaluate(el => el.scrollWidth <= el.clientWidth));
+      if (width >= 1280) {
+        assert.equal(grid[1], 2);
+        assert.equal(grid[3], 8);
+      }
+      assert.equal(grid[4], true);
       assert.ok(await picker.evaluate(el => el.scrollWidth <= el.clientWidth));
     }
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -169,8 +185,15 @@ async function run() {
     assert.equal(searches.at(-1).status, "reorder");
     assert.equal(searches.at(-1).date_from, "2026-01-03");
     assert.equal(searches.at(-1).date_to, "2026-01-03");
-    await filter.selectOption("default");
+    await filter.selectOption("Готов к закупке");
     await regular.waitFor();
+    assert.equal(searches.at(-1).status, "Готов к закупке");
+    assert.equal(await retryCard.count(), 0);
+    await filter.selectOption("accepted_reorder");
+    await retryCard.waitFor();
+    assert.equal(await regular.locator(".pr-invoice-status").innerText(), "Заказ принят");
+    await filter.selectOption("default");
+    await list.getByText("Готов к закупке", { exact: true }).first().waitFor();
     await text("Далее").click();
     await list.getByText(/INV-007-2/).waitFor();
     await filter.selectOption("Ждем товары");
@@ -249,7 +272,7 @@ async function run() {
     await page.getByText(/Переход в «Ждём товары» подтверждён/).waitFor();
     assert.deepEqual(actions, ["sent", "sync"]);
     assert.deepEqual(errors, []);
-    console.log("OK: period, 2x16 cards, reorders and accepted orders, type search, filter, bulk pick, change, save, empty, legacy, no matches, refresh");
+    console.log("OK: period, 2x8 cards, channel and status, reorders and accepted orders, type search, filter, bulk pick, change, save, empty, legacy, no matches, refresh");
   } catch (error) {
     console.error(errors, picks, (await page.locator("body").innerText()).slice(-800));
     throw error;

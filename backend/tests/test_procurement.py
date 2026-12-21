@@ -30,10 +30,41 @@ class SupplyTest(unittest.TestCase):
             supply_items=[dict(part="PART", kind=kind, kind_name=kind, qty=2, received_qty=received)],
         )
 
-    def test_selection_reorders_and_accepted_paginated_together(self):
+    def test_selection_ready_and_accepted_filters(self):
+        rows = [self.summary(i, "Готов к закупке") for i in range(17)]
+        rows[0].project = "Shopify"
+        rows[0].channel = "#7020"
+        with (
+            patch.object(p, "supplier_types", return_value={"A"}),
+            patch.object(p, "_reorder_candidates", return_value=[]) as retry,
+            patch.object(p, "allocation_histories", side_effect=lambda _, ids: {i: {} for i in ids}),
+            patch.object(p.onec_orders, "order_connection"),
+            patch.object(p.onec_orders, "fetch_connected", return_value=dict(
+                orders=rows, page=1, page_size=100, total=len(rows),
+                filters=dict(statuses=["Готов к закупке", "Заказ принят"], projects=[], countries=[]),
+            )) as read,
+        ):
+            first = p.selection_orders(None, 1, status="Готов к закупке")
+            self.assertEqual(read.call_args.args[1]["status"], "Готов к закупке")
+            self.assertEqual((first.page_size, len(first.orders), first.total), (16, 16, 17))
+            self.assertEqual((first.orders[0].project, first.orders[0].channel), ("Shopify", "#7020"))
+            last = p.selection_orders(None, 1, page=2, status="Готов к закупке")
+            self.assertEqual([o.id for o in last.orders], [rows[-1].id])
+            retry.assert_not_called()
+            read.return_value.update(orders=[], total=0)
+            self.assertEqual(p.selection_orders(None, 1).total, 0)
+            self.assertEqual(read.call_args.args[1]["status"], "Готов к закупке")
+            retry.assert_called_once_with(None, "")
+            read.return_value.update(orders=[self.summary(100)], total=1)
+            accepted = p.selection_orders(None, 1, status="accepted_reorder")
+            self.assertEqual(read.call_args.args[1]["status"], "Заказ принят")
+            self.assertEqual(accepted.total, 1)
+            self.assertEqual(retry.call_count, 2)
+
+    def test_selection_reorders_and_ready_paginated_together_by_default(self):
         # The first 100 rows have no stock for this vendor. A promoted order
         # can also be present in the regular stream and must appear only once.
-        regular = [self.summary(i, kind="B" if i < 100 else "A") for i in range(207)]
+        regular = [self.summary(i, "Готов к закупке", kind="B" if i < 100 else "A") for i in range(207)]
         extra = self.summary(210, "Ждем товары")
         promoted = []
         for row in [regular[201], extra]:
@@ -46,7 +77,7 @@ class SupplyTest(unittest.TestCase):
             histories[order.id] = {("PART", "A"): [refusal]}
 
         def source(connection, params):
-            self.assertEqual(params["status"], "Заказ принят")
+            self.assertEqual(params["status"], "Готов к закупке")
             self.assertEqual(params["procurement"], 1)
             self.assertNotIn("contacts", params)
             self.assertEqual(params["q"], "Test")
@@ -54,7 +85,7 @@ class SupplyTest(unittest.TestCase):
             return dict(
                 orders=regular[start:start + params["page_size"]], page=params["page"],
                 page_size=params["page_size"], total=len(regular),
-                filters=dict(statuses=["Заказ принят"], projects=[], countries=[]),
+                filters=dict(statuses=["Готов к закупке"], projects=[], countries=[]),
             )
 
         with (
@@ -62,16 +93,16 @@ class SupplyTest(unittest.TestCase):
             patch.object(p, "_reorder_candidates", return_value=promoted) as candidates,
             patch.object(p, "allocation_histories", return_value=histories),
             patch.object(p.onec_orders, "order_connection"),
-            patch.object(p.onec_orders, "fetch_connected", side_effect=source) as accepted,
+            patch.object(p.onec_orders, "fetch_connected", side_effect=source) as ready,
         ):
             only = p.selection_orders(None, 2, q="Test", status="reorder")
             self.assertEqual([o.id for o in only.orders], [r.id for r in promoted])
-            accepted.assert_not_called()
+            ready.assert_not_called()
             self.assertEqual(p.selection_orders(None, 1, status="reorder").total, 0)
             actual = []
-            for n, count in enumerate([32, 32, 32, 12, 0], start=1):
+            for n, count in enumerate([16] * 6 + [12, 0], start=1):
                 page = p.selection_orders(None, 2, page=n, q="Test")
-                self.assertEqual(page.page_size, 32)
+                self.assertEqual(page.page_size, 16)
                 self.assertEqual(len(page.orders), count)
                 self.assertEqual(page.total, 108)
                 actual.extend(row.id for row in page.orders)
@@ -99,12 +130,14 @@ class SupplyTest(unittest.TestCase):
                 p.selection_orders(None, 1, date_from=end, date_to=start)
             self.assertEqual(error.exception.status_code, 422)
             supplier.assert_not_called()
-            result = p.selection_orders(None, 1, page=2, page_size=1, date_from=start, date_to=end)
+            result = p.selection_orders(
+                None, 1, page=2, page_size=1, date_from=start, date_to=end, status="accepted_reorder"
+            )
             self.assertEqual(result.total, 2)
             self.assertEqual([o.number for o in result.orders], ["3"])
             self.assertEqual(read.call_args.args[1]["date_from"], start.isoformat())
             self.assertEqual(read.call_args.args[1]["date_to"], end.isoformat())
-            self.assertEqual(p.selection_orders(None, 1, date_from=start).total, 3)
+            self.assertEqual(p.selection_orders(None, 1, date_from=start, status="accepted_reorder").total, 3)
             self.assertNotIn("date_to", read.call_args.args[1])
             self.assertEqual(p.selection_orders(None, 1, date_to=start, status="all").total, 2)
             self.assertNotIn("date_from", read.call_args.args[1])
@@ -134,7 +167,9 @@ class SupplyTest(unittest.TestCase):
             patch.object(p, "allocation_histories", return_value=histories),
             patch.object(p, "_reorder_candidates", return_value=[]),
         ):
-            for status in ["default", "Заказ принят", "Ждем товары", "Частично получен", "all"]:
+            for status in [
+                "default", "Готов к закупке", "accepted_reorder", "Заказ принят", "Ждем товары", "Частично получен", "all"
+            ]:
                 result = p.selection_orders(None, 1, status=status)
                 self.assertEqual([r.number for r in result.orders], ["5", "6", "7"])
                 self.assertNotIn("supply_items", result.model_dump()["orders"][0])
@@ -213,7 +248,7 @@ class SupplyTest(unittest.TestCase):
             partial.date = partial.date.replace(day=2, hour=23, minute=59, second=59)
             day = partial.date.date()
             with patch.object(p, "_selection_batches", return_value=[]):
-                for status in ("default", "reorder"):
+                for status in ("default", "accepted_reorder", "reorder"):
                     result = p.selection_orders(db, 2, status=status, date_from=day, date_to=day)
                     self.assertEqual([o.id for o in result.orders], [partial.id])
                     self.assertEqual(result.total, 1)
