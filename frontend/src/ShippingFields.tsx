@@ -138,12 +138,13 @@ export function checkGoods(items: Line[], gross: number) {
   return { net, invalidRows, itemsBlocked, weightMismatch };
 }
 
-export function InvoiceLines({ items, original, gross, carrier, changeItems, valuation, mode,
+export function InvoiceLines({ items, original, gross, carrier, changeItems, valuation, mode, productIds,
   rejectedHs, focusHs, onHsFocused }: {
   items: Line[];
   original: Line[];
   gross: number;
   carrier: "EMS" | "FedEx";
+  productIds?: { mpid: string; nspid: string; spid: string }[];
   rejectedHs?: Map<number, Set<string>>;
   focusHs?: number;
   onHsFocused?: () => void;
@@ -214,7 +215,12 @@ export function InvoiceLines({ items, original, gross, carrier, changeItems, val
           <tbody>
             {items.map((row, i) => (
               <tr key={i} className={rejectedHs?.get(i)?.has(row.hs) ? "ems-hs-rejected" : undefined}>
-                <td>{i + 1} · {row.part}</td>
+                <td>{i + 1} · {row.part}
+                  {productIds?.[i] && <Text component="div" size="xs" c="dimmed">
+                    M-PID {productIds[i].mpid}<br />
+                    NS-PID {productIds[i].nspid} · S-PID {productIds[i].spid}
+                  </Text>}
+                </td>
                 <td>
                   <TextInput size="xs" aria-label={`Название позиции ${i+1}`}
                     value={row.description} maxLength={250} title={row.description}

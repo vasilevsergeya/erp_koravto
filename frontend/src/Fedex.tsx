@@ -16,11 +16,13 @@ type Parcel = {
   length: number; width: number; height: number; gross: number;
 };
 type Order = {
+  invoice_number: string; invoice_date: string;
+  product_ids: { mpid: string; nspid: string; spid: string }[];
   valuation?: Valuation;
   manual_invoice?: { signature: boolean; letterhead: boolean } | null;
   id: string; number: string; channel: string; carrier: string; revision: string;
   carrier_mismatch: boolean;
-  sender: Sender; parcel: Parcel; suggested: boolean; blocked: string[];
+  sender: Sender & { registration: string }; parcel: Parcel; suggested: boolean; blocked: string[];
   services: Record<string, string>; current_tracking: string;
 };
 type Doc = {
@@ -56,12 +58,15 @@ function Confirm({ order, parcel, previous, close, issue, amountMode }: {
   const invoice = order.manual_invoice ? "MANUAL" : invoiceChoice;
   const [agreed, setAgreed] = useState(false);
   const mismatch = order.current_tracking !== (previous?.tracking || "");
-  const needsEmail = duties === "DDU" && !parcel.recipient.email.trim();
+  const needsEmail = duties === "DAP" && !parcel.recipient.email.trim();
   return <Modal opened onClose={close} title={<b>{previous ? "Перевыпуск" : "Выпуск"} квитанции FedEx</b>}
     size="lg" centered>
     <Stack gap="md">
       <Text size="sm">Заказ {order.channel || order.number} · {parcel.recipient.name} · {countryText(parcel.country)}
         <br />1 место · {parcel.gross} г · {parcel.items.length} поз. · {usd(parcel.items.reduce((v, i) => v + i.cents, 0))}
+      </Text>
+      <Text size="sm">Инвойс <b>{order.invoice_number}</b> · {order.invoice_date} (Корея)
+        {duties && <> · Incoterms <b>{duties}</b></>}
       </Text>
       <AmountSummary info={order.valuation} mode={amountMode} />
       <CarrierWarning invoice={order} service="FedEx" />
@@ -71,10 +76,10 @@ function Confirm({ order, parcel, previous, close, issue, amountMode }: {
       <Radio.Group label="Кто оплачивает пошлины и налоги?" value={duties} onChange={setDuties}>
         <Stack gap="xs" mt="xs">
           <Radio value="DDP" label="DDP — отправитель" />
-          <Radio value="DDU" label="DDU — получатель" />
+          <Radio value="DAP" label="DAP — получатель" />
         </Stack>
       </Radio.Group>
-      {needsEmail && <Alert color="orange">Для DDU вернитесь к форме и укажите email получателя.</Alert>}
+      {needsEmail && <Alert color="orange">Для DAP вернитесь к форме и укажите email получателя.</Alert>}
       <Radio.Group label="Как оформить коммерческий инвойс?" value={invoice} onChange={setInvoice}>
         <Stack gap="xs" mt="xs">
           <Radio value="ETD" disabled={!!order.manual_invoice}
@@ -197,7 +202,8 @@ export function Fedex({ id }: { id: string }) {
       <div className="ems-section">
         <Group justify="space-between"><h3>Накладная № {o.number}</h3>
           <span>Перевозчик в 1С · {o.carrier || "не указан"}</span></Group>
-        <p>Отправитель · {o.sender.name} · {o.sender.city} · {o.sender.phone}</p>
+        <p>Отправитель · {o.sender.name}, REG NO: {o.sender.registration} · {o.sender.phone}
+          <br />{o.sender.postal} {o.sender.city} {o.sender.street}</p>
         <h3>Получатель · {countryText(p.country)}</h3>
         <div className="ems-grid">
           <AddressFields value={p.recipient} regionLabel="Регион (Province code)"
@@ -220,9 +226,11 @@ export function Fedex({ id }: { id: string }) {
               onChange={e => update({[key]: Number(e.currentTarget.value)})} />)}
         </div>
         <h3>Товары для FedEx и Commercial Invoice</h3>
+        {o.invoice_number && <Text size="sm">Инвойс <b>{o.invoice_number}</b> · {o.invoice_date} (Корея)</Text>}
         <InvoiceHint order={o} />
         <p>Проверьте названия и HS-коды из каталога ERP. Заполните недостающие данные.</p>
         <InvoiceLines items={p.items} original={o.parcel.items} gross={p.gross} carrier="FedEx"
+          productIds={o.product_ids}
           valuation={o.valuation} mode={edits?.amountMode}
           changeItems={(lines, mode) => update({ items: lines }, mode)} />
         <CarrierWarning invoice={o} service="FedEx" />

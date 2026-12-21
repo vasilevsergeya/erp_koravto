@@ -14,12 +14,24 @@ from sqlalchemy.orm import Session
 from app.api.inbox import writer
 from app.core.db import get_db
 from app.core.security import decrypt, encrypt
+from app.core.settings import direct_secret
 from app.ems import invoices, regions, valuation
 from app.ems.api import DEMO, bucket, order_reference, settings, signature
 from app.ems.documents import render
 from app.fedex.model import FedexDocument as Doc
 from app.fedex.shipment import (
-    SERVICES, Issue, Package, errors, manual_invoice_requirements, pdf_bytes, receipt, shipment,
+    SERVICES,
+    Exporter,
+    Issue,
+    Package,
+    errors,
+    identifiers,
+    invoice_number,
+    issue_date,
+    manual_invoice_requirements,
+    pdf_bytes,
+    receipt,
+    shipment,
 )
 from app.fedex.tracking import sync
 from app.models import AuditEvent, uid
@@ -35,11 +47,25 @@ def source(db, ident):
         raise HTTPException(422, "Для FedEx нужна расходная накладная 1С.")
     inv, p = invoices.load(db, ident)
     amounts = valuation.options(inv)
-    sender = settings(db).sender
+    exporter = direct_secret(db, "fedex.exporter")
+    if not exporter:
+        raise HTTPException(503, "Настройте реквизиты экспортёра FedEx в ERP.")
+    sender = Exporter.model_validate(exporter)
+    if not sender.email:
+        sender.email = settings(db).sender.email
+    day = issue_date()
     blocked = []
+    invoice_no = ""
+    product_ids = []
+    try:
+        invoice_no = invoice_number(inv.number, day)
+        product_ids = [identifiers(row, pos) for pos, row in enumerate(inv.items, 1)]
+    except ValueError as exc:
+        blocked.append(str(exc))
     if inv.closed or inv.returns:
         blocked.append("Накладная закрыта или есть возвраты. Проверьте заказ в 1С.")
     result = dict(number=inv.number, channel=inv.channel, carrier=inv.carrier,
+                  invoice_number=invoice_no, invoice_date=day.isoformat(), product_ids=product_ids,
                   carrier_mismatch=invoices.carrier_mismatch(inv.carrier, fedex=True),
                   current_tracking=inv.tracking.strip(), sender=sender, blocked=blocked,
                   parcel=p.model_dump(include=set(Package.model_fields)))
@@ -105,7 +131,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         raise HTTPException(422, "Подтвердите перевыпуск квитанции.")
     info, original = source(db, ident)
     if info["revision"] != body.revision:
-        raise HTTPException(409, "Накладная, курс или каталог изменились. Обновите данные.")
+        raise HTTPException(409, "Данные или дата инвойса изменились. Обновите форму.")
     original = valuation.selected(original, info.get("valuation"), body.amount_mode)
     p = body.parcel.as_parcel().for_shipping()
     if p.country != original.country:
@@ -115,14 +141,15 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     invoices.check_lines(p, original)
     sender = info["sender"]
     problems = info["blocked"] + errors(p, sender)
-    if body.duties == "DDU" and not p.recipient.email:
-        problems.append("Для DDU укажите email получателя для оплаты пошлин.")
+    if body.incoterms == "DAP" and not p.recipient.email:
+        problems.append("Для DAP укажите email получателя для оплаты пошлин.")
     if problems:
         raise HTTPException(422, " · ".join(problems[:15]))
     doc_id = uid()
     ref = order_reference(doc_id)
     try:
-        request = shipment(p, sender, body, ref, info["number"])
+        request = shipment(p, sender, body, ref, info["invoice_number"],
+                           info["invoice_date"], info["product_ids"])
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     previous_id = str(body.reissue_of or "")
@@ -140,6 +167,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     snapshot = dict(
         number=info["number"], current_tracking=current, confirm_mismatch=body.confirm_mismatch,
         carrier_mismatch=info["carrier_mismatch"],
+        invoice_number=info["invoice_number"], product_ids=info["product_ids"], incoterms=body.incoterms,
         sender=sender.model_dump(), parcel=p.model_dump(), stamp=request["shipDateStamp"],
     )
     if body.amount_mode:
@@ -149,7 +177,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     slot = signature(["fedex", str(ident), previous_id])
     created = db.scalar(insert(Doc).values(
         id=doc_id, invoice_id=str(ident), slot=slot, previous_id=previous_id, state="requesting",
-        service=body.service, duties=body.duties, invoice=body.invoice,
+        service=body.service, duties=body.incoterms, invoice=body.invoice,
         snapshot=encrypt(snapshot, doc_id),
     ).on_conflict_do_nothing().returning(Doc.id))
     if not created:
@@ -181,11 +209,10 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     notices = []
     if body.invoice == "MANUAL":
         try:
-            commercial = request["customsClearanceDetail"]["commercialInvoice"]
             manual = render(p, sender, f"{ref} / AWB {track}", request["shipDateStamp"], {"tracking": track},
-                            invoice_number=commercial["customerReferences"][0]["value"],
-                            production=True, postpaid=False, fedex_terms=body.duties,
-                            show_product_ids=False)
+                            invoice_number=info["invoice_number"], fedex_products=info["product_ids"],
+                            production=True, postpaid=False, fedex_terms=body.incoterms,
+                            fedex_registration=sender.registration)
             files["invoice"] = base64.b64encode(manual).decode("ascii")
         except Exception:
             notices.append("Не удалось подготовить копию инвойса ERP. Приложите свой документ.")

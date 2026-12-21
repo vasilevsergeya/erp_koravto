@@ -96,7 +96,9 @@ async function run() {
           current_tracking: fedexDocs[0]?.tracking || "",
           valuation: nonDollar([1000]),
           services: {INTERNATIONAL_ECONOMY: "FedEx International Economy"}, revision: "sample",
-          sender: {name: "Test Sender", city: "Seoul", phone: "123456789"}, blocked: [],
+          invoice_number: "KRV26120300001234", invoice_date: "2026-12-03",
+          product_ids: [{mpid: "PART-1_MOBS", nspid: "PART-1", spid: "NA"}],
+          sender: {name: "Test Sender", city: "Seoul", registration: "TEST-REG", phone: "123456789"}, blocked: [],
           parcel: { recipient: {...recipient, phone:"1234567", email:"test@example.invalid"},
             gross: 120, country: fedexDocs.length ? "DZ" : "AU", length: 10, width: 10, height: 10,
             items: [{...lines[0], description: "GASKET & CAP & SEAL", hs: "", cents: 0}], tax_id: "" } });
@@ -237,7 +239,10 @@ async function run() {
     const fit = button("Подогнать под общий вес");
     const restore = button("Вернуть исходные веса");
     const firstWeight = page.getByLabel("Нетто строки 1, г", {exact: true});
-    for (const [i, duties, mode] of [[0,"DDP","ETD"], [1,"DDU","MANUAL"]]) {
+    await page.getByText("KRV26120300001234", {exact: true}).waitFor();
+    await page.getByText(/M-PID PART-1_MOBS/).waitFor();
+    await page.getByText(/NS-PID PART-1 · S-PID NA/).waitFor();
+    for (const [i, duties, mode] of [[0,"DDP","ETD"], [1,"DAP","MANUAL"]]) {
       await page.getByLabel("HS-код позиции 1", {exact:true}).fill("012345");
       const control = i ? button("Перевыпустить квитанцию FedEx") : fedexRegister;
       assert.ok(await control.isDisabled());

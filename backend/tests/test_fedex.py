@@ -1,6 +1,8 @@
 """No network, carrier bookings, S3 writes or live invoices."""
 
 import base64
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -9,6 +11,7 @@ from uuid import uuid4
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from reportlab.pdfgen.canvas import Canvas
 from sqlalchemy import create_engine
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
@@ -19,7 +22,7 @@ from app.api.auth import current_user
 from app.core.db import get_db
 from app.ems import api as ems
 from app.ems.tracking import write_tracking
-from app.fedex import api, tracking
+from app.fedex import api, shipment, tracking
 from app.fedex.model import FedexDocument
 from app.models import AuditEvent, User
 
@@ -78,8 +81,14 @@ def case(monkeypatch):
     user = SimpleNamespace(role="manager", id=str(uuid4()))
     app.dependency_overrides[current_user] = lambda: user
     sender, p = ems.example()
-    inv = SimpleNamespace(number="INV-TEST", channel="TEST", tracking="", carrier="FedEx", currency="840",
-                          closed=False, returns=False)
+    inv = SimpleNamespace(number="00НФ-001234", date="2026-11-30", channel="TEST", tracking="",
+                          carrier="FedEx", currency="840", closed=False, returns=False,
+                          items=[SimpleNamespace(part=i.part, kind="000000001", kind_name="MOBS")
+                                 for i in p.items])
+    exporter = sender.model_dump() | dict(name="Test Export Co", registration="000-00-00000", email="")
+    monkeypatch.setattr(api, "direct_secret", lambda db, key: exporter if key == "fedex.exporter" else "")
+    monkeypatch.setattr(shipment, "now", lambda: datetime(2026, 12, 2, 15, 0, tzinfo=UTC))
+    monkeypatch.setattr(shipment.valuation, "rate", lambda currency: (date(2026, 12, 2), Decimal("0.90")))
     monkeypatch.setattr(api.invoices, "load", lambda db, ident: (inv, p))
     monkeypatch.setattr(api, "settings", lambda db: SimpleNamespace(sender=sender))
     monkeypatch.setattr(tracking, "check_replacement", lambda *a, **k: True)
@@ -155,7 +164,7 @@ def test_invalid_or_expanded_description_not_sent(case, value):
     case.write.assert_not_called()
 
 
-@pytest.mark.parametrize("duties,payer", [("DDP", "SENDER"), ("DDU", "RECIPIENT")])
+@pytest.mark.parametrize("duties,payer", [("DDP", "SENDER"), ("DAP", "RECIPIENT"), ("DDU", "RECIPIENT")])
 @pytest.mark.parametrize("mode", ["ETD", "MANUAL"])
 def test_issue(case, duties, payer, mode):
     case.provider.return_value = response(etd=mode == "ETD")
@@ -168,7 +177,19 @@ def test_issue(case, duties, payer, mode):
     assert route == "fedex-ship" and packet["reference"] == doc["reference"]
     req = packet["shipment"]
     customs = req["customsClearanceDetail"]
-    assert customs["commercialInvoice"]["termsOfSale"] == duties
+    terms = "DDP" if payer == "SENDER" else "DAP"
+    assert doc["duties"] == customs["commercialInvoice"]["termsOfSale"] == terms
+    assert req["shipDateStamp"] == "2026-12-03"
+    assert customs["commercialInvoice"]["customerReferences"] == [
+        {"customerReferenceType": "INVOICE_NUMBER", "value": "KRV26120300001234"}
+    ]
+    assert req["shipper"]["contact"]["companyName"] == "Test Export Co"
+    assert req["shipper"]["contact"]["emailAddress"] == "sender@example.com"
+    assert req["shipper"]["tins"] == [{"number": "000-00-00000", "tinType": "BUSINESS_NATIONAL"}]
+    assert "REG NO: 000-00-00000" in customs["commercialInvoice"]["comments"][0]
+    assert "M-PIDTEST-001_MOBS NS-PIDTEST-001 S-PIDNA" in customs["commercialInvoice"]["comments"][1]
+    assert all("regulatoryDetails" not in row for row in customs["commodities"])
+    assert case.write.call_args.args[2] == case.inv.number
     assert customs["dutiesPayment"]["paymentType"] == payer
     assert req["shippingChargesPayment"]["paymentType"] == "SENDER"
     assert customs["totalCustomsValue"] == dict(currency="USD", amount=42.1)
@@ -308,3 +329,83 @@ def test_onec_wire_contract():
         assert status == "synced"
         assert post.call_args.kwargs["json"] == dict(id=ident, number="ORDER",
                                                     previous_tracking=TRACK, fedex_tracking=NEXT)
+
+
+@pytest.mark.parametrize("mode", ["ETD", "MANUAL"])
+def test_eu_line_ids_and_repeated_parts(case, mode):
+    case.parcel.country = "DE"
+    for line, row, kind in zip(case.parcel.items, case.inv.items, ["MOBS", "RNKR"], strict=True):
+        line.part = row.part = "0000123"
+        row.kind_name = kind
+    info = case.client.get(case.url.removesuffix("/documents")).json()
+    assert [item["mpid"] for item in info["product_ids"]] == ["0000123_MOBS", "0000123_RNKR"]
+    assert info["invoice_number"] == "KRV26120300001234"
+    assert case.client.post(case.url, json=case.body() | {"invoice": mode}).json()["state"] == "ready"
+    req = case.provider.call_args.args[1]["shipment"]
+    for row, kind in zip(req["customsClearanceDetail"]["commodities"], ["MOBS", "RNKR"], strict=True):
+        sku = "0000123_" + kind
+        assert row["partNumber"] == "0000123"
+        assert row["regulatoryDetails"] == [{
+            "regulationCode": "EU_DE_MINIMIS", "productIdType": "SKU", "productId": sku,
+            "details": {"merchantProductId": sku, "nonStandardManufacturerProductId": "0000123",
+                        "standardManufacturerProductId": "NA"},
+        }]
+
+
+def test_pid_scope_and_currency(case, monkeypatch):
+    case.parcel.country = "FR"
+    case.parcel.items[1].cents = 1
+    case.parcel.items[0].cents = 19999
+    monkeypatch.setattr(shipment.valuation, "rate", lambda _: (date.today(), Decimal(".75")))
+    assert shipment.eu_pid_details(case.parcel)
+    case.parcel.items[0].cents += 1
+    assert not shipment.eu_pid_details(case.parcel)
+    monkeypatch.setattr(shipment.valuation, "rate", lambda _: None)
+    assert shipment.eu_pid_details(case.parcel)
+    case.parcel.country = "GB"
+    assert not shipment.eu_pid_details(case.parcel)
+
+
+def test_type_and_midnight_are_checked_before_issue(case, monkeypatch):
+    data = case.body()
+    row = case.inv.items[0]
+    row.kind_name = "RNKR"
+    assert case.client.post(case.url, json=data).status_code == 409
+    row.kind_name = ""
+    assert case.client.post(case.url, json=case.body()).status_code == 422
+    row.kind_name = "MOBS"
+    monkeypatch.setattr(shipment, "now", lambda: datetime(2026, 12, 3, 15, 0, tzinfo=UTC))
+    assert case.client.post(case.url, json=data).status_code == 409
+    info = case.client.get(case.url.removesuffix("/documents")).json()
+    assert info["invoice_number"] == "KRV26120400001234"
+    case.provider.assert_not_called()
+
+
+def test_numeric_document_and_legacy_kind():
+    assert shipment.invoice_number("0000-001234", date(2026, 12, 3)) == "KRV26120300001234"
+    assert shipment.invoice_number("123456789", date(2026, 12, 3)) == "KRV261203123456789"
+    with pytest.raises(ValueError):
+        shipment.invoice_number("unknown", date.today())
+    row = SimpleNamespace(kind="MOBS", kind_name="", part="00000A")
+    assert shipment.identifiers(row, 1)["mpid"] == "00000A_MOBS"
+
+
+def test_manual_invoice_prints_all_ids_and_exporter(case, monkeypatch):
+    labels = []
+    draw = Canvas.drawString
+
+    def capture(self, x, y, text, *args, **kwargs):
+        labels.append(text)
+        return draw(self, x, y, text, *args, **kwargs)
+
+    monkeypatch.setattr(Canvas, "drawString", capture)
+    body = case.body() | {"invoice": "MANUAL", "duties": "DAP"}
+    result = case.client.post(case.url, json=body).json()
+    assert result["has_invoice"] and result["state"] == "ready"
+    assert "Shipper/Exporter" in labels
+    assert "Test Export Co, REG NO: 000-00-00000" in labels
+    assert "TEL: +82 32 000 0000" in labels
+    assert "Incoterms   /   DAP" in labels
+    assert labels.count("NA") == 2
+    for part in ["TEST-001", "TEST-002"]:
+        assert part in labels and part + "_MOBS" in labels

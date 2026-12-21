@@ -42,6 +42,8 @@ def render(
     label_only: bool = False,
     label_format: LabelFormat = "a4",
     fedex_terms: str = "",
+    fedex_products: list[dict[str, str]] | None = None,
+    fedex_registration: str = "",
     invoice_number: str = "",
     legacy_hs: str | None = None,
     show_product_ids: bool = True,
@@ -50,7 +52,11 @@ def render(
 ) -> bytes:
     if label_format != "a4" and not label_only:
         raise ValueError("Custom paper sizes require a standalone EMS label")
-    if fedex_terms and (fedex_terms not in ("DDP", "DDU") or label_only or not production):
+    if fedex_terms and (
+        fedex_terms not in ("DDP", "DAP") or label_only or not production
+        or not fedex_registration or not invoice_number or not fedex_products
+        or len(fedex_products) != len(p.items)
+    ):
         raise ValueError("Invalid invoice parameters")
     if production and not fedex_terms and (
         not postpaid or receipt.get("prcpaymethcd") != POSTPAID
@@ -115,6 +121,20 @@ def render(
         label(x + 5, y + 10.8, title, 8, True, WHITE, width - 10)
 
     def address(x, y, a, sending):
+        if sending and fedex_terms:
+            band(x, y, 270, "Shipper/Exporter")
+            box(x, y + 15, 270, 99)
+            label(x + 7, y + 33, f"{a.name}, REG NO: {fedex_registration}", 10, True, INK, 256)
+            street = a.street.split(", ", 2)
+            district = ", ".join(street[:2]) + ("," if len(street) > 2 else "")
+            label(x + 7, y + 49, f"{a.postal} {a.city} {district}", 9, False, INK, 256)
+            if len(street) > 2:
+                label(x + 7, y + 62, street[2], 9, False, INK, 256)
+            label(x + 7, y + 75, "REPUBLIC OF KOREA", 8.5, True, BLUE)
+            label(x + 7, y + 91, "TEL: " + a.phone, 9, True)
+            if a.email:
+                label(x + 7, y + 104, a.email, 8.5, False, INK, 256)
+            return
         band(
             x,
             y,
@@ -197,9 +217,11 @@ def render(
         return y + 20
 
     def invoice_table(y, rows, start, last):
-        step = 24
+        step = 42 if fedex_terms else 24
         cols = [0, 24, 245, 281, 334, 401, 479, 540]
         heading = "Description / Product identifiers" if show_product_ids else "Description / Part number"
+        if fedex_terms:
+            heading = "Description of goods"
         headings = ["#", heading, "Qty", "Net (g)", "Value (USD)", "HS tariff no.", "Origin"]
         box(0, y, w, 17, BLUE, "#EAF1F9")
         for i, heading in enumerate(headings):
@@ -211,8 +233,23 @@ def render(
                 box(0, top_y, w, step, RULE, "#F6F9FC")
             line(0, top_y, w, top_y)
             label(5, top_y + 15, start + n + 1, 8, False, BLUE, 14)
-            label(29, top_y + 10, item.description, 8.5, True, INK, 211)
-            if show_product_ids:
+            label(29, top_y + (12 if fedex_terms else 10), item.description, 8.5, True, INK, 211)
+            if fedex_terms and fedex_products:
+                ids = fedex_products[start + n]
+                # A second band spans the full line, leaving space for long SKUs.
+                line(24, top_y + 17, w, top_y + 17)
+                for key, title, x, width in (
+                    ("mpid", "M-PID  /  Merchant SKU", 29, 208),
+                    ("nspid", "NS-PID  /  Manufacturer part number", 250, 198),
+                    ("spid", "S-PID  /  Standard", 460, 75),
+                ):
+                    label(x, top_y + 26, title, 7, True, BLUE, width)
+                    label(x, top_y + 37, ids[key], 8.5, False, INK, width)
+                for x in (245, 455):
+                    line(x, top_y + 17, x, top_y + step)
+                for x in cols[2:-1]:
+                    line(x, top_y, x, top_y + 17)
+            elif show_product_ids:
                 ids = item.product_ids
                 for key, x, offset, width in (
                     ("mpid", 29, 19, 58), ("nspid", 111, 21, 60), ("spid", 199, 17, 24),
@@ -224,11 +261,11 @@ def render(
             values = [item.qty, item.grams or "-", usd(item.cents), item.hs, item.origin]
             for i, value in enumerate(values, 2):
                 if value:
-                    label(cols[i+1] - 5, top_y + 15, value, 9, False, INK,
+                    label(cols[i+1] - 5, top_y + (12 if fedex_terms else 15), value, 9, False, INK,
                           cols[i+1] - cols[i] - 10, True)
         bottom = y + step * len(rows)
         for x in cols:
-            line(x, y - 17, x, bottom)
+            line(x, y - 17, x, y if fedex_terms and x not in (0, 24, w) else bottom)
         box(0, bottom, w, 20, RULE, "#EAF1F9")
         label(5, bottom + 13, "TOTAL   /   ALL GOODS" if last else "PAGE SUBTOTAL", 8, True)
         goods = p.items if last else rows
@@ -251,7 +288,7 @@ def render(
     if label_only:
         c.save()
         return data.getvalue()
-    per_page = 15
+    per_page = 9 if fedex_terms else 15
     pages = 1 if legacy else max(1, (len(p.items) + per_page - 1) // per_page)
     c.bookmarkPage("invoice")
     for page in range(pages):
@@ -278,7 +315,7 @@ def render(
             True,
         )
         if fedex_terms:
-            label(0, end + 43, "Terms of sale   /   " + fedex_terms, 9, True, BLUE, 210)
+            label(0, end + 43, "Incoterms   /   " + fedex_terms, 9, True, BLUE, 210)
         elif postpaid:
             label(0, end + 43, "Postage   /   Postpaid by contract", 9, True, BLUE, 210)
         if p.export_required:

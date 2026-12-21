@@ -3,6 +3,7 @@
 import base64
 import re
 import textwrap
+from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 from uuid import UUID
@@ -11,6 +12,7 @@ from zoneinfo import ZoneInfo
 from iso3166 import countries_by_alpha2
 from pydantic import Field
 
+from app.ems import valuation
 from app.ems.parcel import Address, Input, Line, Parcel, Sender, check, goods_errors
 from app.ems.valuation import Mode
 from app.models import now
@@ -20,6 +22,44 @@ SERVICES = {
     "FEDEX_INTERNATIONAL_PRIORITY_EXPRESS": "FedEx International Priority Express",
     "INTERNATIONAL_ECONOMY": "FedEx International Economy",
 }
+
+EU27 = frozenset("AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE".split())
+
+
+class Exporter(Sender):
+    registration: str = Field(min_length=1, max_length=25, pattern=r"^[a-zA-Z0-9 ./-]+$")
+
+
+def issue_date() -> date:
+    return now().astimezone(ZoneInfo("Asia/Seoul")).date()
+
+
+def invoice_number(number: str, day: date) -> str:
+    # Keep significant digits including any numeric prefix. Never use a tracking
+    # number or a sales-channel order number in place of the 1C document.
+    digits = re.sub(r"[^0-9]", "", number).lstrip("0")
+    if not digits or len(digits) > 26:
+        raise ValueError("Проверьте номер расходной накладной в 1С.")
+    return f"KRV{day:%y%m%d}{digits.zfill(8)}"
+
+
+def identifiers(row, position: int) -> dict[str, str]:
+    # kind is often the internal 1C key, e.g. 000000001 for MOBS.
+    kind = row.kind_name.strip().upper()
+    if not kind and re.fullmatch(r"[A-Za-z][A-Za-z0-9]{3}", row.kind):
+        kind = row.kind.upper()
+    if not row.part or not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]*", kind):
+        raise ValueError(f"Строка {position}. Проверьте артикул и тип товара в 1С для SKU FedEx.")
+    return {"mpid": f"{row.part}_{kind}", "nspid": row.part, "spid": "NA"}
+
+
+def eu_pid_details(p: Parcel) -> bool:
+    if p.country not in EU27:
+        return False
+    # Monetary values in the shipment are USD cents, not EUR. When a quote
+    # is unavailable, still supply the identifiers for EU customs.
+    quote = valuation.rate("EUR")
+    return quote is None or p.total * quote[1] <= 15000
 
 
 # FedEx Commercial Invoice Country List, checked 2026-12-21.
@@ -63,12 +103,17 @@ class Issue(Input):
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     parcel: Package
     service: str
-    duties: Literal["DDP", "DDU"]
+    duties: Literal["DDP", "DAP", "DDU"]
     invoice: Literal["ETD", "MANUAL"]
     confirm: bool = Field(strict=True)
     reissue_of: UUID | None = None
     confirm_reissue: bool = Field(default=False, strict=True)
     confirm_mismatch: bool = Field(default=False, strict=True)
+
+    @property
+    def incoterms(self) -> str:
+        # Older forms submit DDU for recipient-paid duties.
+        return "DDP" if self.duties == "DDP" else "DAP"
 
 
 def street_lines(value):
@@ -116,10 +161,10 @@ def party(a, country):
     return {"contact": contact, "address": address}
 
 
-def commodity(line):
+def commodity(line, ids, eu_pid):
     amount = Decimal(line.cents) / 100
     unit = (amount / line.qty).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
-    return {
+    item = {
         "description": line.description, "partNumber": line.part,
         "countryOfManufacture": line.origin, "harmonizedCode": line.hs,
         "quantity": line.qty, "quantityUnits": "PCS", "numberOfPieces": 1,
@@ -127,17 +172,37 @@ def commodity(line):
         "unitPrice": {"amount": float(unit), "currency": "USD"},
         "customsValue": {"amount": float(amount), "currency": "USD"},
     }
+    if eu_pid:
+        item["regulatoryDetails"] = [{
+            "regulationCode": "EU_DE_MINIMIS", "productIdType": "SKU", "productId": ids["mpid"],
+            "details": {
+                "merchantProductId": ids["mpid"],
+                "nonStandardManufacturerProductId": ids["nspid"],
+                "standardManufacturerProductId": ids["spid"],
+            },
+        }]
+    return item
 
 
-def shipment(p: Parcel, sender, options: Issue, reference, number):
+def shipment(p: Parcel, sender: Exporter, options: Issue, reference, invoice_no, stamp, product_ids):
     recipient = party(p.recipient, p.country)
     if p.tax_id:
         recipient["tins"] = [{"number": p.tax_id, "tinType": "PERSONAL_NATIONAL"}]
-    invoice_no = number if re.fullmatch(r"[ -~]{1,35}", number) else reference
+    shipper = party(sender, "KR")
+    shipper["tins"] = [{"number": sender.registration, "tinType": "BUSINESS_NATIONAL"}]
+    eu_pid = eu_pid_details(p)
+    comments = [f"Shipper/Exporter: {sender.name}, REG NO: {sender.registration}"]
+    if not eu_pid:
+        # The EU regulation code does not apply worldwide. Send line references
+        # as invoice comments without changing the product descriptions.
+        comments.extend(
+            f"{pos}. M-PID{ids['mpid']} NS-PID{ids['nspid']} S-PID{ids['spid']}"
+            for pos, ids in enumerate(product_ids, 1)
+        )
     request = {
-        "shipper": party(sender, "KR"), "recipients": [recipient],
+        "shipper": shipper, "recipients": [recipient],
         "serviceType": options.service, "packagingType": "YOUR_PACKAGING",
-        "shipDateStamp": now().astimezone(ZoneInfo("Asia/Seoul")).date().isoformat(),
+        "shipDateStamp": stamp,
         "shippingChargesPayment": {"paymentType": "SENDER"},
         "labelSpecification": {"imageType": "PDF", "labelStockType": "PAPER_4X6",
                                "labelFormatType": "COMMON2D"},
@@ -150,12 +215,12 @@ def shipment(p: Parcel, sender, options: Issue, reference, number):
         }],
         "customsClearanceDetail": {
             "isDocumentOnly": False,
-            "dutiesPayment": {"paymentType": "SENDER" if options.duties == "DDP" else "RECIPIENT"},
+            "dutiesPayment": {"paymentType": "SENDER" if options.incoterms == "DDP" else "RECIPIENT"},
             "commercialInvoice": {
-                "shipmentPurpose": "SOLD", "termsOfSale": options.duties,
+                "shipmentPurpose": "SOLD", "termsOfSale": options.incoterms, "comments": comments,
                 "customerReferences": [{"customerReferenceType": "INVOICE_NUMBER", "value": invoice_no}],
             },
-            "commodities": [commodity(i) for i in p.items],
+            "commodities": [commodity(i, ids, eu_pid) for i, ids in zip(p.items, product_ids, strict=True)],
             "totalCustomsValue": {"amount": p.total / 100, "currency": "USD"},
         },
     }
