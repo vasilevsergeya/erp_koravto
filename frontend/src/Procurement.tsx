@@ -830,7 +830,7 @@ function Picker({
   const [input, setInput] = useState(""),
     [search, setSearch] = useState(""),
     [page, setPage] = useState(1);
-  const [orderStatus, setOrderStatus] = useState("Заказ принят");
+  const [orderStatus, setOrderStatus] = useState("default");
   const [opened, setOpened] = useState<string[]>(() =>
     Array.from(new Set(doc?.lines.map((l) => l.invoice))),
   );
@@ -840,14 +840,19 @@ function Picker({
     q: search,
     page: String(page),
     page_size: "6",
-    procurement: "1",
   });
-  if (orderStatus) params.set("status", orderStatus);
+  const combined = orderStatus === "default" || orderStatus === "reorder";
+  const endpoint = combined ? root + "/orders" : "/api/onec-orders";
+  if (orderStatus === "reorder") params.set("reorder_only", "1");
+  if (!combined) {
+    params.set("procurement", "1");
+    if (orderStatus) params.set("status", orderStatus);
+  }
   const list = useQuery({
-    queryKey: ["supply", "orders", params.toString()],
+    queryKey: ["supply", "orders", endpoint, params.toString()],
     enabled,
     queryFn: () =>
-      api<{ orders: Invoice[]; total: number }>("/api/onec-orders?" + params),
+      api<{ orders: Invoice[]; total: number }>(endpoint + "?" + params),
     gcTime: 0,
     retry: false,
   });
@@ -869,13 +874,15 @@ function Picker({
         <h3>Подбор из заказов покупателей</h3>
         <div className="pr-tools">
           <select
-            aria-label="Статус заказа в 1С"
+            aria-label="Статус заказа в подборе"
             value={orderStatus}
             onChange={(e) => {
               setOrderStatus(e.target.value);
               setPage(1);
             }}
           >
+            <option value="default">Заказ принят + дозакупка</option>
+            <option value="reorder">Нужна дозакупка</option>
             <option value="Заказ принят">Заказ принят</option>
             <option value="Ждем товары">Ждём товары</option>
             <option value="Частично получен">Частично получен</option>
@@ -941,6 +948,7 @@ function Picker({
                 type="button"
                 className={opened.includes(o.id) ? "selected" : ""}
                 key={o.id}
+                data-reorder={o.procurement?.status === "Нужна дозакупка" || undefined}
                 onClick={() => {
                   setMode("all");
                   setQ("");

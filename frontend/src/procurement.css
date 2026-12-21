@@ -100,6 +100,12 @@
   gap: 3px;
   font: inherit;
 }
+.pr-invoices button[data-reorder] {
+  border-inline-start: 3px solid #d88a21;
+}
+.pr-invoices button[data-reorder] .purchase-progress {
+  color: #854509;
+}
 .pr-invoices button:hover,
 .pr-invoices button.selected {
   border-color: #148c82;

@@ -21,6 +21,88 @@ from app.services.onec_suppliers import OneCSupplier, ProductType
 
 
 class SupplyTest(unittest.TestCase):
+    def test_selection_reorders_and_accepted_paginated_together(self):
+        def row(n, status="Заказ принят"):
+            return p.onec_orders.Summary(
+                id=uuid4(), number=str(n), channel="", date="2026-01-01T00:00:00",
+                client="Test", client_code="", project="", amount="1", country="",
+                country_name="", status=status,
+            )
+        regular = [row(i) for i in range(207)]
+        extra = [row(210, "Ждем товары"), row(211, "Частично получен")]
+        promoted = [regular[201], *extra, regular[7]]
+        def source(db, *, page, page_size, q, status, procurement):
+            self.assertEqual(status, "Заказ принят")
+            self.assertTrue(procurement)
+            self.assertEqual(q, "Test")
+            start = (page - 1) * page_size
+            return p.onec_orders.Page(
+                orders=regular[start:start + page_size], page=page, page_size=page_size,
+                total=len(regular),
+            )
+        with (
+            patch.object(p, "_reorder_candidates", return_value=promoted) as candidates,
+            patch.object(p.onec_orders, "orders", side_effect=source) as accepted,
+        ):
+            only = p.selection_orders(None, q="Test", reorder_only=True)
+            self.assertEqual(only.orders, promoted)
+            accepted.assert_not_called()
+            for retries in [promoted, extra, [], regular[:8]]:
+                candidates.return_value = retries
+                actual = []
+                for n in range(1, 37):
+                    page = p.selection_orders(None, page=n, q="Test")
+                    self.assertLessEqual(len(page.orders), 6)
+                    self.assertEqual(page.total, len({r.id for r in regular + retries}))
+                    actual.extend(page.orders)
+                self.assertEqual(actual, retries + [r for r in regular if r not in retries])
+                candidates.assert_called_with(None, "Test")
+
+    def test_selection_excludes_resolved_closed_and_deleted(self):
+        def order(status, received=0):
+            return p.onec_orders.Detail(
+                id=uuid4(), number="INV", channel="web", date="2026-01-01T00:00:00",
+                client="Buyer", client_code="TEST", project="", amount="1", country="",
+                country_name="", status=status, receipt_status="ok", posted=True,
+                closed=False, returns=False, tracking="track", carrier="", weight_kg=None,
+                length=0, width=0, height=0, company="", payment="", shipping=0,
+                discount=0, extra=0, refunded=0, comment="", client_comment="",
+                recipient=dict(name="", street="", city="", region="", postal="", email="", phone=""),
+                items=[dict(part="A", kind="1", kind_name="Type", description="Part",
+                            price=1, amount=1, hs="", origin="", qty=2,
+                            received_qty=received, weight_kg=None)],
+            )
+        waiting = order("Ждем товары")
+        partial = order("Частично получен", 1)
+        blocked = order("Готов к отправке")
+        closed = order("Отправлен")
+        closed.closed = True
+        full = order("Ждем товары", 2)
+        reserved = order("Ждем товары")
+        replaced = order("Ждем товары")
+        current = [waiting, partial, blocked, closed, full, reserved, replaced]
+        by_id = {o.id: o for o in current}
+        rejected = dict(stage="sent", supplier_id=1, asked=2, refused=2, promised=0, received=0)
+        histories = {o.id: {("A", "TYPE"): [rejected]} for o in current}
+        histories[reserved.id]["A", "TYPE"].append(dict(stage="draft", asked=2))
+        histories[replaced.id]["A", "TYPE"].append(dict(rejected, supplier_id=2, refused=0))
+        db = Mock()
+        db.scalars.return_value.all.return_value = [uuid4(), *by_id]
+        def read(_, invoice):
+            if invoice not in by_id:
+                raise HTTPException(404, "Deleted")
+            return by_id[invoice]
+        with (
+            patch.object(p, "read_order", side_effect=read),
+            patch.object(p, "allocation_histories", return_value=histories),
+        ):
+            for q in ["", "BuY", "track", "test", "INV", "web"]:
+                result = p.selection_orders(db, q=q, reorder_only=True)
+                self.assertEqual([r.id for r in result.orders], [waiting.id, partial.id])
+                self.assertEqual([r.procurement.free for r in result.orders], [2, 1])
+                self.assertNotIn("recipient", result.model_dump()["orders"][0])
+            self.assertEqual(p.selection_orders(db, q="absent", reorder_only=True).total, 0)
+
     def test_excel(self):
         item = dict(part="00100", kind="A", name="=1+2", asked=2)
         header = dict(buyer="Test", phone="000", vendor="Vendor", brand="Brand")
@@ -272,12 +354,29 @@ class SupplyTest(unittest.TestCase):
             )
             self.assertEqual(p.pick_order(invoice, db, a)["lines"][0]["free"], 2)
             self.assertEqual(p.pick_order(invoice, db, a)["procurement"].status, "Нужна дозакупка")
+            # After the first supplier refuses, the invoice remains in the
+            # 1C waiting state but is actionable in the default picker.
+            order.status = "Ждем товары"
+            order.channel = order.client_code = order.tracking = ""
+            header = p.onec_orders.Summary(
+                id=invoice, number="001", channel="", date="2026-01-01T00:00:00",
+                client="test", client_code="", project="", amount=1, country="",
+                country_name="", status=order.status,
+            )
+            order.model_dump = header.model_dump
+            def needs_reorder():
+                with patch.object(p.onec_orders, "orders", return_value=p.onec_orders.Page(
+                        orders=[], page=1, page_size=6, total=0)):
+                    return any(o.id == invoice for o in p.selection_orders(db).orders)
+            self.assertTrue(needs_reorder())
             doc.lines[0].asked = 2
             with self.assertRaises(HTTPException):
                 p.draft(doc, db, actor)
             db.rollback()
             doc.supplier_id = b
             other = p.draft(doc, db, actor)["id"]
+            self.assertFalse(needs_reorder())
             p.cancel(other, p.Version(version=1), db, actor)
+            self.assertTrue(needs_reorder())
             self.assertEqual(p.pick_order(invoice, db, a)["lines"][0]["free"], 2)
             self.assertTrue(p.suppliers(db)["items"])

@@ -6,6 +6,8 @@ from decimal import Decimal
 from pydantic import BaseModel
 from sqlalchemy import text
 
+REORDER = "Нужна дозакупка"
+
 
 class SupplyItem(BaseModel):
     part: str
@@ -143,7 +145,7 @@ def summarize(lines, history):
     if received == total:
         label = "Получен"
     elif retry:
-        label = "Нужна дозакупка"
+        label = REORDER
     elif free:
         label = "К закупке" if free == total else "Частично распределён"
     elif reserved:

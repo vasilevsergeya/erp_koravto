@@ -6,7 +6,7 @@ from datetime import date
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -16,6 +16,8 @@ from app.api.auth import current_user
 from app.api.onec_orders import DB, order_reader
 from app.services.onec_suppliers import fetch_suppliers
 from app.services.procurement_progress import (
+    REORDER,
+    allocation_histories,
     allocation_history,
     availability,
     invoice_lines,
@@ -235,6 +237,92 @@ def catalog(lines):
             if item:
                 line["name"] = (item[0] or "").strip() or line["name"]
                 line["price"] = int(item[1]) if item[1] else None
+
+
+def _reorder_candidates(db, q):
+    # Start with actual refusals. Read the current 1C invoice before treating any
+    # historic refusal as actionable, including after reallocation or receipt.
+    ids = db.scalars(text("""
+        SELECT l.invoice FROM supply_line l
+        JOIN supply_request r ON r.id=l.request_id
+        WHERE r.stage='sent' AND l.refused > 0
+        GROUP BY l.invoice ORDER BY max(r.id) DESC, l.invoice
+    """)).all()
+    candidates = []
+    needle = q.strip().casefold()
+    for invoice in ids:
+        try:
+            order = read_order(db, invoice)
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                continue  # Deleted in 1C.
+            raise
+        if order.closed or order.receipt_status != "ok":
+            continue
+        if needle and not any(
+            needle in field.casefold()
+            for field in (order.number, order.channel, order.client, order.client_code, order.tracking)
+        ):
+            continue
+        candidates.append(order)
+    histories = allocation_histories(db, [order.id for order in candidates])
+    result = []
+    for order in candidates:
+        lines = invoice_lines(order)
+        history = histories[order.id]
+        progress = summarize(lines, history)
+        if not progress or progress.status != REORDER or any(v["blocked"] for v in lines.values()):
+            continue
+        # The picker only needs the same public header as the 1C register.
+        summary = onec_orders.Summary.model_validate(order.model_dump())
+        summary.procurement = progress
+        result.append(summary)
+    return result
+
+
+@router.get("/orders")
+def selection_orders(
+    db: DB,
+    page: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 6,
+    q: Annotated[str, Query(max_length=100)] = "",
+    reorder_only: bool = False,
+) -> onec_orders.Page:
+    """Prepend actionable refusals and paginate the union without duplicating accepted orders."""
+    retry = _reorder_candidates(db, q)
+    start = (page - 1) * page_size
+    stop = start + page_size
+    picked = retry[start:stop]
+    total = len(retry)
+    if not reorder_only:
+        # Only accepted reorders can also occur in the regular 1C stream.
+        promoted = {row.id for row in retry if row.status == "Заказ принят"}
+        skip = max(0, start - len(retry))
+        # One normal request in the common case. When the prefix shifts page
+        # boundaries, fetch only as far as the last needed accepted row.
+        size = 100 if retry else page_size
+        current = 1 if promoted else skip // size + 1
+        skip -= (current - 1) * size
+        seen = set(promoted)
+        while True:
+            batch = onec_orders.orders(
+                db, page=current, page_size=size, q=q, status="Заказ принят", procurement=True
+            )
+            total = len(retry) + batch.total - len(promoted)
+            for row in batch.orders:
+                if len(picked) >= page_size:
+                    break
+                if row.id in seen:
+                    continue
+                seen.add(row.id)
+                if skip:
+                    skip -= 1
+                else:
+                    picked.append(row)
+            if len(picked) >= page_size or current * size >= batch.total or not batch.orders:
+                break
+            current += 1
+    return onec_orders.Page(page=page, page_size=page_size, total=total, orders=picked)
 
 
 @router.get("/orders/{invoice}")

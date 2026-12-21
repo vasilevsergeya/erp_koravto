@@ -57,6 +57,15 @@ async function run() {
           error: actions.length === 1 ? "Нет связи с 1С" : "" }];
         return send({ id: 8 });
       }
+      if (p === "/api/procurement/orders") {
+        searches.push({ ...Object.fromEntries(searchParams), combined: true });
+        const retry = { ...invoice, status: "Ждем товары",
+          procurement: { status: "Нужна дозакупка", total: 4, free: 1, received: 0, reserved: 0, sent: 3 } };
+        if (searchParams.has("reorder_only")) return send({ total: 1, orders: [retry] });
+        return send({ total: 7, orders: searchParams.get("page") === "1"
+          ? [retry, { ...invoice, id: "another-id", number: "INV-008" }]
+          : [{ ...invoice, number: "INV-007-2" }] });
+      }
       if (p === "/api/onec-orders") {
         searches.push(Object.fromEntries(searchParams));
         return send({ total: 7, orders: [{ ...invoice,
@@ -100,11 +109,21 @@ async function run() {
     await page.setViewportSize({ width: 1280, height: 900 });
     await text("Новая заявка").click();
     await visible("Типы товаров · AAA, CCC");
-    const filter = page.getByLabel("Статус заказа в 1С");
+    const filter = page.getByLabel("Статус заказа в подборе");
     const list = page.locator(".pr-invoices");
     await list.getByText(/Закупка · Частично распределён/).waitFor();
-    assert.equal(searches.at(-1).status, "Заказ принят");
-    assert.equal(searches.at(-1).procurement, "1");
+    assert.equal(await filter.inputValue(), "default");
+    assert.equal(searches.at(-1).combined, true);
+    assert.ok(!("status" in searches.at(-1)));
+    assert.match(await list.locator("button").first().innerText(), /Нужна дозакупка/);
+    await list.locator("button[data-reorder]").click();
+    await visible("PART-AAA");
+    await filter.selectOption("reorder");
+    await list.getByText(/Закупка · Частично распределён/).waitFor({ state: "hidden" });
+    await list.getByText(/Закупка · Нужна дозакупка/).waitFor();
+    assert.equal(searches.at(-1).reorder_only, "1");
+    await filter.selectOption("default");
+    await list.getByText(/Закупка · Частично распределён/).waitFor();
     await text("Далее").click();
     await list.getByText(/INV-007-2/).waitFor();
     await filter.selectOption("Ждем товары");
@@ -120,6 +139,9 @@ async function run() {
     assert.ok(!("status" in searches.at(-1)));
     await filter.selectOption("Заказ принят");
     await list.getByText(/Заказ принят/).waitFor();
+    assert.equal(searches.at(-1).status, "Заказ принят");
+    assert.equal(searches.at(-1).procurement, "1");
+    assert.equal(await list.locator("[data-reorder]").count(), 0);
     await page.locator(".pr-invoices button").first().click();
     await visible("PART-AAA");
     await visible("PART-CCC");
@@ -159,7 +181,7 @@ async function run() {
     await page.getByText(/Переход в «Ждём товары» подтверждён/).waitFor();
     assert.deepEqual(actions, ["sent", "sync"]);
     assert.deepEqual(errors, []);
-    console.log("OK: type search, filter, bulk pick, change, save, empty, legacy, no matches, refresh");
+    console.log("OK: reorders and accepted orders, type search, filter, bulk pick, change, save, empty, legacy, no matches, refresh");
   } catch (error) {
     console.error(errors, picks, (await page.locator("body").innerText()).slice(-800));
     throw error;
