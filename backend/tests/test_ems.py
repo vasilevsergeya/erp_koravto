@@ -1111,7 +1111,9 @@ def test_issue_ems_with_another_carrier_then_sync_after_upgrade(monkeypatch, ser
     monkeypatch.setenv("EMS_PRODUCTION", "1")
     sender, parcel = api.example()
     inv = SimpleNamespace(number="INV", channel="TEST", tracking="", carrier="Fedex",
-                          currency="840", closed=False, returns=False, date="2026-01-01")
+                          currency="840", closed=False, returns=False, date="2026-01-01",
+                          shipping=Decimal("8.15"), amount=Decimal("50.25"),
+                          items=[SimpleNamespace(amount=Decimal(i.cents) / 100) for i in parcel.items])
     cfg = api.Settings(sender=sender, credentials=koreapost.Credentials(
         key="test", customer="0011223344", security="0123456789ABCDEF", approval="TEST"
     ))
@@ -1138,10 +1140,30 @@ def test_issue_ems_with_another_carrier_then_sync_after_upgrade(monkeypatch, ser
         form = api.invoice(ident, db, user)
         assert form["carrier_mismatch"] and not form["blocked"]
         request = api.Issue(mode="production", revision=form["revision"], confirm=True,
-                            parcel=parcel.model_copy(update={"service": service}))
+                            include_shipping=True, parcel=parcel.model_copy(update={"service": service}))
+        inv.amount += Decimal("0.01")
+        invalid = request.model_copy(update={"revision": api.invoice(ident, db, user)["revision"]})
+        with pytest.raises(api.HTTPException) as exc:
+            api.issue(ident, invalid, db, user)
+        assert exc.value.status_code == 422 and "Расхождение 0.01" in exc.value.detail
+        send.assert_not_called()
+        inv.amount = Decimal("50.25")
         doc = api.issue(ident, request, db, user)
         assert doc["state"] == "ready" and doc["onec_sync"] == "pending"
         assert send.call_args.args[1].service == service
+        assert send.call_args.args[1].total == 4210
+        record = db.get(EmsDocument, doc["id"])
+        saved = api.decrypt(record.snapshot, record.id)
+        assert saved["shipping_cents"] == 815 and saved["invoice_totals"]["source_total"] == "50.25"
+        with (
+            patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw,
+            patch("reportlab.pdfgen.canvas.Canvas.drawRightString", autospec=True) as right,
+        ):
+            api.render_record(record, label_only=True)
+            assert all(c.args[3] != "Shipping" for c in draw.call_args_list)
+            api.render_record(record)
+            printed = [c.args[3] for c in draw.call_args_list + right.call_args_list]
+            assert printed.count("Shipping") == printed.count("8.15") == printed.count("50.25") == 1
         support.assert_called_once_with(db, carrier_mismatch=True)
         write.assert_not_called()
         support.return_value = True
@@ -1213,3 +1235,18 @@ def test_onec_sync_endpoint(monkeypatch, status, expected):
     if status == 404:
         response.update(error="invoice_not_found")
         assert tracking.write_tracking(conn, invoice_id, "INV", track) == "conflict"
+
+
+def test_shipping_prints_once_after_all_pages(parcel):
+    sender, p = parcel
+    p.items = p.items * 8
+    with (
+        patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw,
+        patch("reportlab.pdfgen.canvas.Canvas.drawRightString", autospec=True) as right,
+    ):
+        render(p, sender, "TEST", "2026-01-01", {}, shipping_cents=815)
+        printed = [c.args[3] for c in draw.call_args_list + right.call_args_list]
+        assert printed.count("COMMERCIAL INVOICE") == 2
+        assert printed.count("Shipping") == printed.count("INVOICE TOTAL") == 1
+        assert printed.count("8.15") == printed.count("344.95") == 1
+        assert printed.index("Shipping") > max(i for i, t in enumerate(printed) if t == "Air filter")

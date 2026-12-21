@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 from app.ems import api as ems
 from app.ems import invoices, valuation
+from app.ems.invoices import request as read_invoice
 from app.ems.parcel import fields
 from app.fedex import api as fedex
 from app.fedex.shipment import Issue, shipment
@@ -53,17 +54,19 @@ def test_rates_freshness_and_cache(monkeypatch):
 def invoice(monkeypatch):
     sender, p = ems.example()
     inv = invoices.Invoice(
-        id=uuid4(), number="INV", channel="", date="2026-01-10", carrier="", tracking="",
+        id=uuid4(), number="INV-1", shipping="80", amount="380.40", channel="", date="2026-01-10", carrier="", tracking="",
         closed=False, returns=False, currency="643", country=p.country, weight_kg="0.99",
         length=p.length, width=p.width, height=p.height, recipient=p.recipient,
-        items=[dict(part=r.part, kind="", kind_name="", description=r.description,
+        items=[dict(part=r.part, kind="", kind_name="MOBS", description=r.description,
                     qty=r.qty, amount=amount, weight_kg=Decimal(r.grams)/1000/r.qty,
                     hs="", origin=r.origin) for r, amount in zip(p.items, ["100.40", "200.00"])],
     )
     monkeypatch.setattr(invoices, "request", lambda db, ident: inv)
     monkeypatch.setattr(invoices, "catalog_rows", lambda rows: {
-        r.part: [{"hs_code": r.hs}] for r in p.items
+        r.part: [{"hs_code": r.hs, "nomenclature_type": "MOBS"}] for r in p.items
     })
+    exporter = sender.model_dump() | {"registration": "TEST-123"}
+    monkeypatch.setattr(fedex, "direct_secret", lambda db, key: exporter)
     for module in (ems, fedex):
         monkeypatch.setattr(module, "settings", lambda db: SimpleNamespace(sender=sender))
     monkeypatch.setattr(valuation, "rate", lambda currency: (datetime.now(UTC).date(), Decimal(80)))
@@ -87,7 +90,8 @@ def test_shared_values_and_documents(invoice, mode, expected):
     )
     options = Issue(revision=info["revision"], parcel=info["parcel"], confirm=True,
                     amount_mode=mode, service="INTERNATIONAL_ECONOMY", duties="DDP", invoice="ETD")
-    req = shipment(p, info["sender"], options, "TEST", "INV")
+    req = shipment(p, info["sender"], options, "TEST", info["invoice_number"],
+                   info["invoice_date"], info["product_ids"])
     customs = req["customsClearanceDetail"]
     assert customs["totalCustomsValue"] == dict(currency="USD", amount=sum(expected)/100)
     assert [c["customsValue"]["amount"] for c in customs["commodities"]] == [v/100 for v in expected]
@@ -122,7 +126,7 @@ def test_changed_rate_and_modified_amount_block_before_booking(invoice, monkeypa
     monkeypatch.setattr(valuation, "rate", lambda currency: (datetime.now(UTC).date(), Decimal(81)))
     with pytest.raises(HTTPException) as exc:
         fedex.issue(invoice.id, body, None)
-    assert exc.value.status_code == 409 and "курс" in exc.value.detail
+    assert exc.value.status_code == 409 and "Обновите форму" in exc.value.detail
 
 
 def test_usd_needs_neither_rate_nor_selection(invoice, monkeypatch):
@@ -132,3 +136,41 @@ def test_usd_needs_neither_rate_nor_selection(invoice, monkeypatch):
     assert "valuation" not in data and data["parcel"].total == 30040
     with pytest.raises(HTTPException):
         valuation.selected(data["parcel"], None, "convert")
+
+
+@pytest.mark.parametrize("mode,shipping,total", [("convert", 100, 476), ("already_usd", 8000, 38040)])
+def test_shipping_uses_selected_currency(invoice, mode, shipping, total):
+    info, p = fedex.source(None, invoice.id)
+    assert info["invoice_totals"] == ems.order(None, invoice.id)["invoice_totals"]
+    p = valuation.selected(p, info["valuation"], mode)
+    assert valuation.checked_shipping(info, mode, p) == shipping
+    assert p.total + shipping == total
+
+
+@pytest.mark.parametrize("fee,amount", [(None, "300.40"), ("-1", "299.40"), ("80", None),
+                                         ("80.00", "380.39"), ("0.40", "300.80")])
+def test_shipping_rejects_missing_negative_mismatched_and_rounded_totals(invoice, fee, amount):
+    invoice.shipping = Decimal(fee) if fee else None
+    invoice.amount = Decimal(amount) if amount else None
+    info, original = fedex.source(None, invoice.id)
+    p = valuation.selected(original, info["valuation"], "convert")
+    with pytest.raises(HTTPException) as exc:
+        valuation.checked_shipping(info, "convert", p)
+    assert exc.value.status_code == 422
+
+
+def test_order_detail_has_amount_and_shipping_but_no_extra_customer_fields(invoice, monkeypatch):
+    raw = invoice.model_dump(mode="json")
+    raw.update(date="2026-01-10T12:15:00", shipping=80, amount=380.4, client_comment="ignored")
+    raw["items"][0].update(price=10, received_qty=1)
+    original_client = httpx.Client
+
+    def reply(request):
+        assert request.url.path.endswith("/orders") and request.url.params["id"] == str(invoice.id)
+        return httpx.Response(200, json=raw)
+
+    monkeypatch.setattr(invoices, "connection_settings", lambda db: (("https://example.test", "u", "p"), None))
+    monkeypatch.setattr(httpx, "Client", lambda **kw: original_client(transport=httpx.MockTransport(reply), **kw))
+    inv = read_invoice(Mock(), ident=invoice.id)
+    assert inv.shipping == 80 and inv.amount == Decimal("380.4") and inv.date == "2026-01-10"
+    assert "client_comment" not in inv.model_dump() and "price" not in inv.items[0].model_dump()

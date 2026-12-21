@@ -95,6 +95,7 @@ async function run() {
           manual_invoice: fedexDocs.length ? {signature: true, letterhead: true} : null,
           current_tracking: fedexDocs[0]?.tracking || "",
           valuation: nonDollar([1000]),
+          invoice_totals: {convert: {shipping: 5, total: 15}, already_usd: {shipping: 500, total: 1500}},
           services: {INTERNATIONAL_ECONOMY: "FedEx International Economy"}, revision: "sample",
           invoice_number: "KRV26120300001234", invoice_date: "2026-12-03",
           product_ids: [{mpid: "PART-1_MOBS", nspid: "PART-1", spid: "NO"}],
@@ -158,6 +159,8 @@ async function run() {
         }
         return send({ ...rows[25], carrier: "FedEx", carrier_mismatch: true,
           current_tracking: rows[25].tracking || "",
+          invoice_totals: documents.length ? {error: "Расхождение 0.01 USD"} :
+            {already_usd: {shipping: 501, total: 15501}},
           valuation: !documents.length && !rows[25].tracking ? nonDollar(lines.map(l => l.cents)) : undefined,
           sender: {}, blocked: [], issues: [], revision: "sample", region_source: "geonames",
           parcel: { recipient, gross: 1500, country: "AU", items: lines, service: "31", tax_id: "" } });
@@ -283,7 +286,13 @@ async function run() {
         await etd.check();
       }
       assert.ok(await request.isDisabled());
-      await page.getByRole("dialog").getByRole("checkbox").check();
+      const delivery = page.getByRole("checkbox", { name: "Включать доставку в инвойс" });
+      assert.ok(!await delivery.isChecked());
+      await delivery.check();
+      await page.getByRole("dialog").getByText("Shipping", {exact: true}).waitFor();
+      await page.getByRole("dialog").getByText(i ? "5.00 USD" : "0.05 USD", {exact: true}).waitFor();
+      assert.equal(await page.getByRole("dialog").getByText(i ? "15.00 USD" : "0.15 USD", {exact: true}).count(), 2);
+      await page.getByRole("dialog").getByRole("checkbox", {name: /Подтверждаю/}).check();
       assert.equal(fedexRequests.length, i);
       await request.click();
       await page.locator('a[href="/api/fedex/documents/fed-' + (i+1) + '/label.pdf"]').waitFor();
@@ -294,6 +303,8 @@ async function run() {
       assert.equal(sent.amount_mode, i ? "already_usd" : "convert");
       assert.equal(sent.parcel.items[0].cents, i ? 1000 : 10);
       assert.equal(sent.invoice, mode);
+      assert.equal(sent.include_shipping, true);
+      assert.ok(!("shipping_cents" in sent));
       assert.equal(sent.duties, duties);
       assert.equal(sent.confirm_reissue, !!i);
       assert.equal(sent.parcel.items[0].hs, "012345");
@@ -397,6 +408,11 @@ async function run() {
     await register.click();
     assert.ok(await radio("A4").isChecked());
     await radio(printer).check();
+    const shipping = dialog.getByRole("checkbox", {name: "Включать доставку в инвойс"});
+    assert.ok(!await shipping.isChecked());
+    await shipping.check();
+    await dialog.getByText("5.01 USD", {exact: true}).waitFor();
+    assert.equal(await dialog.getByText("155.01 USD", {exact: true}).count(), 2);
     await radio("Merchandise 상품").check();
     await exportFlag.check();
     await radio("EMS Premium").check();
@@ -426,6 +442,7 @@ async function run() {
     assert.ok(!("label_format" in submissions[0].parcel));
     assert.equal(await button("Перегенерировать").count(), 0);
     assert.equal(submissions[0].mode, "production");
+    assert.equal(submissions[0].include_shipping, true);
     assert.equal(submissions[0].amount_mode, "already_usd");
     const replace = button("Перевыпустить квитанцию");
     assert.ok(await replace.isDisabled());
@@ -450,9 +467,15 @@ async function run() {
     await replace.click();
     assert.ok(await issueAgain.isDisabled());
     await accept.check();
+    assert.ok(!await shipping.isChecked());
+    await shipping.check();
+    await dialog.getByText("Расхождение 0.01 USD").waitFor();
+    assert.ok(await issueAgain.isDisabled());
+    await shipping.uncheck();
     await issueAgain.click();
     await text("Предыдущая · без отмены").waitFor();
     assert.equal(submissions.length, 3);
+    assert.equal(submissions[2].include_shipping, false);
     assert.ok(submissions[2].confirm_reissue && submissions[2].reissue_of === "first");
     assert.equal(await text("Бланк EMS · A4").count(), 2);
     assert.equal(await text("PDF с инвойсом").count(), 2);

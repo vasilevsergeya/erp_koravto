@@ -22,7 +22,7 @@ import { api } from "./api";
 import { EmsFee, type PostalFee } from "./EmsFee";
 import {
   AddressFields, checkGoods, countryName, countryText, InvoiceLines, shippingItems, usd,
-  AmountSummary, CarrierWarning, type Address, type AmountMode, type Line, type Sender, type Valuation,
+  AmountSummary, CarrierWarning, useInvoiceShipping, type InvoiceTotals, type Address, type AmountMode, type Line, type Sender, type Valuation,
 } from "./ShippingFields";
 import "./ems.css";
 
@@ -53,6 +53,7 @@ type Match = {
 };
 type Invoice = {
   valuation?: Valuation;
+  invoice_totals?: InvoiceTotals;
   amountMode?: AmountMode;
   id: string;
   number: string;
@@ -159,13 +160,14 @@ function ShippingDialog({ request, invoice, close, submit }: {
   request: Request;
   invoice: Invoice;
   close: () => void;
-  submit: (values: Options, format: LabelFormat) => void;
+  submit: (values: Options, format: LabelFormat, includeShipping: boolean) => void;
 }) {
   const dev = request.mode === "dev";
   const live = request.mode === "production";
   const { previous } = request;
   const mismatch = live && tracksDiffer(invoice, previous);
   const needsConsent = !!previous || mismatch;
+  const shipping = useInvoiceShipping(invoice.invoice_totals, invoice.amountMode, invoice.parcel.items);
   const [accepted, setAccepted] = useState(false);
   const [format, setFormat] = useState<LabelFormat>("a4");
   const source = previous?.options ?? invoice.parcel;
@@ -207,6 +209,7 @@ function ShippingDialog({ request, invoice, close, submit }: {
           HS-коды по порядку строк · {invoice.parcel.items.map(item => item.hs).join(", ")}
         </Text>
         <AmountSummary info={invoice.valuation} mode={invoice.amountMode} />
+        {!invoice.demo && shipping.control}
         <Checkbox label="수출면장건 · Требуется экспортная декларация"
           checked={required} onChange={(e) => setRequired(e.currentTarget.checked)} />
         {standardExport && (demoExport ? (
@@ -265,11 +268,11 @@ function ShippingDialog({ request, invoice, close, submit }: {
             : "Подтверждаю новую заявку. Прежняя заявка останется действующей."} />}
         <Group justify="flex-end" gap="xs">
           <Button variant="default" onClick={close}>Отмена</Button>
-          <Button disabled={invalid || demoExport || (needsConsent && !accepted)} onClick={() => submit({
+          <Button disabled={invalid || demoExport || shipping.blocked || (needsConsent && !accepted)} onClick={() => submit({
             service, category, export_required: required,
             export_number: standardExport ? declaration : "",
             export_split: standardExport && split,
-          }, format)}>
+          }, format, shipping.included)}>
             {needsConsent ? "Получить новый трек" : live ? "Зарегистрировать в Korea Post" : "Передать в тестовый API"}
           </Button>
         </Group>
@@ -453,7 +456,8 @@ export function Ems({ admin, invoiceId, editHs }: {
       result.onec_sync === "conflict" ? "Сверьте накладную в 1С." :
       "1С пока не подтвердила запись. ERP повторит попытку автоматически.");
   };
-  const issue = async ({ mode, previous }: Request, options: Options, format: LabelFormat) => {
+  const issue = async ({ mode, previous }: Request, options: Options, format: LabelFormat,
+                       includeShipping: boolean) => {
     if (!invoice || !p) return;
     const parcel = { ...p, ...options, items: shippingItems(p.items) };
     update(options);
@@ -461,6 +465,7 @@ export function Ems({ admin, invoiceId, editHs }: {
       endpoint + "/invoices/" + invoice.id + "/documents",
       "POST",
       { mode, parcel, revision: invoice.revision, confirm: true, amount_mode: invoice.amountMode,
+        include_shipping: includeShipping,
         ...(mode === "production" && tracksDiffer(invoice, previous) && { confirm_mismatch: true }),
         ...(previous && { reissue_of: previous.id, confirm_reissue: true }) },
     ).catch(async (err) => {
@@ -489,9 +494,9 @@ export function Ems({ admin, invoiceId, editHs }: {
       {request && invoice && (
         <ShippingDialog request={request} invoice={invoice}
           close={() => setRequest(undefined)}
-          submit={(options, format) => {
+          submit={(options, format, includeShipping) => {
             setRequest(undefined);
-            void run(() => issue(request, options, format));
+            void run(() => issue(request, options, format, includeShipping));
           }} />
       )}
       <fieldset disabled={busy}>

@@ -47,6 +47,8 @@ class Invoice(Input):
     closed: bool
     returns: bool
     currency: str = ""
+    amount: Decimal | None = None
+    shipping: Decimal | None = None
     country: str
     weight_kg: Decimal | None = None
     length: int
@@ -75,7 +77,10 @@ def request(db, *, number=None, ident=None):
     if not all([base, username, password]):
         raise HTTPException(503, "Заполните настройки подключения к 1С.")
     try:
-        url = customer_endpoint(base).rsplit("/", 1)[0] + "/ems-invoices"
+        # /orders returns the same lines plus СтоимостьДоставки and СуммаДокумента
+        # in one read. Keep the lightweight EMS search for document numbers.
+        endpoint = "/orders" if ident else "/ems-invoices"
+        url = customer_endpoint(base).rsplit("/", 1)[0] + endpoint
         query = {"id": str(ident)} if ident else {"number": number}
         with httpx.Client(
             auth=(username, password),
@@ -88,7 +93,7 @@ def request(db, *, number=None, ident=None):
             if ident and b"invoice_not_found" in response.content:
                 raise HTTPException(404, "Накладная удалена или недоступна.")
             raise HTTPException(
-                503, "Метод /ems-invoices недоступен. Обновите расширение Коравто в 1С."
+                503, f"Метод {endpoint} недоступен. Обновите расширение Коравто в 1С."
             )
         if response.status_code in (401, 403):
             raise HTTPException(403, "Проверьте права чтения накладных и справочников в 1С.")
@@ -96,7 +101,8 @@ def request(db, *, number=None, ident=None):
         data = response.json(parse_float=Decimal)
         if not ident:
             return Results.model_validate(data)
-        invoice = Invoice.model_validate(data)
+        invoice = Invoice.model_validate(data, extra="ignore")
+        invoice.date = invoice.date.partition("T")[0]
         if invoice.id != ident:
             raise ValueError
         return invoice

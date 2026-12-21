@@ -99,6 +99,7 @@ class Package(Input):
 
 
 class Issue(Input):
+    include_shipping: bool = Field(default=False, strict=True)
     amount_mode: Mode | None = None
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     parcel: Package
@@ -184,7 +185,10 @@ def commodity(line, ids, eu_pid):
     return item
 
 
-def shipment(p: Parcel, sender: Exporter, options: Issue, reference, invoice_no, stamp, product_ids):
+def shipment(p: Parcel, sender: Exporter, options: Issue, reference, invoice_no, stamp, product_ids,
+             *, shipping_cents: int | None = None):
+    if options.include_shipping != (shipping_cents is not None):
+        raise ValueError("Проверьте стоимость доставки для инвойса.")
     recipient = party(p.recipient, p.country)
     if p.tax_id:
         recipient["tins"] = [{"number": p.tax_id, "tinType": "PERSONAL_NATIONAL"}]
@@ -224,6 +228,11 @@ def shipment(p: Parcel, sender: Exporter, options: Issue, reference, invoice_no,
             "totalCustomsValue": {"amount": p.total / 100, "currency": "USD"},
         },
     }
+    if shipping_cents is not None:
+        # Freight is a separate invoice charge. totalCustomsValue sums commodities only.
+        request["customsClearanceDetail"]["commercialInvoice"]["freightCharge"] = {
+            "amount": shipping_cents / 100, "currency": "USD",
+        }
     if options.invoice == "ETD":
         request["shipmentSpecialServices"] = {
             "specialServiceTypes": ["ELECTRONIC_TRADE_DOCUMENTS"],

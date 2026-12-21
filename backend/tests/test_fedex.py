@@ -83,7 +83,9 @@ def case(monkeypatch):
     sender, p = ems.example()
     inv = SimpleNamespace(number="00НФ-001234", date="2026-11-30", channel="TEST", tracking="",
                           carrier="FedEx", currency="840", closed=False, returns=False,
-                          items=[SimpleNamespace(part=i.part, kind="000000001", kind_name="MOBS")
+                          shipping=Decimal("8.15"), amount=Decimal("50.25"),
+                          items=[SimpleNamespace(part=i.part, amount=Decimal(i.cents) / 100,
+                                                 kind="000000001", kind_name="MOBS")
                                  for i in p.items])
     exporter = sender.model_dump() | dict(name="Test Export Co", registration="000-00-00000", email="")
     monkeypatch.setattr(api, "direct_secret", lambda db, key: exporter if key == "fedex.exporter" else "")
@@ -195,6 +197,7 @@ def test_issue(case, duties, payer, mode):
     assert case.write.call_args.args[2] == case.inv.number
     assert customs["dutiesPayment"]["paymentType"] == payer
     assert req["shippingChargesPayment"]["paymentType"] == "SENDER"
+    assert "freightCharge" not in customs["commercialInvoice"]
     assert customs["totalCustomsValue"] == dict(currency="USD", amount=42.1)
     first, second = customs["commodities"]
     assert first["description"] == "GASKET AND CAP AND SEAL"
@@ -444,3 +447,43 @@ def test_unrelated_refusal_keeps_fedex_code(case):
     rejected = case.client.post(case.url, json=case.body()).json()
     assert rejected["warning"] == "Заявка отклонена. Код FedEx BAD.ADDRESS"
     assert case.client.get(case.url).json()[0]["warning"] == rejected["warning"]
+
+
+@pytest.mark.parametrize("mode", ["ETD", "MANUAL"])
+@pytest.mark.parametrize("fee,total", [("8.15", "50.25"), ("0.00", "42.10")])
+def test_invoice_shipping_is_separate(case, mode, fee, total):
+    case.inv.shipping, case.inv.amount = Decimal(fee), Decimal(total)
+    case.provider.return_value = response(etd=mode == "ETD")
+    with (
+        patch.object(Canvas, "drawString", autospec=True) as draw,
+        patch.object(Canvas, "drawRightString", autospec=True) as right,
+    ):
+        result = case.client.post(case.url, json=case.body() | {
+            "invoice": mode, "include_shipping": True,
+        }).json()
+        assert result["state"] == "ready" and result["has_invoice"]
+        if mode == "MANUAL":
+            labels = [c.args[3] for c in draw.call_args_list + right.call_args_list]
+            assert labels.count("Shipping") == labels.count("INVOICE TOTAL") == 1
+            assert fee in labels and total in labels
+    customs = case.provider.call_args.args[1]["shipment"]["customsClearanceDetail"]
+    assert customs["commercialInvoice"]["freightCharge"] == {"amount": float(fee), "currency": "USD"}
+    assert customs["totalCustomsValue"]["amount"] == 42.1
+    assert [i["customsValue"]["amount"] for i in customs["commodities"]] == [26.4, 15.7]
+
+
+def test_shipping_mismatch_stale_form_and_tampering(case):
+    data = case.body() | {"include_shipping": True}
+    assert case.client.post(case.url, json=data | {"shipping_cents": 815}).status_code == 422
+    case.inv.amount = Decimal("50.24")
+    assert case.client.post(case.url, json=data).status_code == 409
+    updated = case.body()
+    refusal = case.client.post(case.url, json=updated | {"include_shipping": True})
+    assert refusal.status_code == 422 and "Расхождение 0.01 USD" in refusal.json()["detail"]
+    assert "50.25" in refusal.json()["detail"] and "50.24" in refusal.json()["detail"]
+    case.provider.assert_not_called()
+    case.write.assert_not_called()
+    assert case.client.get(case.url).json() == []
+    assert case.client.post(case.url, json=updated).json()["state"] == "ready"
+    customs = case.provider.call_args.args[1]["shipment"]["customsClearanceDetail"]
+    assert "freightCharge" not in customs["commercialInvoice"]

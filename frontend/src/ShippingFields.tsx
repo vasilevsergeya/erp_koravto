@@ -1,4 +1,5 @@
-import { Alert, Button, Group, Radio, Stack, Text, TextInput } from "@mantine/core";
+import { useState } from "react";
+import { Alert, Button, Checkbox, Group, Radio, Stack, Text, TextInput } from "@mantine/core";
 import { EmsHsField } from "./EmsHsField";
 import { fitWeights } from "./shippingWeights";
 
@@ -45,6 +46,41 @@ export type Valuation = {
   as_of?: string; per_usd?: string; convert?: number[] | null; already_usd: number[] | null;
 };
 
+type InvoiceAmounts = { shipping: number; total: number; error?: string } | { error: string };
+export type InvoiceTotals = {
+  error?: string;
+  already_usd?: InvoiceAmounts;
+  convert?: InvoiceAmounts;
+};
+
+export function useInvoiceShipping(totals: InvoiceTotals | undefined, mode: AmountMode | undefined, items: Line[]) {
+  const [included, setIncluded] = useState(false);
+  const selected = totals?.[mode ?? "already_usd"];
+  const values = selected && "shipping" in selected ? selected : undefined;
+  const goods = items.reduce((sum, item) => sum + item.cents, 0);
+  const total = values && goods + values.shipping;
+  const error = totals?.error || selected?.error ||
+    (!values ? "Не удалось получить суммы из 1С. Откройте накладную заново."
+      : total !== values.total ? "Итог не совпадает с 1С. Проверьте накладную." : "");
+  const control = <Stack gap={6}>
+    <Checkbox label="Включать доставку в инвойс" checked={included}
+      onChange={event => setIncluded(event.currentTarget.checked)} />
+    {included && values && total !== undefined && <Stack gap={2} pl="xl" aria-live="polite">
+      <Group justify="space-between"><Text size="sm">Товары</Text><Text size="sm">{usd(goods)}</Text></Group>
+      <Group justify="space-between"><Text size="sm">Shipping</Text><Text size="sm">{usd(values.shipping)}</Text></Group>
+      <Group justify="space-between" c={error ? "red" : "teal.9"}>
+        <Text size="sm" fw={650}>Итого в инвойсе</Text><Text size="sm" fw={650}>{usd(total)}</Text>
+      </Group>
+      <Group justify="space-between">
+        <Text size="sm">{mode === "convert" ? "Итого в 1С в пересчёте на USD" : "Итого в 1С"}</Text>
+        <Text size="sm">{usd(values.total)}</Text>
+      </Group>
+    </Stack>}
+    {included && error && <Alert color="red" title="Выпуск с доставкой недоступен">{error}</Alert>}
+  </Stack>;
+  return { included, blocked: included && !!error, control };
+}
+
 const sumUsd = (amounts: number[]) => usd(amounts.reduce((sum, value) => sum + value, 0));
 const rateDate = (day?: string) => day?.split("-").reverse().join(".");
 
@@ -63,7 +99,7 @@ export function AmountSummary({ info, mode }: { info?: Valuation; mode?: AmountM
   if (!info || !mode) return null;
   return <Alert color="blue">
     {mode === "convert"
-      ? <>В 1С указано {info.total} {info.currency}. Курс на {rateDate(info.as_of)} · 1 USD = {info.per_usd} {info.currency}.</>
+      ? <>Товары в 1С на сумму {info.total} {info.currency}. Курс на {rateDate(info.as_of)} · 1 USD = {info.per_usd} {info.currency}.</>
       : <>Суммы строк уже в USD. Пересчёта по валюте 1С ({info.currency}) не будет.</>}
   </Alert>;
 }

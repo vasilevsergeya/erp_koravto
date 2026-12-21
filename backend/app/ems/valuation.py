@@ -10,7 +10,7 @@ import httpx
 from fastapi import HTTPException
 from iso4217 import Currency
 
-from app.ems.parcel import Parcel
+from app.ems.parcel import Parcel, usd
 
 Mode = Literal["convert", "already_usd"]
 _codes = {str(c.number): c.code for c in Currency}
@@ -104,3 +104,61 @@ def selected(original: Parcel, info: dict | None, mode: Mode | None) -> Parcel:
         row.model_copy(update={"cents": value})
         for row, value in zip(original.items, values, strict=True)
     ]})
+
+
+def invoice_totals(inv, info: dict | None, parcel: Parcel) -> dict:
+    """Sign both original amounts and each available USD comparison with the form."""
+    if inv.shipping is None or inv.amount is None:
+        return {"error": "1С не передала стоимость доставки или итог накладной. Проверьте заказ в 1С."}
+    goods = sum((row.amount for row in inv.items), Decimal(0))
+    total = goods + inv.shipping
+    result: dict = {
+        "source_shipping": str(inv.shipping), "source_total": str(inv.amount),
+        "source_goods": str(goods), "currency": inv.currency,
+    }
+    if inv.shipping < 0 or inv.amount < 0:
+        result["error"] = "Стоимость доставки или итог накладной отрицательный. Исправьте заказ в 1С."
+        return result
+    if total != inv.amount:
+        currency = code(inv.currency) or inv.currency
+        result["error"] = (
+            f"Товары {goods:f} + доставка {inv.shipping:f} = {total:f}. "
+            f"Итого в 1С {inv.amount:f}. Расхождение {abs(total - inv.amount):f} {currency}. "
+            "Исправьте накладную в 1С и откройте её заново."
+        )
+        return result
+
+    def compare(goods_cents: int, rate: Decimal) -> dict:
+        values = cents([inv.shipping, inv.amount], rate)
+        if values is None:
+            return {"error": "Доставку или итог 1С нельзя отобразить в USD. Проверьте валюту и суммы."}
+        shipping, expected = values
+        calculated = goods_cents + shipping
+        amounts: dict = {"shipping": shipping, "total": expected}
+        if calculated != expected:
+            amounts["error"] = (
+                f"После округления расхождение составляет {usd(abs(calculated - expected))} USD. "
+                "Проверьте валюту и суммы в 1С. Выпуск с доставкой остановлен."
+            )
+        return amounts
+
+    if info is None:
+        result["already_usd"] = compare(parcel.total, Decimal(1))
+    else:
+        if info.get("already_usd"):
+            result["already_usd"] = compare(sum(info["already_usd"]), Decimal(1))
+        if info.get("convert"):
+            result["convert"] = compare(sum(info["convert"]), Decimal(info["per_usd"]))
+    return result
+
+
+def checked_shipping(source: dict, mode: Mode | None, parcel: Parcel) -> int:
+    """Only the checkbox comes from the client. Verify the actual lines before booking."""
+    totals = source.get("invoice_totals", {})
+    selected = totals.get(mode or "already_usd", {})
+    if error := totals.get("error") or selected.get("error"):
+        raise HTTPException(422, error)
+    shipping = selected.get("shipping")
+    if shipping is None or parcel.total + shipping != selected["total"]:
+        raise HTTPException(422, "Сумма товаров и доставки не совпадает с итогом 1С. Проверьте заказ.")
+    return shipping

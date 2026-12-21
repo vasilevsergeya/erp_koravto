@@ -7,7 +7,7 @@ import { FileText, PackageCheck, RefreshCw } from "lucide-react";
 import { api } from "./api";
 import {
   AddressFields, checkGoods, countryText, InvoiceLines, shippingItems, usd, type Address, type Line, type Sender,
-  AmountSummary, CarrierWarning, type AmountMode, type Valuation,
+  AmountSummary, CarrierWarning, useInvoiceShipping, type InvoiceTotals, type AmountMode, type Valuation,
 } from "./ShippingFields";
 import "./ems.css";
 
@@ -19,6 +19,7 @@ type Order = {
   invoice_number: string; invoice_date: string;
   product_ids: { mpid: string; nspid: string; spid: string }[];
   valuation?: Valuation;
+  invoice_totals?: InvoiceTotals;
   manual_invoice?: { signature: boolean; letterhead: boolean } | null;
   id: string; number: string; channel: string; carrier: string; revision: string;
   carrier_mismatch: boolean;
@@ -57,6 +58,7 @@ function Confirm({ order, parcel, previous, close, issue, amountMode }: {
   const [invoiceChoice, setInvoice] = useState("");
   const invoice = order.manual_invoice ? "MANUAL" : invoiceChoice;
   const [agreed, setAgreed] = useState(false);
+  const shipping = useInvoiceShipping(order.invoice_totals, amountMode, parcel.items);
   const mismatch = order.current_tracking !== (previous?.tracking || "");
   const needsEmail = duties === "DAP" && !parcel.recipient.email.trim();
   return <Modal opened onClose={close} title={<b>{previous ? "Перевыпуск" : "Выпуск"} квитанции FedEx</b>}
@@ -88,6 +90,7 @@ function Confirm({ order, parcel, previous, close, issue, amountMode }: {
         </Stack>
       </Radio.Group>
       <InvoiceHint order={order} />
+      {shipping.control}
       <Text size="sm" c="dimmed">Доставку оплачивает отправитель. Сведения о товарах и HS-коды будут
         переданы FedEx при любом варианте инвойса.</Text>
       {previous && <Alert color="orange">У квитанции {previous.tracking} появится пометка «Отменено»
@@ -99,10 +102,11 @@ function Confirm({ order, parcel, previous, close, issue, amountMode }: {
           : "Подтверждаю реальную регистрацию отправления в FedEx"} />
       <Group justify="flex-end">
         <Button variant="default" onClick={close}>Назад</Button>
-        <Button color="violet" disabled={!service || !duties || !invoice || !agreed || needsEmail}
+        <Button color="violet" disabled={!service || !duties || !invoice || !agreed || needsEmail || shipping.blocked}
           onClick={() => issue({
             service, duties, invoice, parcel: { ...parcel, items: shippingItems(parcel.items) },
             revision: order.revision, confirm: true, amount_mode: amountMode,
+            include_shipping: shipping.included,
             confirm_mismatch: mismatch, reissue_of: previous?.id, confirm_reissue: !!previous,
           })}>Получить трек FedEx</Button>
       </Group>

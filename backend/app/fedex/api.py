@@ -71,6 +71,7 @@ def source(db, ident):
                   carrier_mismatch=invoices.carrier_mismatch(inv.carrier, fedex=True),
                   current_tracking=inv.tracking.strip(), sender=sender, blocked=blocked,
                   parcel=p.model_dump(include=set(Package.model_fields)))
+    result["invoice_totals"] = valuation.invoice_totals(inv, amounts, p)
     if amounts:
         result["valuation"] = amounts
     result["revision"] = signature(result)
@@ -149,6 +150,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     if body.invoice == "ETD" and manual_invoice_requirements(p.country):
         raise HTTPException(422, "Для этой страны FedEx не создаёт инвойс. Выберите Manual Invoice.")
     invoices.check_lines(p, original)
+    shipping_cents = valuation.checked_shipping(info, body.amount_mode, p) if body.include_shipping else None
     sender = info["sender"]
     problems = info["blocked"] + errors(p, sender)
     if body.incoterms == "DAP" and not p.recipient.email:
@@ -159,7 +161,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     ref = order_reference(doc_id)
     try:
         request = shipment(p, sender, body, ref, info["invoice_number"],
-                           info["invoice_date"], info["product_ids"])
+                           info["invoice_date"], info["product_ids"], shipping_cents=shipping_cents)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     previous_id = str(body.reissue_of or "")
@@ -180,6 +182,8 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         invoice_number=info["invoice_number"], product_ids=info["product_ids"], incoterms=body.incoterms,
         sender=sender.model_dump(), parcel=p.model_dump(), stamp=request["shipDateStamp"],
     )
+    if body.include_shipping:
+        snapshot.update(shipping_cents=shipping_cents, invoice_totals=info["invoice_totals"])
     if body.amount_mode:
         snapshot.update(valuation=info["valuation"], amount_mode=body.amount_mode)
     # Commit the unique reservation BEFORE transport. A second click, stale tab, timeout
@@ -222,7 +226,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             manual = render(p, sender, ref, request["shipDateStamp"], {"tracking": track},
                             invoice_number=info["invoice_number"], fedex_products=info["product_ids"],
                             production=True, postpaid=False, fedex_terms=body.incoterms,
-                            fedex_registration=sender.registration)
+                            fedex_registration=sender.registration, shipping_cents=shipping_cents)
             files["invoice"] = base64.b64encode(manual).decode("ascii")
         except Exception:
             notices.append("Не удалось подготовить копию инвойса ERP. Приложите свой документ.")

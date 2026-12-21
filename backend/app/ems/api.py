@@ -222,6 +222,7 @@ def order(db, ident):
         parcel=p,
         blocked=blocked,
         demo=False,
+        invoice_totals=valuation.invoice_totals(inv, amounts, p),
         **({"valuation": amounts} if amounts else {}),
     )
 
@@ -272,6 +273,7 @@ def invoice(ident: UUID, db: DB, user=Depends(writer)):
 
 
 class Issue(Input):
+    include_shipping: bool = Field(default=False, strict=True)
     amount_mode: valuation.Mode | None = None
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     mode: Literal["preview", "dev", "production"]
@@ -309,6 +311,7 @@ def render_record(record, *, label_only: bool = False, label_format: LabelFormat
         record.receipt,
         label_only=label_only,
         label_format=label_format,
+        shipping_cents=data.get("shipping_cents"),
         show_product_ids=data.get("product_ids", False),
         legacy_hs=None if data.get("itemized") else data["parcel"].get("hs_code", "8708999000"),
         production=getattr(record, "mode", "preview") == "production",
@@ -396,6 +399,9 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         itemized=True, product_ids=True, number=source["number"],
         sender=sender.model_dump(), parcel=p.model_dump()
     )
+    if body.include_shipping:
+        data["shipping_cents"] = valuation.checked_shipping(source, body.amount_mode, p)
+        data["invoice_totals"] = source["invoice_totals"]
     if production and source.get("carrier_mismatch"):
         data["carrier_mismatch"] = True
     if body.amount_mode:
@@ -551,7 +557,8 @@ def regenerate(
     if not previous or previous.state not in ("ready", "saving"):
         raise HTTPException(409, "Сформировать новую версию можно только для готового PDF.")
     invoice_id = UUID(previous.invoice_id)
-    before = saved_parcel(decrypt(previous.snapshot, previous.id))
+    previous_data = decrypt(previous.snapshot, previous.id)
+    before = saved_parcel(previous_data)
     source = order(db, invoice_id)
     if source.get("valuation"):
         raise HTTPException(409, "Откройте накладную заново и проверьте суммы в USD.")
@@ -578,6 +585,9 @@ def regenerate(
         product_ids=True,
         regenerated_from=str(ident),
     )
+    if "shipping_cents" in previous_data:
+        data["shipping_cents"] = valuation.checked_shipping(source, None, p)
+        data["invoice_totals"] = source["invoice_totals"]
     record = EmsDocument(
         id=new_id,
         invoice_id=str(invoice_id),

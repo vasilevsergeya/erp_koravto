@@ -45,6 +45,7 @@ def render(
     fedex_products: list[dict[str, str]] | None = None,
     fedex_registration: str = "",
     invoice_number: str = "",
+    shipping_cents: int | None = None,
     legacy_hs: str | None = None,
     show_product_ids: bool = True,
     postpaid: bool = True,
@@ -273,6 +274,16 @@ def render(
         for i, value in enumerate(totals, 2):
             label(cols[i+1] - 5, bottom + 13, value, 9, True, INK, cols[i+1] - cols[i] - 10, True)
         label(410, bottom + 13, p.category.upper() + "  /  USD", 8, True)
+        if last and shipping_cents is not None:
+            for title, value, fill in (
+                ("Shipping", shipping_cents, WHITE),
+                ("INVOICE TOTAL", p.total + shipping_cents, "#EAF1F9"),
+            ):
+                bottom += 20
+                box(0, bottom, w, 20, RULE, fill)
+                label(5, bottom + 13, title, 9, True, BLUE)
+                label(cols[5] - 5, bottom + 13, usd(value), 10, True, INK, 135, True)
+                label(410, bottom + 13, "USD", 8, True)
         return bottom + 20
 
     legacy = None
@@ -289,6 +300,8 @@ def render(
         c.save()
         return data.getvalue()
     per_page = 9 if fedex_terms else 15
+    if shipping_cents is not None:
+        per_page -= 1 if fedex_terms else 2  # Reserve two rows above the signature.
     pages = 1 if legacy else max(1, (len(p.items) + per_page - 1) // per_page)
     c.bookmarkPage("invoice")
     for page in range(pages):
