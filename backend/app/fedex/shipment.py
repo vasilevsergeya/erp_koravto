@@ -50,7 +50,7 @@ def identifiers(row, position: int) -> dict[str, str]:
         kind = row.kind.upper()
     if not row.part or not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]*", kind):
         raise ValueError(f"Строка {position}. Проверьте артикул и тип товара в 1С для SKU FedEx.")
-    return {"mpid": f"{row.part}_{kind}", "nspid": row.part, "spid": "NA"}
+    return {"mpid": f"{row.part}_{kind}", "nspid": row.part, "spid": "NO"}
 
 
 def eu_pid_details(p: Parcel) -> bool:

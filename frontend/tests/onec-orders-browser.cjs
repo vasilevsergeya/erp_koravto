@@ -97,7 +97,7 @@ async function run() {
           valuation: nonDollar([1000]),
           services: {INTERNATIONAL_ECONOMY: "FedEx International Economy"}, revision: "sample",
           invoice_number: "KRV26120300001234", invoice_date: "2026-12-03",
-          product_ids: [{mpid: "PART-1_MOBS", nspid: "PART-1", spid: "NA"}],
+          product_ids: [{mpid: "PART-1_MOBS", nspid: "PART-1", spid: "NO"}],
           sender: {name: "Test Sender", city: "Seoul", registration: "TEST-REG", phone: "123456789"}, blocked: [],
           parcel: { recipient: {...recipient, phone:"1234567", email:"test@example.invalid"},
             gross: 120, country: fedexDocs.length ? "DZ" : "AU", length: 10, width: 10, height: 10,
@@ -241,7 +241,7 @@ async function run() {
     const firstWeight = page.getByLabel("Нетто строки 1, г", {exact: true});
     await page.getByText("KRV26120300001234", {exact: true}).waitFor();
     await page.getByText(/M-PID PART-1_MOBS/).waitFor();
-    await page.getByText(/NS-PID PART-1 · S-PID NA/).waitFor();
+    await page.getByText(/NS-PID PART-1 · S-PID NO/).waitFor();
     for (const [i, duties, mode] of [[0,"DDP","ETD"], [1,"DAP","MANUAL"]]) {
       await page.getByLabel("HS-код позиции 1", {exact:true}).fill("012345");
       const control = i ? button("Перевыпустить квитанцию FedEx") : fedexRegister;

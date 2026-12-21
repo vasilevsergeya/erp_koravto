@@ -187,7 +187,7 @@ def test_issue(case, duties, payer, mode):
     assert req["shipper"]["contact"]["emailAddress"] == "sender@example.com"
     assert req["shipper"]["tins"] == [{"number": "000-00-00000", "tinType": "BUSINESS_NATIONAL"}]
     assert "REG NO: 000-00-00000" in customs["commercialInvoice"]["comments"][0]
-    assert "M-PIDTEST-001_MOBS NS-PIDTEST-001 S-PIDNA" in customs["commercialInvoice"]["comments"][1]
+    assert "M-PIDTEST-001_MOBS NS-PIDTEST-001 S-PIDNO" in customs["commercialInvoice"]["comments"][1]
     assert all("regulatoryDetails" not in row for row in customs["commodities"])
     assert case.write.call_args.args[2] == case.inv.number
     assert customs["dutiesPayment"]["paymentType"] == payer
@@ -348,7 +348,7 @@ def test_eu_line_ids_and_repeated_parts(case, mode):
         assert row["regulatoryDetails"] == [{
             "regulationCode": "EU_DE_MINIMIS", "productIdType": "SKU", "productId": sku,
             "details": {"merchantProductId": sku, "nonStandardManufacturerProductId": "0000123",
-                        "standardManufacturerProductId": "NA"},
+                        "standardManufacturerProductId": "NO"},
         }]
 
 
@@ -406,6 +406,6 @@ def test_manual_invoice_prints_all_ids_and_exporter(case, monkeypatch):
     assert "Test Export Co, REG NO: 000-00-00000" in labels
     assert "TEL: +82 32 000 0000" in labels
     assert "Incoterms   /   DAP" in labels
-    assert labels.count("NA") == 2
+    assert labels.count("NO") == 2
     for part in ["TEST-001", "TEST-002"]:
         assert part in labels and part + "_MOBS" in labels
