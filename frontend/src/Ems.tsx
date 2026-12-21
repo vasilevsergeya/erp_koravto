@@ -51,7 +51,9 @@ type Match = {
   project: string;
   country: string;
 };
+type Exporter = Sender & { registration: string };
 type Invoice = {
+  invoice_number: string;
   valuation?: Valuation;
   invoice_totals?: InvoiceTotals;
   amountMode?: AmountMode;
@@ -67,12 +69,14 @@ type Invoice = {
   issues: string[];
   revision: string;
   region_source?: "onec" | "geonames" | "empty" | "manual" | "pending";
-  sender: Sender;
+  sender: Exporter;
   parcel: Parcel;
 };
 type Config = {
   mode: "dev" | "production";
   sender: Sender;
+  exporter?: Exporter;
+  exporter_error?: string;
   missing: string[];
   configured?: Record<string, boolean>;
 };
@@ -124,6 +128,18 @@ const labelButtons = {
   small_label: "Бланк · EMS Small Label",
 };
 type LabelFormat = keyof typeof labelButtons;
+
+function ExporterDetails({ sender }: { sender: Exporter }) {
+  const { name, registration, street, city, region, postal, phone, mobile, email } = sender;
+  const place = [postal, city, region?.toLowerCase() !== city?.toLowerCase() && region, street, "KR"];
+  return (
+    <p>
+      Отправитель · <b>{name}</b>{registration && <> · REG NO {registration}</>}<br />
+      {place.filter(Boolean).join(", ")}<br />
+      {[phone, mobile !== phone && mobile, email].filter(Boolean).join(" · ")}
+    </p>
+  );
+}
 
 function LabelFormatPicker({ value, onChange }: {
   value: LabelFormat;
@@ -549,12 +565,26 @@ export function Ems({ admin, invoiceId, editHs }: {
               });
             }}
           >
-            <h3>Отправитель в Корее</h3>
+            <h3>Отправитель EMS и FedEx</h3>
+            {cfg.exporter && <ExporterDetails sender={cfg.exporter} />}
+            {cfg.exporter_error && <Alert color="orange">{cfg.exporter_error}</Alert>}
+            <p>
+              ERP берёт реквизиты из профиля Koravto. Резервные поля нужны, если в профиле
+              нет региона, мобильного номера или почты. Номер с кодом 010 подходит и для
+              мобильного. Резервный email используется и для FedEx.
+            </p>
             <div className="ems-grid">
-              <AddressFields
-                value={cfg.sender}
-                change={(sender) => setCfg({ ...cfg, sender })}
-              />
+              {(["region", "mobile", "email"] as const).map((key) => (
+                <TextInput
+                  key={key}
+                  label={{ region: "Регион", mobile: "Мобильный телефон", email: "Email" }[key]}
+                  size="xs"
+                  value={cfg.sender[key]}
+                  onChange={(e) => setCfg({
+                    ...cfg, sender: { ...cfg.sender, [key]: e.currentTarget.value },
+                  })}
+                />
+              ))}
             </div>
             <h3>Договор Korea Post</h3>
             <div className="ems-grid">
@@ -770,16 +800,8 @@ export function Ems({ admin, invoiceId, editHs }: {
                 {" "}Нажмите на HS-код в строке товара, чтобы увидеть варианты из{" "}
                 <a href="https://ems.epost.go.kr/front.EmsSearchHscode.postal?openGubun=Y" target="_blank" rel="noreferrer">справочника Korea Post</a>.
               </Alert>}
-              <p>
-                Отправитель ·{" "}
-                {[
-                  invoice.sender.name,
-                  invoice.sender.city,
-                  invoice.sender.phone,
-                ]
-                  .filter(Boolean)
-                  .join(" · ") || "Укажите в настройках EMS"}
-              </p>
+              {invoice.invoice_number && <p>Commercial Invoice · <b>{invoice.invoice_number}</b></p>}
+              <ExporterDetails sender={invoice.sender} />
               {invoice.issues.length > 0 && (
                 <Alert color="orange" title="Проверьте данные для EMS">
                   {invoice.issues.join(" · ")}

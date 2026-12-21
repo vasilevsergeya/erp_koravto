@@ -13,7 +13,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
 from app.ems.koreapost import valid_track
-from app.ems.parcel import Parcel, Sender, usd
+from app.ems.parcel import Exporter, Parcel, Sender, usd
 
 FONT_FILE = Path("/usr/share/fonts/truetype/nanum/NanumGothic.ttf")
 if FONT_FILE.is_file():
@@ -122,7 +122,7 @@ class Sheet:
             self.center(x + 3.5, y + 5.8, "V", 6, 6)
 
     def thermal(self, sender, p, country, service, reference, created, receipt, track,
-                gross, fee, postpaid, legacy, missing):
+                gross, fee, postpaid, legacy, missing, invoice_no):
         """One monochrome address label and CN23, with no detachable A4 sections."""
         # Center the 283 × 424 pt layout on the physical 4 × 6 inch page.
         self.c.translate((LABEL_SIZE[0] - 283) / 2, -(LABEL_SIZE[1] - 424) / 2)
@@ -143,7 +143,13 @@ class Sheet:
         self.text(14, 117, "FROM", 7, 24, bold=True)
         self.text(43, 117, sender.name, 8, 131, bold=True)
         self.text(178, 117, sender.phone, 7, 91)
-        self.address(14, 127, street(sender), 7, 255, max_lines=4)
+        if isinstance(sender, Exporter):
+            self.text(14, 126, "REG NO: " + sender.registration, 7, 126)
+            if sender.mobile and sender.mobile != sender.phone:
+                self.text(145, 126, "MOB: " + sender.mobile, 7, 124)
+            self.address(14, 135, street(sender), 7, 255, max_lines=3)
+        else:
+            self.address(14, 127, street(sender), 7, 255, max_lines=4)
         self.text(14, 163, sender.postal + "  REP. OF KOREA", 7, 94, bold=True)
         self.text(111, 163, sender.email, 7, 158)
         r = p.recipient
@@ -180,8 +186,7 @@ class Sheet:
         self.text(10, 347, f"TOTAL   {p.quantity} pcs   /   USD {usd(p.total)}", 8, 145, bold=True)
         self.text(158, 347, f"Gross   {gross}", 8, 115, bold=True)
         if not legacy:
-            number = track or reference.split()[-1]
-            self.text(10, 358, f"See Commercial Invoice {number}   /   {len(p.items)} lines", 8, 263)
+            self.text(10, 358, f"See Commercial Invoice {invoice_no}   /   {len(p.items)} lines", 8, 263)
         self.line(10, 363, 273, 363)
         self.text(10, 374, "Postage   " + fee, 8, 111)
         if postpaid:
@@ -220,7 +225,15 @@ class Sheet:
                 self.text(x, y, title, 8, 32, color=BLUE)
             self.text(dx, tel, a.phone, 10, width)
             self.text(dx, name, a.name, 10, width)
-            self.address(x, addr + 14, street(a), 10, dx + width - x)
+            if isinstance(a, Exporter):
+                self.address(x, addr + 14, street(a), 10, dx + width - x, max_lines=5)
+                self.text(x, 232, "REG NO:", 7, 32, color=BLUE)
+                self.text(dx, 232, a.registration, 9, width)
+                if a.mobile and a.mobile != a.phone:
+                    self.text(x, 242, "Mobile", 8, 32, color=BLUE)
+                    self.text(dx, 242, a.mobile, 9, width)
+            else:
+                self.address(x, addr + 14, street(a), 10, dx + width - x)
             self.text(dx, mail, a.email, 8, width)
         self.center(
             169,
@@ -417,7 +430,7 @@ class SmallLabel(Sheet):
         self.line(x * mm, y * mm, x2 * mm, y2 * mm)
 
     def main(self, sender, p, country, service, reference, created, receipt, track,
-             gross, fee, postpaid, legacy, missing):
+             gross, fee, postpaid, legacy, missing, invoice_no):
         # The waybill ends at 163.6 mm. Leave the gap before the detachable receipts empty.
         self.put(13.8, 9.2, service, 8, 17, bold=True)
         self.put(54.3, 9.5, track or "PREVIEW", 12, 64)
@@ -450,7 +463,7 @@ class SmallLabel(Sheet):
         c.translate(5 * mm, self.height - 70.45 * mm)
         c.scale(158.6 * mm / (568 - 27.5), 35.8 * mm / (408 - 280))
         c.translate(-27.5, 280 - self.height)
-        self.customs(p, sender, track or reference.split()[-1], False, legacy)
+        self.customs(p, sender, invoice_no, False, legacy)
         self.postage(p, gross, fee, receipt.get("office", ""), postpaid, receipt.get("exchange", ""))
         c.restoreState()
 
@@ -517,12 +530,14 @@ def draw_label(
     legacy=None,
     link_invoice=False,
     label_format: LabelFormat = "a4",
+    invoice_number: str = "",
 ):
     track = receipt.get("tracking", "")
     if not valid_track(p.service, track, production=production):
         if production:
             raise ValueError("Missing or invalid production tracking")
         track = ""
+    invoice_no = invoice_number or track or reference.split()[-1]
     date, _, time = stamp.partition(" ")
     date = date.replace("-", ".") + "."
     created = f"{date}  {time[:5]}".strip()
@@ -540,7 +555,7 @@ def draw_label(
         canvas.translate(-137.8 * mm, 56.5 * mm)
         sheet = SmallLabel(canvas, production, height=0)
         sheet.main(sender, p, country, service, reference, created, receipt, track,
-                   gross, fee, postpaid, legacy, missing)
+                   gross, fee, postpaid, legacy, missing, invoice_no)
         for top in (7.2, 57.8):
             sheet.slip(top, created, track, sender, country, gross, fee, p.recipient)
         sheet.side_stub(date, time[:5], track, sender, p.recipient, country, gross, fee)
@@ -549,7 +564,7 @@ def draw_label(
     if label_format == "label_printer":
         sheet = Sheet(canvas, production, height=LABEL_SIZE[1])
         sheet.thermal(sender, p, country, service, reference, created, receipt, track,
-                      gross, fee, postpaid, legacy, missing)
+                      gross, fee, postpaid, legacy, missing, invoice_no)
         canvas.showPage()
         return
     sheet = Sheet(canvas, production)
@@ -578,7 +593,7 @@ def draw_label(
     sheet.center(374, 105, "Post office code 우편용국기호", 7, 124)
     sheet.center(503, 105.5, receipt.get("office_code", ""), 8, 124)
     sheet.parties(sender, p, country)
-    sheet.customs(p, sender, track or reference.split()[-1], link_invoice, legacy)
+    sheet.customs(p, sender, invoice_no, link_invoice, legacy)
     sheet.postage(p, gross, fee, receipt.get("office", ""), postpaid, receipt.get("exchange", ""))
     canvas.saveState()
     canvas.setDash(2, 2)

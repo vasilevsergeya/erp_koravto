@@ -88,11 +88,11 @@ def case(monkeypatch):
                                                  kind="000000001", kind_name="MOBS")
                                  for i in p.items])
     exporter = sender.model_dump() | dict(name="Test Export Co", registration="000-00-00000", email="")
-    monkeypatch.setattr(api, "direct_secret", lambda db, key: exporter if key == "fedex.exporter" else "")
-    monkeypatch.setattr(shipment, "now", lambda: datetime(2026, 12, 2, 15, 0, tzinfo=UTC))
+    monkeypatch.setattr(ems, "direct_secret", lambda db, key: exporter if key == "fedex.exporter" else "")
+    monkeypatch.setattr(ems.invoices, "now", lambda: datetime(2026, 12, 2, 15, 0, tzinfo=UTC))
     monkeypatch.setattr(shipment.valuation, "rate", lambda currency: (date(2026, 12, 2), Decimal("0.90")))
     monkeypatch.setattr(api.invoices, "load", lambda db, ident: (inv, p))
-    monkeypatch.setattr(api, "settings", lambda db: SimpleNamespace(sender=sender))
+    monkeypatch.setattr(ems, "settings", lambda db: SimpleNamespace(sender=sender))
     monkeypatch.setattr(tracking, "check_replacement", lambda *a, **k: True)
     monkeypatch.setattr(tracking, "connection_settings", lambda db: (("url", "u", "p"), None))
     write = Mock(return_value="synced")
@@ -416,7 +416,7 @@ def test_type_and_midnight_are_checked_before_issue(case, monkeypatch):
     row.kind_name = ""
     assert case.client.post(case.url, json=case.body()).status_code == 422
     row.kind_name = "MOBS"
-    monkeypatch.setattr(shipment, "now", lambda: datetime(2026, 12, 3, 15, 0, tzinfo=UTC))
+    monkeypatch.setattr(ems.invoices, "now", lambda: datetime(2026, 12, 3, 15, 0, tzinfo=UTC))
     assert case.client.post(case.url, json=data).status_code == 409
     info = case.client.get(case.url.removesuffix("/documents")).json()
     assert info["invoice_number"] == "KRV26120400001234"
@@ -424,10 +424,10 @@ def test_type_and_midnight_are_checked_before_issue(case, monkeypatch):
 
 
 def test_numeric_document_and_legacy_kind():
-    assert shipment.invoice_number("0000-001234", date(2026, 12, 3)) == "KRV26120300001234"
-    assert shipment.invoice_number("123456789", date(2026, 12, 3)) == "KRV261203123456789"
+    assert ems.invoices.invoice_number("0000-001234", date(2026, 12, 3)) == "KRV26120300001234"
+    assert ems.invoices.invoice_number("123456789", date(2026, 12, 3)) == "KRV261203123456789"
     with pytest.raises(ValueError):
-        shipment.invoice_number("unknown", date.today())
+        ems.invoices.invoice_number("unknown", date.today())
     row = SimpleNamespace(kind="MOBS", kind_name="", part="00000A")
     assert shipment.identifiers(row, 1)["mpid"] == "00000A_MOBS"
 

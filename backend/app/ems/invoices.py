@@ -3,8 +3,10 @@
 import re
 import sqlite3
 from contextlib import closing
+from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import HTTPException
@@ -22,7 +24,21 @@ from app.ems.parcel import (
     shipping_description,
 )
 from app.integrations.onec import OneCError, customer_endpoint
+from app.models import now
 from app.services.onec_customers import connection_settings
+
+
+def issue_date() -> date:
+    return now().astimezone(ZoneInfo("Asia/Seoul")).date()
+
+
+def invoice_number(number: str, day: date) -> str:
+    # Keep significant digits including any numeric prefix. Never use a tracking
+    # number or a sales-channel order number in place of the 1C document.
+    digits = re.sub(r"[^0-9]", "", number).lstrip("0")
+    if not digits or len(digits) > 26:
+        raise ValueError("Проверьте номер расходной накладной в 1С.")
+    return f"KRV{day:%y%m%d}{digits.zfill(8)}"
 
 
 class Row(Input):

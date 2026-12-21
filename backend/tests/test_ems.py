@@ -32,6 +32,53 @@ def parcel():
     return api.example()
 
 
+def test_exporter_contact_precedence_and_missing_profile(parcel, monkeypatch):
+    sender, _ = parcel
+    profile = sender.model_dump() | dict(name="Test Export Co", registration="000-00-00000",
+                                         email="profile@example.com", mobile="+82 10 1234 0000",
+                                         region="Test City")
+    monkeypatch.setattr(api, "direct_secret", lambda db, key: profile)
+    actual = api.exporter(None, postal_defaults=sender)
+    assert actual.model_dump() == profile
+    profile.update(region="", mobile="", email="")
+    backup = api.exporter(None, postal_defaults=sender)
+    assert (backup.email, backup.region, backup.mobile) == (sender.email, sender.region, sender.mobile)
+    assert backup.phone == profile["phone"]
+    profile.clear()
+    with pytest.raises(api.HTTPException) as unavailable:
+        api.exporter(None, postal_defaults=sender)
+    assert unavailable.value.status_code == 503
+
+
+@pytest.mark.parametrize("shipping, per_page", [(None, 9), (815, 8)])
+def test_commercial_invoice_pages_and_postal_data(parcel, shipping, per_page):
+    s, p = parcel
+    sender = api.Exporter(**s.model_dump(), registration="TEST-123")
+    p.items = [p.items[0].model_copy(update={"part": f"Part-{i}"}) for i in range(30)]
+    p.category = "Merchandise"
+    track = "EG000000019KR"
+    with (
+        patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw,
+        patch("reportlab.pdfgen.canvas.Canvas.drawRightString", autospec=True) as right,
+    ):
+        render(p, sender, "01 / ERPREF", "2026-01-02 12:00", {"tracking": track, "prcpaymethcd": "12"},
+               production=True, invoice_number="KRV26010200000001", shipping_cents=shipping)
+    labels = [c.args[3] for c in draw.call_args_list]
+    text = " ".join(labels)
+    assert "MOB: " + s.mobile in text and "REG NO: TEST-123" in text
+    assert "Reference" not in text and "Incoterms" not in text
+    assert labels.count("COMMERCIAL INVOICE") == labels.count("AWB " + track) == 4
+    assert labels.count("MERCHANDISE  /  USD") == 4
+    assert labels.count("Shipping") == labels.count("INVOICE TOTAL") == int(shipping is not None)
+    assert labels.count("PAGE SUBTOTAL") == 3 and labels.count("TOTAL   /   ALL GOODS") == 1
+    assert labels.count("M-PID  /  Merchant SKU") == 30
+    assert labels.count("S-PID  /  Standard") == 30
+    assert labels.count("NS-PID  /  Manufacturer part number") == 30
+    assert [v for v in labels if v.startswith("Part-")] == [i.part for i in p.items for _ in range(2)]
+    assert labels.index(f"Part-{per_page-1}") < labels.index("PAGE SUBTOTAL") < labels.index(f"Part-{per_page}")
+    assert sum("Invoice No. KRV26010200000001" in c.args[3] for c in right.call_args_list) == 4
+
+
 def test_order_reference_preserves_full_uuid_within_dev_limit():
     record_id = str(uuid4())
     ref = api.order_reference(record_id)
@@ -1110,7 +1157,7 @@ def test_issue_ems_with_another_carrier_then_sync_after_upgrade(monkeypatch, ser
         table.__table__.create(engine)
     monkeypatch.setenv("EMS_PRODUCTION", "1")
     sender, parcel = api.example()
-    inv = SimpleNamespace(number="INV", channel="TEST", tracking="", carrier="Fedex",
+    inv = SimpleNamespace(number="00НФ-001234", channel="TEST", tracking="", carrier="Fedex",
                           currency="840", closed=False, returns=False, date="2026-01-01",
                           shipping=Decimal("8.15"), amount=Decimal("50.25"),
                           items=[SimpleNamespace(amount=Decimal(i.cents) / 100) for i in parcel.items])
@@ -1124,6 +1171,11 @@ def test_issue_ems_with_another_carrier_then_sync_after_upgrade(monkeypatch, ser
         sessionmaker(bind=engine, expire_on_commit=False)() as db,
         patch.object(invoices, "load", return_value=(inv, parcel)),
         patch.object(api, "settings", return_value=cfg),
+        patch.object(api, "direct_secret", return_value={
+            "name": "Test Export Co", "registration": "000-00-00000",
+            "street": "7 Industrial-ro, Unit 1, Test District, Building B",
+            "city": "Incheon", "postal": "22001", "phone": "+82 10 1234 5678",
+        }) as profile,
         patch.object(api, "s3_client", return_value=s3),
         patch.object(api, "bucket", return_value="test"),
         patch.object(money, "delivery_rate", return_value=""),
@@ -1139,8 +1191,17 @@ def test_issue_ems_with_another_carrier_then_sync_after_upgrade(monkeypatch, ser
         inv.closed = inv.returns = False
         form = api.invoice(ident, db, user)
         assert form["carrier_mismatch"] and not form["blocked"]
+        profile.assert_called_with(db, "fedex.exporter")
+        assert form["invoice_number"] == invoices.invoice_number(inv.number, invoices.issue_date())
+        assert form["sender"].registration == "000-00-00000"
+        assert not form["issues"]
         request = api.Issue(mode="production", revision=form["revision"], confirm=True,
                             include_shipping=True, parcel=parcel.model_copy(update={"service": service}))
+        profile.return_value["registration"] = "000-00-00001"
+        with pytest.raises(api.HTTPException) as stale:
+            api.issue(ident, request, db, user)
+        assert stale.value.status_code == 409
+        profile.return_value["registration"] = "000-00-00000"
         inv.amount += Decimal("0.01")
         invalid = request.model_copy(update={"revision": api.invoice(ident, db, user)["revision"]})
         with pytest.raises(api.HTTPException) as exc:
@@ -1152,23 +1213,50 @@ def test_issue_ems_with_another_carrier_then_sync_after_upgrade(monkeypatch, ser
         assert doc["state"] == "ready" and doc["onec_sync"] == "pending"
         assert send.call_args.args[1].service == service
         assert send.call_args.args[1].total == 4210
+        actual = send.call_args.args[2]
+        assert actual == form["sender"]
+        payload = fields(send.call_args.args[1], actual, "ref")
+        assert payload["sender"] == "Test Export Co"
+        assert payload["senderaddr1"] == profile.return_value["street"]
+        assert payload["senderaddr2"] == payload["senderaddr3"] == "Incheon"
+        assert payload["senderzipcode"] == "22001" and payload["senderemail"] == sender.email
+        for key in ("sendertelno", "sendermobile"):
+            assert [payload[key + str(i)] for i in range(1, 5)] == ["82", "10", "1234", "5678"]
         record = db.get(EmsDocument, doc["id"])
         saved = api.decrypt(record.snapshot, record.id)
         assert saved["shipping_cents"] == 815 and saved["invoice_totals"]["source_total"] == "50.25"
+        assert saved["invoice_number"] == form["invoice_number"]
+        assert saved["sender"] == actual.model_dump()
+        profile.side_effect = AssertionError("Reprinting must use the encrypted snapshot")
         with (
             patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw,
             patch("reportlab.pdfgen.canvas.Canvas.drawRightString", autospec=True) as right,
         ):
-            api.render_record(record, label_only=True)
-            assert all(c.args[3] != "Shipping" for c in draw.call_args_list)
+            for paper in ("a4", "label_printer", "small_label"):
+                api.render_record(record, label_only=True, label_format=paper)
+                text = " ".join(c.args[3] for c in draw.call_args_list)
+                assert all(c.args[3] != "Shipping" for c in draw.call_args_list)
+                assert "Example Parts" not in text
+                for expected in [actual.name, actual.registration, actual.street, actual.email,
+                                 actual.phone, "See Commercial Invoice " + saved["invoice_number"]]:
+                    assert expected in text
+                draw.reset_mock()
+                right.reset_mock()
             api.render_record(record)
             printed = [c.args[3] for c in draw.call_args_list + right.call_args_list]
             assert printed.count("Shipping") == printed.count("8.15") == printed.count("50.25") == 1
+            assert "AWB " + track in printed and "Shipper/Exporter" in printed
+            assert "Test Export Co, REG NO: 000-00-00000" in printed
+            assert printed.count(actual.email) == 2 and "TEL: " + actual.phone in printed
+            assert "Description of goods" in printed and printed.count("M-PID  /  Merchant SKU") == 2
+            assert printed.count("NA") == 2 and printed.count("TEST-001") == 2
+            assert not any("Reference" in t or "FedEx" in t for t in printed)
+            assert any("Invoice No. " + saved["invoice_number"] in t for t in printed)
         support.assert_called_once_with(db, carrier_mismatch=True)
         write.assert_not_called()
         support.return_value = True
         assert api.retry_tracking(doc["id"], db, user)["onec_sync"] == "synced"
-        write.assert_called_once_with(("url", "u", "p"), str(ident), "INV", track)
+        write.assert_called_once_with(("url", "u", "p"), str(ident), inv.number, track)
         send.assert_called_once()
 
 

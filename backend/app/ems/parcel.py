@@ -25,6 +25,10 @@ class Sender(Address):
     mobile: str = ""
 
 
+class Exporter(Sender):
+    registration: str = Field(min_length=1, max_length=25, pattern=r"^[a-zA-Z0-9 ./-]+$")
+
+
 class Line(Input):
     part: str
     description: str = ""

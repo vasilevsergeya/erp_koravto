@@ -3,19 +3,16 @@
 import base64
 import re
 import textwrap
-from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from iso3166 import countries_by_alpha2
 from pydantic import Field, field_validator
 
 from app.ems import valuation
-from app.ems.parcel import Address, Input, Line, Parcel, Sender, check, goods_errors
+from app.ems.parcel import Address, Exporter, Input, Line, Parcel, Sender, check, goods_errors
 from app.ems.valuation import Mode
-from app.models import now
 
 SERVICES = {
     "FEDEX_INTERNATIONAL_PRIORITY": "FedEx International Priority",
@@ -35,23 +32,6 @@ SHIPMENT_PURPOSES = {
 }
 
 EU27 = frozenset("AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE".split())
-
-
-class Exporter(Sender):
-    registration: str = Field(min_length=1, max_length=25, pattern=r"^[a-zA-Z0-9 ./-]+$")
-
-
-def issue_date() -> date:
-    return now().astimezone(ZoneInfo("Asia/Seoul")).date()
-
-
-def invoice_number(number: str, day: date) -> str:
-    # Keep significant digits including any numeric prefix. Never use a tracking
-    # number or a sales-channel order number in place of the 1C document.
-    digits = re.sub(r"[^0-9]", "", number).lstrip("0")
-    if not digits or len(digits) > 26:
-        raise ValueError("Проверьте номер расходной накладной в 1С.")
-    return f"KRV{day:%y%m%d}{digits.zfill(8)}"
 
 
 def identifiers(row, position: int) -> dict[str, str]:

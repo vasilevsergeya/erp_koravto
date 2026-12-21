@@ -25,9 +25,19 @@ from app.ems import hs_codes, invoices, koreapost, money, regions, registration_
 from app.ems.documents import render
 from app.ems.hs_codes import rejected_hs
 from app.ems.label import LabelFormat
-from app.ems.parcel import Address, Input, Line, Parcel, Sender, ShippingOptions, errors
+from app.ems.parcel import (
+    Address,
+    Exporter,
+    Input,
+    Line,
+    Parcel,
+    Sender,
+    ShippingOptions,
+    errors,
+    korean_phone,
+)
 from app.ems.tracking import check_replacement, confirmed_track, sync_tracking
-from app.models import AuditEvent, EmsDocument, now, uid
+from app.models import AuditEvent, EmsDocument, uid
 from app.services.storage import s3_client
 
 router = APIRouter(prefix="/api/ems")
@@ -46,16 +56,39 @@ def settings(db):
     return Settings.model_validate(direct_secret(db, SETTINGS) or {})
 
 
-def config_info(value, admin):
+def exporter(db, *, postal_defaults: Sender | None = None) -> Exporter:
+    """One exporter for both carriers. Only Korea Post needs region and mobile."""
+    profile = direct_secret(db, "fedex.exporter")
+    if not profile:
+        raise HTTPException(503, "Настройте реквизиты экспортёра Koravto в ERP.")
+    try:
+        sender = Exporter.model_validate(profile)
+    except ValueError:
+        raise HTTPException(503, "Проверьте реквизиты экспортёра Koravto в ERP.") from None
+    if not sender.email:
+        sender.email = (postal_defaults or settings(db).sender).email
+    if postal_defaults is not None:
+        sender.region = sender.region or postal_defaults.region
+        if not sender.mobile:
+            is_mobile = korean_phone(sender.phone)[1:2] == ("10",)
+            sender.mobile = sender.phone if is_mobile else postal_defaults.mobile
+    return sender
+
+
+def config_info(db, value, admin):
     result = {"sender": value.sender, "missing": value.credentials.missing(), "mode": registration_mode()}
     if admin:
+        try:
+            result["exporter"] = exporter(db, postal_defaults=value.sender)
+        except HTTPException as exc:
+            result["exporter_error"] = exc.detail
         result["configured"] = {k: bool(v) for k, v in value.credentials.model_dump().items()}
     return result
 
 
 @router.get("/settings")
 def get_config(db: DB, user=Depends(writer)):
-    return config_info(settings(db), user.role == "admin")
+    return config_info(db, settings(db), user.role == "admin")
 
 
 @router.put("/settings")
@@ -66,7 +99,7 @@ def set_config(body: Settings, db: DB, user=Depends(admin_user)):
             setattr(body.credentials, k, v)
     put_setting(db, SETTINGS, body.model_dump(), True, user.id)
     db.commit()
-    return config_info(body, True)
+    return config_info(db, body, True)
 
 
 class Search(Input):
@@ -190,14 +223,17 @@ def example():
 
 def order(db, ident):
     if ident == DEMO:
-        sender, p = example()
+        sample, p = example()
+        day = invoices.issue_date()
         return dict(
             number="DEMO-EMS",
+            invoice_number=invoices.invoice_number("1", day),
+            invoice_date=day.isoformat(),
             channel="",
             carrier="EMS",
             carrier_mismatch=False,
             date="",
-            sender=sender,
+            sender=Exporter(**sample.model_dump(), registration="000-00-00000"),
             parcel=p,
             blocked=[],
             demo=True,
@@ -205,6 +241,12 @@ def order(db, ident):
     inv, p = invoices.load(db, ident)
     amounts = valuation.options(inv)
     blocked = []
+    day = invoices.issue_date()
+    try:
+        invoice_no = invoices.invoice_number(inv.number, day)
+    except ValueError as exc:
+        invoice_no = ""
+        blocked.append(str(exc))
     if inv.closed:
         blocked.append("Накладная в 1С закрыта.")
     if inv.returns:
@@ -218,7 +260,9 @@ def order(db, ident):
         carrier=inv.carrier,
         carrier_mismatch=invoices.carrier_mismatch(inv.carrier),
         date=inv.date,
-        sender=settings(db).sender,
+        sender=exporter(db, postal_defaults=settings(db).sender),
+        invoice_number=invoice_no,
+        invoice_date=day.isoformat(),
         parcel=p,
         blocked=blocked,
         demo=False,
@@ -305,12 +349,14 @@ def render_record(record, *, label_only: bool = False, label_format: LabelFormat
         stamp = created_at.astimezone(ZoneInfo("Asia/Seoul")).strftime("%Y-%m-%d %H:%M")
     return render(
         saved_parcel(data),
-        Sender.model_validate(data["sender"]),
+        (Exporter if "invoice_number" in data else Sender).model_validate(data["sender"]),
         order_id + "   /   " + data["reference"],
         stamp,
         record.receipt,
         label_only=label_only,
         label_format=label_format,
+        invoice_number=data.get("invoice_number", ""),
+        invoice_date=data["stamp"] if "invoice_number" in data else stamp,
         shipping_cents=data.get("shipping_cents"),
         show_product_ids=data.get("product_ids", False),
         legacy_hs=None if data.get("itemized") else data["parcel"].get("hs_code", "8708999000"),
@@ -378,7 +424,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         raise HTTPException(422, "Подтвердите перевыпуск с новым треком без отмены старой заявки.")
     source = order(db, ident)
     if signature(source) != body.revision:
-        raise HTTPException(409, "Данные накладной или курс изменились. Откройте накладную заново.")
+        raise HTTPException(409, "Данные накладной, отправитель, дата или курс изменились. Откройте накладную заново.")
     current_tracking = source.get("current_tracking", "")
     if not production and (body.confirm_mismatch or (register and current_tracking)):
         raise HTTPException(409, "Заменять трек можно только при рабочем оформлении EMS.")
@@ -397,6 +443,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             raise HTTPException(422, "Проверьте поля. " + " · ".join(problems[:15]))
     data = dict(
         itemized=True, product_ids=True, number=source["number"],
+        invoice_number=source["invoice_number"],
         sender=sender.model_dump(), parcel=p.model_dump()
     )
     if body.include_shipping:
@@ -417,7 +464,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     data.update(
         channel=source["channel"],
         reference=reference,
-        stamp=now().astimezone(ZoneInfo("Asia/Seoul")).date().isoformat(),
+        stamp=source["invoice_date"],
     )
     link = {}
     # The signed invoice binds consent to the actual 1C value shown in the dialog.
@@ -576,11 +623,12 @@ def regenerate(
     new_id = uid()
     data = dict(
         number=source["number"],
+        invoice_number=source["invoice_number"],
         channel=source["channel"],
         sender=source["sender"].model_dump(),
         parcel=p.model_dump(),
         reference=order_reference(new_id),
-        stamp=now().astimezone(ZoneInfo("Asia/Seoul")).date().isoformat(),
+        stamp=source["invoice_date"],
         itemized=True,
         product_ids=True,
         regenerated_from=str(ident),

@@ -66,9 +66,8 @@ def invoice(monkeypatch):
         r.part: [{"hs_code": r.hs, "nomenclature_type": "MOBS"}] for r in p.items
     })
     exporter = sender.model_dump() | {"registration": "TEST-123"}
-    monkeypatch.setattr(fedex, "direct_secret", lambda db, key: exporter)
-    for module in (ems, fedex):
-        monkeypatch.setattr(module, "settings", lambda db: SimpleNamespace(sender=sender))
+    monkeypatch.setattr(ems, "direct_secret", lambda db, key: exporter)
+    monkeypatch.setattr(ems, "settings", lambda db: SimpleNamespace(sender=sender))
     monkeypatch.setattr(valuation, "rate", lambda currency: (datetime.now(UTC).date(), Decimal(80)))
     return inv
 

@@ -14,21 +14,17 @@ from sqlalchemy.orm import Session
 from app.api.inbox import writer
 from app.core.db import get_db
 from app.core.security import decrypt, encrypt
-from app.core.settings import direct_secret
 from app.ems import invoices, regions, valuation
-from app.ems.api import DEMO, bucket, order_reference, settings, signature
+from app.ems.api import DEMO, bucket, exporter, order_reference, signature
 from app.ems.documents import render
 from app.fedex.model import FedexDocument as Doc
 from app.fedex.shipment import (
     SERVICES,
     SHIPMENT_PURPOSES,
-    Exporter,
     Issue,
     Package,
     errors,
     identifiers,
-    invoice_number,
-    issue_date,
     manual_invoice_requirements,
     pdf_bytes,
     receipt,
@@ -50,18 +46,13 @@ def source(db, ident):
         raise HTTPException(422, "Для FedEx нужна расходная накладная 1С.")
     inv, p = invoices.load(db, ident)
     amounts = valuation.options(inv)
-    exporter = direct_secret(db, "fedex.exporter")
-    if not exporter:
-        raise HTTPException(503, "Настройте реквизиты экспортёра FedEx в ERP.")
-    sender = Exporter.model_validate(exporter)
-    if not sender.email:
-        sender.email = settings(db).sender.email
-    day = issue_date()
+    sender = exporter(db)
+    day = invoices.issue_date()
     blocked = []
     invoice_no = ""
     product_ids = []
     try:
-        invoice_no = invoice_number(inv.number, day)
+        invoice_no = invoices.invoice_number(inv.number, day)
         product_ids = [identifiers(row, pos) for pos, row in enumerate(inv.items, 1)]
     except ValueError as exc:
         blocked.append(str(exc))
@@ -230,7 +221,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
                             invoice_number=info["invoice_number"], fedex_products=info["product_ids"],
                             production=True, postpaid=False, fedex_terms=body.incoterms,
                             fedex_purpose=body.shipment_purpose,
-                            fedex_registration=sender.registration, shipping_cents=shipping_cents)
+                            shipping_cents=shipping_cents)
             files["invoice"] = base64.b64encode(manual).decode("ascii")
         except Exception:
             notices.append("Не удалось подготовить копию инвойса ERP. Приложите свой документ.")
