@@ -73,8 +73,7 @@
 .pr-card > .pr-tools:first-child {
   margin-top: 0;
 }
-.pr-fields,
-.pr-invoices {
+.pr-fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
@@ -82,34 +81,206 @@
 .pr-four {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
 }
+.pr-picker {
+  container: picker / inline-size;
+}
+.pr .pr-pick-filters input[type="search"] {
+  flex: 1 1 160px;
+  min-width: min(155px, 100%);
+  max-width: none;
+}
+.pr-pick-range {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.pr-period,
+.pr-period label,
+.pr-pick-pages {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #52667c;
+  font-size: 13px;
+}
+.pr-period {
+  gap: 10px;
+  max-width: 100%;
+}
+.pr-period label {
+  min-width: 0;
+}
+.pr .pr-period input[type="date"] {
+  padding: 4px 6px;
+  width: 132px;
+}
+.pr .pr-period input[aria-invalid="true"] {
+  border-color: #ba5211;
+}
+.pr-period button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #52667c;
+  width: 28px;
+  height: 32px;
+  cursor: pointer;
+}
+.pr-period button:hover:enabled {
+  background: #e8f6f5;
+  color: #086e77;
+}
+.pr-period button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.pr-pick-pages {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.pr-pick-pages button {
+  padding-inline: 9px;
+}
 .pr-invoices {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr));
+  display: grid;
+  grid-template-columns: repeat(16, minmax(0, 1fr));
+  gap: 5px;
 }
 .pr-invoices button {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
   background: #fff;
   border: 1px solid #dce5ed;
-  border-radius: 9px;
-  padding: 10px 12px;
+  border-radius: 7px;
+  padding: 6px 5px;
   cursor: pointer;
   color: inherit;
   text-align: left;
-  overflow-wrap: anywhere;
-  gap: 3px;
   font: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.pr-invoices b,
+.pr-invoice-meta span,
+.pr-invoice-client,
+.pr-invoice-need {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pr-invoices b {
+  font-size: clamp(11px, 14cqi, 13px);
+  letter-spacing: -0.02em;
+  direction: rtl;
+}
+.pr-invoice-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 2px;
+  font-size: 11px;
+  color: #52667c;
+}
+.pr-invoice-meta span {
+  color: #086e77;
+  font-weight: 600;
+}
+.pr-invoice-need {
+  color: #52667c;
+  font-size: 11px;
 }
 .pr-invoices button[data-reorder] {
-  border-inline-start: 3px solid #d88a21;
+  border-color: #e8b465;
+  background: #fffbf1;
 }
-.pr-invoices button[data-reorder] .purchase-progress {
+.pr-invoices button[data-reorder] .pr-invoice-need {
   color: #854509;
+  font-weight: 650;
 }
 .pr-invoices button:hover,
-.pr-invoices button.selected {
+.pr-invoices button:focus-visible {
   border-color: #148c82;
   background: #f0fbf9;
+}
+.pr-invoices button.selected {
+  border-color: #087f78;
+  box-shadow: inset 0 0 0 1px #087f78;
+  background: #e5f7f3;
+}
+@container picker (max-width: 1070px) {
+  .pr-pick-range {
+    width: 100%;
+  }
+  .pr-invoices {
+    gap: 4px;
+  }
+  .pr-invoices button {
+    padding-inline: 3px;
+  }
+}
+@container picker (max-width: 895px) {
+  .pr-invoices {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+}
+@container picker (max-width: 700px) {
+  .pr-invoices {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@container picker (max-width: 500px) {
+  .pr-pick-filters > select {
+    width: 100%;
+  }
+}
+@container picker (max-width: 360px) {
+  .pr-invoices {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .pr-period {
+    gap: 4px;
+  }
+  .pr-period label {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .pr-period button {
+    align-self: flex-end;
+  }
+}
+.pr-invoice-short {
+  display: none;
+}
+@container (max-width: 78px) {
+  .pr-invoice-prefix {
+    display: none;
+  }
+}
+@container (max-width: 70px) {
+  .pr-invoice-meta {
+    flex-direction: column;
+  }
+  .pr-invoice-meta span:empty::after {
+    content: "—";
+  }
+  .pr-invoice-wide {
+    display: none;
+  }
+  .pr-invoice-short {
+    display: inline;
+    font-size: 10px;
+    letter-spacing: -0.025em;
+  }
+  .pr-invoice-need,
+  .pr-invoice-client {
+    font-size: 11px;
+  }
 }
 .pr-invoices b,
 .pr-link {
@@ -262,8 +433,7 @@
   margin-left: 0;
 }
 @media (max-width: 640px) {
-  .pr-fields,
-  .pr-invoices {
+  .pr-fields {
     grid-template-columns: 1fr;
   }
   .pr-card,

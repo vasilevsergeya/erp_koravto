@@ -69,14 +69,45 @@ class SupplyTest(unittest.TestCase):
             accepted.assert_not_called()
             self.assertEqual(p.selection_orders(None, 1, status="reorder").total, 0)
             actual = []
-            for n in range(1, 21):
+            for n, count in enumerate([32, 32, 32, 12, 0], start=1):
                 page = p.selection_orders(None, 2, page=n, q="Test")
-                self.assertLessEqual(len(page.orders), 6)
+                self.assertEqual(page.page_size, 32)
+                self.assertEqual(len(page.orders), count)
                 self.assertEqual(page.total, 108)
                 actual.extend(row.id for row in page.orders)
             retry = [r.id for r in promoted]
             self.assertEqual(actual, retry + [r.id for r in regular[100:] if r.id not in retry])
             candidates.assert_called_with(None, "Test")
+
+    def test_selection_period_applies_before_counting_and_paging(self):
+        start = date(2026, 1, 2)
+        end = date(2026, 1, 3)
+        rows = [self.summary(i) for i in range(1, 5)]
+        for day, row in enumerate(rows, start=1):
+            row.date = row.date.replace(day=day, hour=23 if day == 3 else 0)
+        with (
+            patch.object(p, "supplier_types", return_value={"A"}) as supplier,
+            patch.object(p, "allocation_histories", side_effect=lambda _, ids: {i: {} for i in ids}),
+            patch.object(p, "_reorder_candidates", return_value=[]),
+            patch.object(p.onec_orders, "order_connection"),
+            patch.object(p.onec_orders, "fetch_connected", return_value=dict(
+                orders=rows, page=1, page_size=100, total=4,
+                filters=dict(statuses=["Заказ принят"], projects=[], countries=[]),
+            )) as read,
+        ):
+            with self.assertRaises(HTTPException) as error:
+                p.selection_orders(None, 1, date_from=end, date_to=start)
+            self.assertEqual(error.exception.status_code, 422)
+            supplier.assert_not_called()
+            result = p.selection_orders(None, 1, page=2, page_size=1, date_from=start, date_to=end)
+            self.assertEqual(result.total, 2)
+            self.assertEqual([o.number for o in result.orders], ["3"])
+            self.assertEqual(read.call_args.args[1]["date_from"], start.isoformat())
+            self.assertEqual(read.call_args.args[1]["date_to"], end.isoformat())
+            self.assertEqual(p.selection_orders(None, 1, date_from=start).total, 3)
+            self.assertNotIn("date_to", read.call_args.args[1])
+            self.assertEqual(p.selection_orders(None, 1, date_to=start, status="all").total, 2)
+            self.assertNotIn("date_from", read.call_args.args[1])
 
     def test_selection_requires_one_usable_line_for_each_filter(self):
         rows = [self.summary(i, received=2 if i == 0 else 0) for i in range(10)]
@@ -179,6 +210,13 @@ class SupplyTest(unittest.TestCase):
                 self.assertEqual([r.procurement.free for r in result.orders], [2, 1])
                 self.assertNotIn("recipient", result.model_dump()["orders"][0])
             self.assertEqual(p.selection_orders(db, 2, q="absent", status="reorder").total, 0)
+            partial.date = partial.date.replace(day=2, hour=23, minute=59, second=59)
+            day = partial.date.date()
+            with patch.object(p, "_selection_batches", return_value=[]):
+                for status in ("default", "reorder"):
+                    result = p.selection_orders(db, 2, status=status, date_from=day, date_to=day)
+                    self.assertEqual([o.id for o in result.orders], [partial.id])
+                    self.assertEqual(result.total, 1)
 
     def test_excel(self):
         item = dict(part="00100", kind="A", name="=1+2", asked=2)

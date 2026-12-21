@@ -63,15 +63,18 @@ async function run() {
         const types = vendors[Number(query.supplier_id) - 1]?.onec.product_types || [];
         if (![a, b, c].some(type => types.includes(type))) return send({ total: 0, orders: [] });
         if (!["default", "reorder"].includes(query.status)) {
-          return send({ total: 7, orders: [{ ...invoice,
+          return send({ total: 33, orders: [{ ...invoice,
             status: query.status === "all" ? "Все" : query.status,
             number: invoice.number + "-" + query.page }] });
         }
         const retry = { ...invoice, status: "Ждем товары",
           procurement: { status: "Нужна дозакупка", total: 4, free: 1, received: 0, reserved: 0, sent: 3 } };
         if (query.status === "reorder") return send({ total: 1, orders: [retry] });
-        return send({ total: 7, orders: searchParams.get("page") === "1"
-          ? [retry, { ...invoice, id: "another-id", number: "INV-008" }]
+        return send({ total: 33, orders: searchParams.get("page") === "1"
+          ? [retry, ...Array.from({ length: 31 }, (_, i) => ({
+              ...invoice, id: "test-" + i, number: "00НФ-" + String(100000 - i).padStart(6, "0"),
+              channel: i % 4 === 0 ? "" : "#" + (1001 + i), client: "Test buyer " + i,
+            }))]
           : [{ ...invoice, number: "INV-007-2" }] });
       }
       if (p === "/api/procurement/orders/" + invoice.id) {
@@ -113,35 +116,86 @@ async function run() {
     await visible("Типы товаров · AAA, CCC");
     const filter = page.getByLabel("Статус заказа в подборе");
     const list = page.locator(".pr-invoices");
-    await list.getByText(/Закупка · Частично распределён/).waitFor();
+    const regular = list.getByRole("button", { name: /Закупка · Частично распределён/ }).first();
+    await regular.waitFor();
     assert.equal(await filter.inputValue(), "default");
     assert.equal(searches.at(-1).supplier_id, "1");
     assert.equal(searches.at(-1).exclude, "0");
     assert.equal(searches.at(-1).status, "default");
-    assert.match(await list.locator("button").first().innerText(), /Нужна дозакупка/);
+    assert.equal(searches.at(-1).page_size, "32");
+    assert.ok(!("date_from" in searches.at(-1)) && !("date_to" in searches.at(-1)));
+    assert.match(await list.locator("button").first().getAttribute("aria-label"), /Нужна дозакупка/);
+    const picker = page.locator(".pr-picker");
+    for (const width of [2048, 1920, 1440, 1280, 768, 390]) {
+      await page.setViewportSize({ width, height: 980 });
+      const grid = await list.evaluate(el => {
+        const cards = [...el.querySelectorAll("button")];
+        const rows = new Set(cards.map(card => card.offsetTop));
+        return [cards.length, rows.size, el.scrollWidth <= el.clientWidth];
+      });
+      assert.equal(grid[0], 32);
+      assert.equal(grid[2], true);
+      if (width >= 1280) assert.equal(grid[1], 2);
+      assert.ok(await list.locator("button[data-reorder] .pr-invoice-need")
+        .evaluate(el => el.scrollWidth <= el.clientWidth));
+      assert.ok(await picker.evaluate(el => el.scrollWidth <= el.clientWidth));
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await regular.hover();
+    await page.getByRole("tooltip").getByText(/Закупка · Частично распределён/).waitFor();
+    await text("Далее").click();
+    await list.getByText(/INV-007-2/).waitFor();
+    assert.ok(await text("Далее").isDisabled());
+    const from = page.getByLabel("Дата заказа с");
+    const to = page.getByLabel("Дата заказа по");
+    await from.fill("2026-01-03");
+    await regular.waitFor();
+    assert.equal(searches.at(-1).page, "1");
+    assert.equal(searches.at(-1).date_from, "2026-01-03");
+    assert.ok(!("date_to" in searches.at(-1)));
+    const beforeInvalid = searches.length;
+    await to.fill("2026-01-02");
+    await visible("Дата начала позже даты окончания.");
+    assert.equal(searches.length, beforeInvalid);
+    await to.fill("2026-01-03");
+    await regular.waitFor();
+    assert.equal(searches.at(-1).date_to, "2026-01-03");
+    assert.equal(saves.length, 0);
     await list.locator("button[data-reorder]").click();
     await visible("PART-AAA");
     await filter.selectOption("reorder");
-    await list.getByText(/Закупка · Частично распределён/).waitFor({ state: "hidden" });
-    await list.getByText(/Закупка · Нужна дозакупка/).waitFor();
+    await regular.waitFor({ state: "hidden" });
+    await list.getByRole("button", { name: /Нужна дозакупка/ }).waitFor();
     assert.equal(searches.at(-1).status, "reorder");
+    assert.equal(searches.at(-1).date_from, "2026-01-03");
+    assert.equal(searches.at(-1).date_to, "2026-01-03");
     await filter.selectOption("default");
-    await list.getByText(/Закупка · Частично распределён/).waitFor();
+    await regular.waitFor();
     await text("Далее").click();
     await list.getByText(/INV-007-2/).waitFor();
     await filter.selectOption("Ждем товары");
-    await list.getByText(/Ждем товары/).waitFor();
+    await list.getByRole("button", { name: /Ждем товары/ }).waitFor();
     assert.equal(searches.at(-1).page, "1");
     await page.getByLabel("Заказ или клиент").fill("007");
     await Promise.all([page.waitForResponse(r => r.url().includes("q=007")), text("Найти в 1С").click()]);
     await filter.selectOption("Частично получен");
-    await list.getByText(/Частично получен/).waitFor();
+    await list.getByRole("button", { name: /Частично получен/ }).waitFor();
     assert.equal(searches.at(-1).q, "007");
     await filter.selectOption("");
-    await list.getByText(/· Все$/).waitFor();
+    await list.getByRole("button", { name: /· Все,/ }).waitFor();
     assert.equal(searches.at(-1).status, "all");
+    assert.equal(searches.at(-1).date_to, "2026-01-03");
+    assert.equal(searches.at(-1).date_from, "2026-01-03");
+    await Promise.all([
+      page.waitForResponse(r => r.url().includes("status=all") && !r.url().includes("date_")),
+      page.getByRole("button", { name: "Сбросить период" }).click(),
+    ]);
+    assert.equal(await from.inputValue(), "");
+    assert.equal(await to.inputValue(), "");
+    assert.equal(searches.at(-1).q, "007");
+    await visible("PART-AAA");
     await filter.selectOption("Заказ принят");
-    await list.getByText(/Заказ принят/).waitFor();
+    await list.getByRole("button", { name: /Заказ принят/ }).waitFor();
     assert.equal(searches.at(-1).status, "Заказ принят");
     assert.ok(searches.every(query => query.supplier_id === "1"));
     assert.equal(await list.locator("[data-reorder]").count(), 0);
@@ -195,7 +249,7 @@ async function run() {
     await page.getByText(/Переход в «Ждём товары» подтверждён/).waitFor();
     assert.deepEqual(actions, ["sent", "sync"]);
     assert.deepEqual(errors, []);
-    console.log("OK: reorders and accepted orders, type search, filter, bulk pick, change, save, empty, legacy, no matches, refresh");
+    console.log("OK: period, 2x16 cards, reorders and accepted orders, type search, filter, bulk pick, change, save, empty, legacy, no matches, refresh");
   } catch (error) {
     console.error(errors, picks, (await page.locator("body").innerText()).slice(-800));
     throw error;

@@ -276,7 +276,7 @@ _picker_reads = ThreadPoolExecutor(max_workers=3)
 PickerStatus = Literal["default", "reorder", "Заказ принят", "Ждем товары", "Частично получен", "all"]
 
 
-def _selection_batches(db, status, q):
+def _selection_batches(db, status, q, date_from=None, date_to=None):
     connection = onec_orders.order_connection(db)
     size = 100
 
@@ -285,6 +285,10 @@ def _selection_batches(db, status, q):
         params = dict(page=page, page_size=size, status=value, procurement=1)
         if q.strip():
             params["q"] = q.strip()
+        if date_from:
+            params["date_from"] = date_from.isoformat()
+        if date_to:
+            params["date_to"] = date_to.isoformat()
         return onec_orders.parse_page(onec_orders.fetch_connected(connection, params), params)
 
     primary = "Заказ принят" if status in {"all", "default"} else status
@@ -320,20 +324,31 @@ def selection_orders(
     db: DB,
     supplier_id: Annotated[int, Query(gt=0)],
     page: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
-    page_size: Annotated[int, Query(ge=1, le=100)] = 6,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 32,
     q: Annotated[str, Query(max_length=100)] = "",
     status: PickerStatus = "default",
     exclude: Annotated[int, Query(ge=0)] = 0,
+    date_from: date | None = None,
+    date_to: date | None = None,
 ) -> onec_orders.Page:
     """Filter the union for this supplier before counting or slicing the page."""
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(422, "Дата начала позже даты окончания.")
     codes = supplier_types(db, supplier_id)
     retry = _reorder_candidates(db, q) if status in {"default", "reorder"} else []
-    regular = _selection_batches(db, status, q) if status != "reorder" else []
-    histories = allocation_histories(db, [row.id for row in retry + regular])
+    regular = _selection_batches(db, status, q, date_from, date_to) if status != "reorder" else []
+    # Refusals are read by invoice ID outside the paged 1C query. Apply the
+    # same inclusive calendar dates to both sources before pagination.
+    candidates = [
+        row for row in retry + regular
+        if (not date_from or row.date.date() >= date_from)
+        and (not date_to or row.date.date() <= date_to)
+    ]
+    histories = allocation_histories(db, [row.id for row in candidates])
     start = (page - 1) * page_size
     picked = []
     eligible = set()
-    for order in retry + regular:
+    for order in candidates:
         if order.id in eligible:
             continue
         detail = hasattr(order, "items")

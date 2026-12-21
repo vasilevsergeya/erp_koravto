@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Alert, Button, Loader, Modal } from "@mantine/core";
+import { Alert, Button, Loader, Modal, Tooltip } from "@mantine/core";
 import {
   ArrowLeft,
   FileSpreadsheet,
@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Search,
   Truck,
+  X,
 } from "lucide-react";
 import { api, downloadFile, type User } from "./api";
 import { PurchaseStatus, type PurchaseProgress } from "./ProcurementProgress";
@@ -814,6 +815,77 @@ function RequestList({
     </>
   );
 }
+const pickerPageSize = 32;
+
+function InvoiceCard({
+  order,
+  opened,
+  onOpen,
+}: {
+  order: Invoice;
+  opened: boolean;
+  onOpen: () => void;
+}) {
+  const { number, client, channel, status, procurement } = order;
+  const day = date(order.date.slice(0, 10));
+  const prefix = number.match(/^.+-(?=\d{6,}$)/)?.[0] || "";
+  const retry = procurement?.status === "Нужна дозакупка";
+  const details = [
+    [number, channel].filter(Boolean).join(" · "),
+    client,
+    day + " · " + (status || "Без статуса"),
+    procurement && "Закупка · " + procurement.status,
+    procurement &&
+      "Осталось " + procurement.free + " из " + procurement.total + " шт.",
+  ].filter(Boolean);
+  return (
+    <Tooltip
+      label={<span style={{ whiteSpace: "pre-line" }}>{details.join("\n")}</span>}
+      openDelay={250}
+      events={{ hover: true, focus: true, touch: false }}
+      multiline
+      maw={320}
+      withArrow
+    >
+      <button
+        type="button"
+        aria-label={details.join(", ")}
+        aria-expanded={opened}
+        className={opened ? "selected" : ""}
+        data-reorder={retry || undefined}
+        onClick={onOpen}
+      >
+        <b>
+          <bdi dir="ltr">
+            <span className="pr-invoice-prefix">{prefix}</span>
+            {number.slice(prefix.length)}
+          </bdi>
+        </b>
+        <span className="pr-invoice-meta">
+          <span>{channel}</span>
+          <time dateTime={order.date.slice(0, 10)}>{day.slice(0, 5)}</time>
+        </span>
+        <span className="pr-invoice-client">{client || "—"}</span>
+        <span className="pr-invoice-need">
+          {retry ? (
+            <>
+              <span className="pr-invoice-wide">Дозакупка</span>
+              <span className="pr-invoice-short">Добрать</span>
+            </>
+          ) : procurement ? (
+            <>
+              <span className="pr-invoice-wide">Ост. </span>
+              {procurement.free} из {procurement.total}
+            </>
+          ) : (
+            status || "Без статуса"
+          )}
+        </span>
+      </button>
+    </Tooltip>
+  );
+}
+
 function Picker({
   doc,
   supplier,
@@ -834,6 +906,9 @@ function Picker({
   const setPage = (page: number) => setPaging({ supplier, page });
   if (paging.supplier !== supplier) setPage(1);
   const [orderStatus, setOrderStatus] = useState("default");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const invalidRange = !!(dateFrom && dateTo && dateFrom > dateTo);
   const [opened, setOpened] = useState<string[]>(() =>
     Array.from(new Set(doc?.lines.map((l) => l.invoice))),
   );
@@ -845,11 +920,13 @@ function Picker({
     status: orderStatus || "all",
     q: search,
     page: String(page),
-    page_size: "6",
+    page_size: String(pickerPageSize),
   });
+  if (dateFrom) params.set("date_from", dateFrom);
+  if (dateTo) params.set("date_to", dateTo);
   const list = useQuery({
     queryKey: ["supply", "orders", params.toString()],
-    enabled,
+    enabled: enabled && !invalidRange,
     queryFn: () =>
       api<{ orders: Invoice[]; total: number }>(root + "/orders?" + params),
     gcTime: 0,
@@ -869,9 +946,9 @@ function Picker({
   const orders = list.data?.orders || [];
   return (
     <>
-      <div className="pr-card">
+      <div className="pr-card pr-picker">
         <h3>Подбор из заказов покупателей</h3>
-        <div className="pr-tools">
+        <div className="pr-tools pr-pick-filters">
           <select
             aria-label="Статус заказа в подборе"
             value={orderStatus}
@@ -892,7 +969,7 @@ function Picker({
             type="search"
             maxLength={100}
             value={input}
-            placeholder="Номер заказа или покупатель"
+            placeholder="Заказ или клиент"
             onChange={(e) => {
               setInput(e.target.value);
               if (!e.target.value) {
@@ -919,51 +996,95 @@ function Picker({
           >
             Найти в 1С
           </Button>
-          <Button
-            variant="subtle"
-            disabled={page <= 1}
-            onClick={() => setPage(page - 1)}
-          >
-            Назад
-          </Button>
-          <small>
-            {page} / {Math.max(1, Math.ceil((list.data?.total || 0) / 6))}
-          </small>
-          <Button
-            variant="subtle"
-            disabled={!list.data || page * 6 >= list.data.total}
-            onClick={() => setPage(page + 1)}
-          >
-            Далее
-          </Button>
+          <div className="pr-pick-range">
+            <div
+              className="pr-period"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && e.target instanceof HTMLInputElement)
+                  e.preventDefault();
+              }}
+            >
+              <label>
+                С
+                <input
+                  type="date"
+                  aria-label="Дата заказа с"
+                  aria-invalid={invalidRange}
+                  value={dateFrom}
+                  onChange={(e) => {
+                    setDateFrom(e.target.value);
+                    setPage(1);
+                  }}
+                />
+              </label>
+              <label>
+                По
+                <input
+                  type="date"
+                  aria-label="Дата заказа по"
+                  aria-invalid={invalidRange}
+                  value={dateTo}
+                  onChange={(e) => {
+                    setDateTo(e.target.value);
+                    setPage(1);
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                disabled={!dateFrom && !dateTo}
+                aria-label="Сбросить период"
+                title="Сбросить период"
+                onClick={() => {
+                  setDateFrom("");
+                  setDateTo("");
+                  setPage(1);
+                }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="pr-pick-pages">
+              <Button
+                variant="subtle"
+                disabled={page <= 1}
+                onClick={() => setPage(page - 1)}
+              >
+                Назад
+              </Button>
+              <small>
+                {page} / {Math.max(1, Math.ceil((list.data?.total || 0) / pickerPageSize))}
+              </small>
+              <Button
+                variant="subtle"
+                disabled={!list.data || page * pickerPageSize >= list.data.total}
+                onClick={() => setPage(page + 1)}
+              >
+                Далее
+              </Button>
+            </div>
+          </div>
         </div>
         <Notice error={list.error} />
-        {list.isPending ? (
+        {invalidRange ? (
+          <p role="alert" className="pr-warning">
+            Дата начала позже даты окончания.
+          </p>
+        ) : list.isPending ? (
           <Loader size="sm" />
         ) : (
           <div className="pr-invoices">
             {orders.map((o) => (
-              <button
-                type="button"
-                className={opened.includes(o.id) ? "selected" : ""}
+              <InvoiceCard
                 key={o.id}
-                data-reorder={o.procurement?.status === "Нужна дозакупка" || undefined}
-                onClick={() => {
+                order={o}
+                opened={opened.includes(o.id)}
+                onOpen={() => {
                   setMode("all");
                   setQ("");
                   show(o.id);
                 }}
-              >
-                <b>
-                  {opened.includes(o.id) ? "✓ " : "+ "}
-                  {o.number} {o.channel && "· " + o.channel}
-                </b>
-                <span>{o.client}</span>
-                <small>
-                  {date(o.date.slice(0, 10))} · {o.status || "Без статуса"}
-                </small>
-                <PurchaseStatus data={o.procurement} compact />
-              </button>
+              />
             ))}
           </div>
         )}
