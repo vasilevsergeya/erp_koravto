@@ -11,7 +11,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen.canvas import Canvas
 
 from app.ems.koreapost import POSTPAID, valid_track
-from app.ems.label import draw_label
+from app.ems.label import LABEL_SIZE, draw_label
 from app.ems.parcel import Parcel, Sender, usd
 
 BLUE = "#173E7D"
@@ -40,6 +40,7 @@ def render(
     receipt: dict,
     *,
     label_only: bool = False,
+    label_printer: bool = False,
     fedex_terms: str = "",
     invoice_number: str = "",
     legacy_hs: str | None = None,
@@ -47,6 +48,8 @@ def render(
     postpaid: bool = True,
     production: bool = False,
 ) -> bytes:
+    if label_printer and not label_only:
+        raise ValueError("Label Printer requires a standalone EMS label")
     if fedex_terms and (fedex_terms not in ("DDP", "DDU") or label_only or not production):
         raise ValueError("Invalid invoice parameters")
     if production and not fedex_terms and (
@@ -55,7 +58,7 @@ def render(
     ):
         raise ValueError("Unconfirmed Korea Post receipt")
     data = BytesIO()
-    c = Canvas(data, pagesize=A4, pageCompression=1)
+    c = Canvas(data, pagesize=LABEL_SIZE if label_printer else A4, pageCompression=1)
     title = "EMS / CN23" if production else "TEST - EMS / CN23"
     if fedex_terms:
         title = "FedEx " + fedex_terms
@@ -242,7 +245,7 @@ def render(
         )
     if not fedex_terms:
         draw_label(c, p, sender, reference, stamp, receipt, destination, postpaid, production,
-                   legacy=legacy, link_invoice=not label_only)
+                   legacy=legacy, link_invoice=not label_only, label_printer=label_printer)
     if label_only:
         c.save()
         return data.getvalue()

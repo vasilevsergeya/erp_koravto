@@ -1,10 +1,11 @@
-"""One EMS A4 sheet. Coordinates in points from the top left."""
+"""EMS forms. Coordinates in points from the top left."""
 
 import re
 from pathlib import Path
 
 from reportlab.graphics.barcode.code128 import Code128
 from reportlab.lib.pagesizes import A4
+from reportlab.lib.units import inch, mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfbase.ttfonts import TTFont
@@ -26,6 +27,7 @@ BLACK = "#000000"
 BLUE = "#2525EB"
 TEST = "#9A312A"
 HEIGHT = A4[1]
+LABEL_SIZE = (4 * inch, 6 * inch)
 
 
 def street(a):
@@ -37,29 +39,30 @@ def street(a):
 
 
 class Sheet:
-    def __init__(self, canvas: Canvas, production: bool = False):
+    def __init__(self, canvas: Canvas, production: bool = False, *, height=HEIGHT):
         self.production = production
+        self.height = height
         self.c = canvas
         self.c.setLineWidth(0.9)
         self.c.setStrokeColor(BLACK)
 
     def line(self, x, y, x2, y2):
-        self.c.line(x, HEIGHT - y, x2, HEIGHT - y2)
+        self.c.line(x, self.height - y, x2, self.height - y2)
 
     def rect(self, left, top, right, bottom):
-        self.c.rect(left, HEIGHT - bottom, right - left, bottom - top)
+        self.c.rect(left, self.height - bottom, right - left, bottom - top)
 
-    def text(self, x, y, value, size, width, *, center=False, color=BLACK):
+    def text(self, x, y, value, size, width, *, center=False, color=BLACK, bold=False):
         value = str(value).replace("\n", " ").replace("\r", " ").strip()
         if not value:
             return
         c = self.c
-        font = "Helvetica" if value.isascii() else FONT
+        font = ("Helvetica-Bold" if bold else "Helvetica") if value.isascii() else FONT
         used = c.stringWidth(value, font, size)
         c.saveState()
         c.setFillColor(color)
         c.setFont(font, size)
-        c.translate(x - min(width, used) / 2 if center else x, HEIGHT - y)
+        c.translate(x - min(width, used) / 2 if center else x, self.height - y)
         if used > width:
             c.scale(width / used, 1)
         c.drawString(0, 0, value)
@@ -68,16 +71,17 @@ class Sheet:
     def center(self, x, y, value, size, width, color=BLACK):
         self.text(x, y, value, size, width, center=True, color=color)
 
-    def address(self, x, y, value, size, width, *, center_y=False):
+    def address(self, x, y, value, size, width, *, center_y=False, max_lines=6):
         # Wrap on spaces first, then split long tokens. Keep every address component.
         font = "Helvetica" if value.isascii() else FONT
         lines = []
-        while value and len(lines) < 6:
+        while value and len(lines) < max_lines:
             # Distribute very long addresses among the remaining lines.
             n = 1
             while n < len(value) and self.c.stringWidth(value[: n + 1], font, size) <= width:
                 n += 1
-            minimum = (len(value) + 5 - len(lines)) // (6 - len(lines))
+            remaining = max_lines - len(lines)
+            minimum = (len(value) + remaining - 1) // remaining
             n = max(n, minimum)
             if n < len(value):
                 space = value.rfind(" ", 0, n + 1)
@@ -92,13 +96,15 @@ class Sheet:
             self.text(x, y, line, size, width)
             y += step
 
-    def barcode(self, track, cx, top, bottom):
+    def barcode(self, track, cx, top, bottom, *, module=None):
         if not track:
             return
-        code = Code128(track, quiet=False, barWidth=1, barHeight=bottom - top)
+        code = Code128(track, quiet=False, barWidth=module or 1, barHeight=bottom - top)
+        width = code.width if module else 150
         self.c.saveState()
-        self.c.translate(cx - 75, HEIGHT - bottom)
-        self.c.scale(150 / code.width, 1)
+        self.c.translate(cx - width / 2, self.height - bottom)
+        if not module:
+            self.c.scale(width / code.width, 1)
         code.drawOn(self.c, 0, 0)
         self.c.restoreState()
 
@@ -109,6 +115,80 @@ class Sheet:
         self.c.restoreState()
         if checked:
             self.center(x + 3.5, y + 5.8, "V", 6, 6)
+
+    def thermal(self, sender, p, country, service, reference, created, receipt, track,
+                gross, fee, postpaid, legacy, missing):
+        """One monochrome address label and CN23, with no detachable A4 sections."""
+        # Center the 283 × 424 pt layout on the physical 4 × 6 inch page.
+        self.c.translate((LABEL_SIZE[0] - 283) / 2, -(LABEL_SIZE[1] - 424) / 2)
+        mid = 283 / 2
+        self.c.setLineWidth(0.7)
+        self.text(10, 23, service, 16, 110, bold=True)
+        self.center(179, 17, "KOREA POST" if self.production else "TEST", 9, 112)
+        self.center(179, 26, created + " KST" if self.production else "NOT VALID FOR POSTING", 7, 112)
+        self.text(241, 26, p.country, 20, 33, bold=True)
+        self.line(10, 31, 273, 31)
+        # 0.5 mm per narrow bar = 4 dots on an 8 dot/mm head. Keep both sides clear.
+        self.barcode(track, mid, 37, 77, module=0.5 * mm)
+        self.text(mid, 92, track or "PREVIEW", 14, 255, center=True, bold=True)
+        self.center(mid, 102, reference, 7, 260)
+
+        self.rect(10, 107, 273, 247)
+        self.line(10, 166, 273, 166)
+        self.text(14, 117, "FROM", 7, 24, bold=True)
+        self.text(43, 117, sender.name, 8, 131, bold=True)
+        self.text(178, 117, sender.phone, 7, 91)
+        self.address(14, 127, street(sender), 7, 255, max_lines=4)
+        self.text(14, 163, sender.postal + "  REP. OF KOREA", 7, 94, bold=True)
+        self.text(111, 163, sender.email, 7, 158)
+        r = p.recipient
+        self.text(14, 179, "TO", 10, 20, bold=True)
+        self.text(36, 179, r.name, 11, 233, bold=True)
+        self.text(14, 190, r.phone, 8, 95)
+        self.text(113, 190, r.email, 7, 156)
+        self.address(14, 201, street(r), 9, 255, max_lines=4)
+        self.text(14, 244, r.postal, 10, 93, bold=True)
+        self.text(110, 244, country, 10, 159, bold=True)
+
+        self.text(10, 259, "CN23", 10, 29, bold=True)
+        self.text(43, 259, "Customs declaration", 8, 74)
+        self.text(120, 259, p.category, 8, 65, bold=True)
+        self.text(188, 259, "Export: " + ("YES" if p.export_required else "NO"), 8, 85)
+        columns = [10, 109, 134, 168, 208, 252, 273]
+        headings = ("Contents", "Qty", "g / pc" if legacy else "Net g", "USD", "HS code", "COO")
+        self.rect(10, 263, 273, 336)
+        self.line(10, 275, 273, 275)
+        for i, heading in enumerate(headings):
+            x, right = columns[i:i + 2]
+            if i:
+                self.line(x, 263, x, 336)
+            self.center((x + right) / 2, 272, heading, 7, right - x - 2)
+        for n, item in enumerate([legacy] if legacy else p.items[:4]):
+            y = 275 + 15.25 * n
+            if n:
+                self.line(10, y, 273, y)
+            self.address(12, y + 9.8, item.description, 6.4, 95, max_lines=2, center_y=True)
+            for i, value in enumerate((item.qty, item.grams or "", usd(item.cents),
+                                       item.hs, item.origin), 1):
+                x, right = columns[i:i + 2]
+                self.center((x + right) / 2, y + 10, value, 7, right - x - 3)
+        self.text(10, 347, f"TOTAL   {p.quantity} pcs   /   USD {usd(p.total)}", 8, 145, bold=True)
+        self.text(158, 347, f"Gross   {gross}", 8, 115, bold=True)
+        if not legacy:
+            number = track or reference.split()[-1]
+            self.text(10, 358, f"See Commercial Invoice {number}   /   {len(p.items)} lines", 8, 263)
+        self.line(10, 363, 273, 363)
+        self.text(10, 374, "Postage   " + fee, 8, 111)
+        if postpaid:
+            self.text(124, 374, "POSTPAID / 요금후납", 8, 105)
+        self.text(10, 385, f"Office   {receipt.get('office_code', '')}  {receipt.get('office', '')}", 7, 170)
+        self.text(185, 385, "Exchange   " + receipt.get("exchange", ""), 7, 88)
+        self.text(10, 397, "Sender signature", 7, 67)
+        self.text(80, 397, sender.name, 8, 189)
+        if not p.quantity or missing or not p.gross:
+            self.text(10, 412, "CHECK INVOICE QUANTITY AND WEIGHT", 8, 263, bold=True)
+        else:
+            self.line(10, 414, 273, 414)
 
     def parties(self, sender, p, country):
         r = p.recipient
@@ -335,8 +415,8 @@ def draw_label(
     *,
     legacy=None,
     link_invoice=False,
+    label_printer=False,
 ):
-    sheet = Sheet(canvas, production)
     track = receipt.get("tracking", "")
     if not valid_track(p.service, track, production=production):
         if production:
@@ -349,6 +429,14 @@ def draw_label(
     amount = str(receipt.get("fee", ""))
     fee = f"{int(amount):,} 원" if re.fullmatch(r"[0-9]{1,15}", amount) else ""
     service = "EMS Premium" if p.service == "32" else "EMS"
+    missing = not legacy.grams if legacy else any(not i.grams for i in p.items)
+    if label_printer:
+        sheet = Sheet(canvas, production, height=LABEL_SIZE[1])
+        sheet.thermal(sender, p, country, service, reference, created, receipt, track,
+                      gross, fee, postpaid, legacy, missing)
+        canvas.showPage()
+        return
+    sheet = Sheet(canvas, production)
     mode = "KOREA POST DEV" if track else "PREVIEW"
     sheet.text(
         27.5,
@@ -360,7 +448,6 @@ def draw_label(
         color=BLUE if production else TEST,
     )
     sheet.text(348, 23, reference, 8, 219)
-    missing = not legacy.grams if legacy else any(not i.grams for i in p.items)
     if not p.quantity or missing or not p.gross:
         sheet.text(326, 51, "CHECK INVOICE QUANTITY AND WEIGHT", 8, 235, color=TEST)
     sheet.center(194.5, 54, track or "PREVIEW", 18, 180)

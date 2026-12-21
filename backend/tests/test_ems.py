@@ -12,6 +12,7 @@ from botocore.exceptions import ClientError
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from reportlab.lib.units import mm
 from sqlalchemy import create_engine, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
@@ -486,6 +487,11 @@ def test_api_duplicate_storage_and_auth():
             label = client.get(base + "/pdf?label_only=true")
             assert label.status_code == 200 and label.content.count(b"/Type /Page\n") == 1
             assert "EMS-LABEL-TEST" in label.headers["Content-Disposition"]
+            small = client.get(base + "/pdf?label_only=true&label_format=label_printer")
+            assert small.status_code == 200 and small.content.count(b"/Type /Page\n") == 1
+            assert "EMS-LABEL-PRINTER-TEST" in small.headers["Content-Disposition"]
+            assert client.get(base + "/pdf?label_only=true&label_format=unknown").status_code == 422
+            assert client.get(base + "/pdf?label_format=label_printer").status_code == 422
             assert len(s3.items) == 1
         dev.assert_not_called()
         user.role = "admin"
@@ -561,6 +567,46 @@ def test_api_duplicate_storage_and_auth():
         assert client.post(dev_url + "/regenerate").status_code == 401
         assert client.get(base + "/pdf").status_code == 401
         assert client.get(base + "/pdf?label_only=true").status_code == 401
+        assert client.get(base + "/pdf?label_only=true&label_format=label_printer").status_code == 401
+
+
+@pytest.mark.parametrize("service,track", [
+    ("31", "EG000000001KR"), ("32", "UP000000001KR"),
+    ("31", "MG000000001KR"), ("32", "PW000000001KR"), ("31", ""),
+])
+def test_label_printer_page_and_cn23(parcel, service, track):
+    sender, p = parcel
+    p.service = service
+    p.items *= 3
+    production = track.startswith(("EG", "UP"))
+    receipt = {"tracking": track, "fee": "44000", "prcpaymethcd": "12"}
+    with (
+        patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw,
+        patch("app.ems.label.Code128", autospec=True) as barcode,
+    ):
+        barcode.return_value.width = 78 * mm
+        pdf = render(p, sender, "DEMO", "2026-01-01 11:52", receipt, production=production,
+                     label_only=True, label_printer=True)
+    assert pdf.count(b"/Type /Page\n") == 1
+    box = re.search(rb"/MediaBox\s*\[\s*0 0 ([\d.]+) ([\d.]+)\s*\]", pdf)
+    assert box and [float(n) / mm for n in box.groups()] == pytest.approx([101.6, 152.4])
+    strings = [call.args[3] for call in draw.call_args_list]
+    assert ("EMS Premium" if service == "32" else "EMS") in strings
+    assert sender.name in strings and p.recipient.name in strings and p.recipient.postal in strings
+    assert "CN23" in strings and strings.count("8421231000") == strings.count("8421311000") == 2
+    assert "TOTAL   9 pcs   /   USD 126.30" in strings and "Gross   990 g" in strings
+    assert "영수증" not in strings and "COMMERCIAL INVOICE" not in strings
+    assert ("NOT VALID FOR POSTING" in strings) == ("TEST" in strings) == (not production)
+    if track:
+        assert strings.count(track) == 1 and f"See Commercial Invoice {track}   /   6 lines" in strings
+        assert barcode.call_count == 1 and barcode.call_args.args[0] == track
+    else:
+        assert "PREVIEW" in strings
+        barcode.assert_not_called()
+    if production:
+        with pytest.raises(ValueError, match="Unconfirmed"):
+            render(p, sender, "ref", "2026-01-01", receipt | {"prcpaymethcd": "10"},
+                   production=True, label_only=True, label_printer=True)
 
 
 @pytest.mark.parametrize("track", ["", "MG000000001KR", "PW000000001KR"])
@@ -833,7 +879,7 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         base = "/api/ems/documents/" + issued["id"]
         assert client.post(base + "/save").json()["state"] == "ready"
         assert list(s3.items) == ["pdf_ems/production/" + issued["id"] + ".pdf"]
-        for query in ("", "?label_only=true"):
+        for query in ("", "?label_only=true", "?label_only=true&label_format=label_printer"):
             pdf = client.get(base + "/pdf" + query)
             assert pdf.content.startswith(b"%PDF-") and "TEST" not in pdf.headers["Content-Disposition"]
         assert client.post(base + "/regenerate").status_code == 409

@@ -378,6 +378,9 @@ async function run() {
     await dialog.getByText("Реальная заявка на забор посылки").waitFor();
     assert.ok(await radio("Sample 상품견본").isChecked());
     assert.ok(await radio("EMS").isChecked());
+    const printer = "Label Printer · 4 × 6″";
+    assert.ok(await radio("A4").isChecked());
+    await radio(printer).check();
     assert.equal(await exportFlag.isChecked(), false);
     await radio("EMS Premium").check();
     await dialog.getByText(/Вы оформляете EMS Premium/).waitFor();
@@ -385,6 +388,8 @@ async function run() {
     await dialog.getByText("Отмена").click();
     assert.equal(submissions.length, 0);
     await register.click();
+    assert.ok(await radio("A4").isChecked());
+    await radio(printer).check();
     await radio("Merchandise 상품").check();
     await exportFlag.check();
     await radio("EMS Premium").check();
@@ -396,7 +401,18 @@ async function run() {
     assert.equal(submissions.length, 0);
     await submit.click();
     await text("Заявка Korea Post").waitFor();
+    const labels = page.locator(".ems-panel");
+    const pdfLink = name => labels.getByRole("link", {name, exact: true});
+    const labelUrl = "/api/ems/documents/first/pdf?label_only=true";
+    assert.ok(await labels.getByRole("radio", {name: printer}).isChecked());
+    assert.equal(await pdfLink("Бланк EMS · Label Printer").getAttribute("href"),
+      labelUrl + "&label_format=label_printer");
+    assert.equal(await pdfLink("PDF с инвойсом").getAttribute("href"), "/api/ems/documents/first/pdf");
+    await labels.getByRole("radio", {name: "A4", exact: true}).check();
     await text("Бланк EMS · A4").waitFor();
+    assert.equal(await pdfLink("Бланк EMS · A4").getAttribute("href"), labelUrl);
+    assert.equal(submissions.length, 1);
+    assert.ok(!("label_format" in submissions[0].parcel));
     assert.equal(await button("Перегенерировать").count(), 0);
     assert.equal(submissions[0].mode, "production");
     assert.equal(submissions[0].amount_mode, "already_usd");
@@ -429,6 +445,11 @@ async function run() {
     assert.ok(submissions[2].confirm_reissue && submissions[2].reissue_of === "first");
     assert.equal(await text("Бланк EMS · A4").count(), 2);
     assert.equal(await text("PDF с инвойсом").count(), 2);
+    await labels.getByRole("radio", {name: printer}).check();
+    assert.equal(await text("Бланк EMS · Label Printer").count(), 2);
+    assert.equal(await pdfLink("Бланк EMS · Label Printer").last().getAttribute("href"),
+      labelUrl + "&label_format=label_printer");
+    assert.equal(submissions.length, 3);
     assert.equal(await text("Трек в 1С").count(), 1);
     const history = page.locator(".ems-doc");
     assert.match(await history.first().innerText(), /EG000000002KR.*\$37.50.*50\s000 ₩/);

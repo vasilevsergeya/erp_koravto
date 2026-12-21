@@ -117,6 +117,27 @@ const states: Record<string, string> = {
 };
 type IssueMode = Config["mode"];
 type Request = { mode: IssueMode; previous?: Doc };
+type LabelFormat = "a4" | "label_printer";
+
+function LabelFormatPicker({ value, onChange }: {
+  value: LabelFormat;
+  onChange: (format: LabelFormat) => void;
+}) {
+  return (
+    <Radio.Group label="Формат квитанции" value={value}
+      onChange={(v) => onChange(v === "label_printer" ? v : "a4")}>
+      <Group mt={8} gap="xl">
+        <Radio value="a4" label="A4" />
+        <Radio value="label_printer" label="Label Printer · 4 × 6″" />
+      </Group>
+      {value === "label_printer" && (
+        <Text size="xs" mt={6}>
+          Этикетка 101,6 × 152,4 мм. Печатайте в масштабе 100 %. PDF с инвойсом останется на A4.
+        </Text>
+      )}
+    </Radio.Group>
+  );
+}
 
 function tracksDiffer(invoice: Invoice, previous?: Doc) {
   return (invoice.current_tracking || "") !== (previous?.tracking || "");
@@ -126,7 +147,7 @@ function ShippingDialog({ request, invoice, close, submit }: {
   request: Request;
   invoice: Invoice;
   close: () => void;
-  submit: (values: Options) => void;
+  submit: (values: Options, format: LabelFormat) => void;
 }) {
   const dev = request.mode === "dev";
   const live = request.mode === "production";
@@ -134,6 +155,7 @@ function ShippingDialog({ request, invoice, close, submit }: {
   const mismatch = live && tracksDiffer(invoice, previous);
   const needsConsent = !!previous || mismatch;
   const [accepted, setAccepted] = useState(false);
+  const [format, setFormat] = useState<LabelFormat>("a4");
   const source = previous?.options ?? invoice.parcel;
   const number = invoice.number;
   const [service, setService] = useState(source?.service ?? "31");
@@ -163,6 +185,7 @@ function ShippingDialog({ request, invoice, close, submit }: {
             <Radio value="32" label="EMS Premium" />
           </Group>
         </Radio.Group>
+        <LabelFormatPicker value={format} onChange={setFormat} />
         <CarrierWarning invoice={invoice} service={service === "32" ? "EMS Premium" : "EMS"} />
         <Text size="sm">
           В комплекте бланк EMS и Commercial Invoice. В инвойс и заявку Korea Post попадут
@@ -234,7 +257,7 @@ function ShippingDialog({ request, invoice, close, submit }: {
             service, category, export_required: required,
             export_number: standardExport ? declaration : "",
             export_split: standardExport && split,
-          })}>
+          }, format)}>
             {needsConsent ? "Получить новый трек" : live ? "Зарегистрировать в Korea Post" : "Передать в тестовый API"}
           </Button>
         </Group>
@@ -264,6 +287,7 @@ export function Ems({ admin, invoiceId, editHs }: {
     void queries.invalidateQueries({ queryKey: ["onec-orders"] });
   };
   const [request, setRequest] = useState<Request>();
+  const [labelFormat, setLabelFormat] = useState<LabelFormat>("a4");
   const [cfg, setCfg] = useState<Config>(),
     [configOpen, setConfigOpen] = useState(false),
     [secrets, setSecrets] = useState<Record<string, string>>({});
@@ -304,6 +328,7 @@ export function Ems({ admin, invoiceId, editHs }: {
   };
   useEffect(() => {
     let mounted = true;
+    setLabelFormat("a4");
     setBusy(true);
     const report = (e: Error) => {
       if (mounted) setError(e.message);
@@ -326,6 +351,7 @@ export function Ems({ admin, invoiceId, editHs }: {
     };
   }, [invoiceId]);
   const open = async (id: string) => {
+    setLabelFormat("a4");
     setInvoice(undefined);
     setDocs([]);
     setInvoice(await readInvoice(id));
@@ -415,7 +441,7 @@ export function Ems({ admin, invoiceId, editHs }: {
       result.onec_sync === "conflict" ? "Сверьте накладную в 1С." :
       "1С пока не подтвердила запись. ERP повторит попытку автоматически.");
   };
-  const issue = async ({ mode, previous }: Request, options: Options) => {
+  const issue = async ({ mode, previous }: Request, options: Options, format: LabelFormat) => {
     if (!invoice || !p) return;
     const parcel = { ...p, ...options, items: shippingItems(p.items) };
     update(options);
@@ -429,6 +455,7 @@ export function Ems({ admin, invoiceId, editHs }: {
       await recent(invoice.id).catch(() => undefined);
       throw err;
     });
+    if (d.printable) setLabelFormat(format);
     if (d.mode === "production" && (d.tracking || d.rejected_hs)) refreshOrders(invoice.id);
     setInvoice({ ...invoice, parcel, issues: d.issues || [] });
     if (d.state === "rejected" && d.rejected_hs) {
@@ -450,9 +477,9 @@ export function Ems({ admin, invoiceId, editHs }: {
       {request && invoice && (
         <ShippingDialog request={request} invoice={invoice}
           close={() => setRequest(undefined)}
-          submit={(options) => {
+          submit={(options, format) => {
             setRequest(undefined);
-            void run(() => issue(request, options));
+            void run(() => issue(request, options, format));
           }} />
       )}
       <fieldset disabled={busy}>
@@ -599,6 +626,7 @@ export function Ems({ admin, invoiceId, editHs }: {
                 setMatches(undefined);
                 setQuery("");
                 setInvoice(undefined);
+                setLabelFormat("a4");
                 await recent();
               })
             }
@@ -826,6 +854,12 @@ export function Ems({ admin, invoiceId, editHs }: {
               Обновить
             </Button>
           </Group>
+          {docs.some(d => d.printable) && (
+            <Stack gap={6} mb="sm">
+              <LabelFormatPicker value={labelFormat} onChange={setLabelFormat} />
+              <Text size="xs" c="dimmed">Для смены формата перевыпуск квитанции не нужен.</Text>
+            </Stack>
+          )}
           {!docs.length && <p>Документов пока нет.</p>}
           {docs.map((d) => (
             <div key={d.id} className="ems-doc">
@@ -861,10 +895,11 @@ export function Ems({ admin, invoiceId, editHs }: {
                       target="_blank"
                       rel="noopener noreferrer"
                       href={
-                        endpoint + "/documents/" + d.id + "/pdf?label_only=true"
+                        endpoint + "/documents/" + d.id + "/pdf?label_only=true" +
+                        (labelFormat === "label_printer" ? "&label_format=label_printer" : "")
                       }
                     >
-                      Бланк EMS · A4
+                      Бланк EMS · {labelFormat === "label_printer" ? "Label Printer" : "A4"}
                     </Button>
                     <Button
                       size="xs"

@@ -288,7 +288,7 @@ def saved_parcel(data):
     return Parcel.model_validate(values)
 
 
-def render_record(record, *, label_only: bool = False):
+def render_record(record, *, label_only: bool = False, label_printer: bool = False):
     data = decrypt(record.snapshot, record.id)
     # The international label uses Latin text. Prefer the sales order when the
     # internal invoice prefix cannot be printed, keeping both IDs in the snapshot.
@@ -307,6 +307,7 @@ def render_record(record, *, label_only: bool = False):
         stamp,
         record.receipt,
         label_only=label_only,
+        label_printer=label_printer,
         show_product_ids=data.get("product_ids", False),
         legacy_hs=None if data.get("itemized") else data["parcel"].get("hs_code", "8708999000"),
         production=getattr(record, "mode", "preview") == "production",
@@ -603,7 +604,13 @@ def retry_storage(ident: UUID, db: DB, user=Depends(writer)):
 
 
 @router.get("/documents/{ident}/pdf")
-def pdf(ident: UUID, db: DB, user=Depends(writer), label_only: bool = False):
+def pdf(
+    ident: UUID, db: DB, user=Depends(writer), label_only: bool = False,
+    label_format: Literal["a4", "label_printer"] = "a4",
+):
+    label_printer = label_format == "label_printer"
+    if label_printer and not label_only:
+        raise HTTPException(422, "Для Label Printer выберите печать отдельного бланка EMS.")
     record = db.get(EmsDocument, str(ident))
     if not record or record.state not in ("ready", "saving"):
         raise HTTPException(404, "Документ недоступен.")
@@ -611,7 +618,7 @@ def pdf(ident: UUID, db: DB, user=Depends(writer), label_only: bool = False):
     db.commit()
     if label_only:
         # Keep archived PDFs immutable. Even old snapshots can use the current form.
-        content = render_record(record, label_only=True)
+        content = render_record(record, label_only=True, label_printer=label_printer)
     elif record.state == "ready":
         try:
             if record.storage_key != storage_key(record):
@@ -627,7 +634,7 @@ def pdf(ident: UUID, db: DB, user=Depends(writer), label_only: bool = False):
             content = render_record(record)
     else:
         content = render_record(record)
-    form = "LABEL-" if label_only else ""
+    form = "LABEL-PRINTER-" if label_printer else "LABEL-" if label_only else ""
     mark = "" if record.mode == "production" else "TEST-"
     return Response(
         content,
