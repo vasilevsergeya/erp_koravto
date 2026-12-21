@@ -11,6 +11,14 @@ i18n.addResourceBundle("ru", "inbox", {
   waiting_customer: "Ждём клиента",
   noDialogs: "Нет диалогов по выбранным условиям",
   attachment: "Вложение",
+  audioPlay: "Воспроизвести аудиосообщение",
+  audioPause: "Пауза",
+  audioCancel: "Отменить загрузку",
+  audioSeek: "Перемотка аудиосообщения",
+  audioSeekHint: "Нажмите на шкалу, перетащите ползунок или прокрутите колесо после нажатия (±5 с)",
+  audioSpeed: "Скорость воспроизведения",
+  audioVolume: "Громкость",
+  audioError: "Не удалось воспроизвести запись. Повторите попытку или откройте файл по ссылке.",
   selectDialog: "Выберите диалог",
   selectHint: "Здесь появятся сообщения клиента и поле ответа.",
   loading: "Загрузка…",
@@ -94,3 +102,13 @@ i18n.addResourceBundle("ru", "inbox", {
 
 i18n.addResourceBundle("ru","inbox",{ai:"AI",status_cancelled:"Отменено"},true,true);
 i18n.addResourceBundle("en","inbox",{ai:"AI",status_cancelled:"Cancelled"},true,true);
+i18n.addResourceBundle("en", "inbox", {
+  audioPlay: "Play audio message",
+  audioPause: "Pause",
+  audioCancel: "Cancel download",
+  audioSeek: "Seek audio message",
+  audioSeekHint: "Click or drag to seek. After clicking, scroll to move by 5 seconds.",
+  audioSpeed: "Playback speed",
+  audioVolume: "Volume",
+  audioError: "Could not play audio. Try again or open the file using the link.",
+}, true, true);

@@ -73,6 +73,7 @@ import { CustomerSidebar } from "./Customers";
 import { QuickReplyPicker } from "./QuickReplies";
 import { DraftPanel } from "./AI";
 import { MailPreview } from "./MailPreview";
+import { DialogAudio } from "./DialogAudio";
 import { ImageViewer, type DialogImage } from "./ImageViewer";
 import { DialogSummary, useSummaryLanguage } from "./DialogSummary";
 import { loadDraft, saveDraft, removeDraft, moveTemplates, type ComposerDraft, type InsertedTemplate, type OpenedDraft } from "./inbox-drafts";
@@ -193,6 +194,7 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
     return saved === null ? window.innerWidth >= 1100 : saved === "true";
   });
   const list = useRef<HTMLDivElement>(null);
+  const activeAudio = useRef<AbortController | null>(null);
   const listStart = useRef<HTMLDivElement>(null);
   const listEnd = useRef<HTMLDivElement>(null);
   const initialScroll = useRef<string | null>(null);
@@ -1644,10 +1646,10 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                             />
                           </button>
                         ) : m.attachment_mime?.startsWith("audio/") ? (
-                          <audio
-                            controls
-                            preload="none"
-                            src={m.attachment_url}
+                          <DialogAudio
+                            key={m.id}
+                            url={m.attachment_url}
+                            active={activeAudio}
                           />
                         ) : m.attachment_mime?.startsWith("video/") ? (
                           <video

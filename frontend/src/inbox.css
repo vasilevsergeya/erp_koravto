@@ -188,9 +188,61 @@
   max-height: 280px;
   border-radius: 5px;
 }
-.crm-attachment audio {
-  width: 240px;
+.crm-audio {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  gap: 4px 10px;
+  align-items: center;
+  width: 288px;
   max-width: 100%;
+  padding: 2px 0 5px;
+}
+.crm-audio .crm-audio-play {
+  display: grid;
+  place-items: center;
+  height: 38px;
+  background: #13745a;
+  color: white;
+  border-radius: 50%;
+}
+.crm-audio .crm-audio-play:hover {
+  background: #0c5844;
+}
+.crm-audio input[type="range"] {
+  display: block;
+  width: 100%;
+  margin: 0;
+  height: 22px;
+  accent-color: #13745a;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+.crm-audio input:disabled {
+  cursor: default;
+}
+.crm-audio-info {
+  display: flex;
+  align-items: center;
+  color: #48665c;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.crm-audio-info select {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: #126148;
+  font: inherit;
+  cursor: pointer;
+}
+.crm-audio-info button {
+  display: grid;
+  place-items: center;
+  padding: 4px 6px;
+}
+.crm-audio .crm-message-error {
+  grid-column: 1 / -1;
 }
 .crm-attachment a {
   font-size: 12px;
