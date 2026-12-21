@@ -223,11 +223,20 @@ def attach_hs_rejections(db: Session, order: Detail) -> None:
                     item.ems_rejected_hs = code
 
 
-def fetch(db, params):
+def order_connection(db):
     (base, username, password), _ = connection_settings(db)
     db.commit()  # Release the session's connection before the call to 1C.
     if not all((base, username, password)):
         raise HTTPException(503, "Подключение к 1С не настроено.")
+    return base, username, password
+
+
+def fetch(db, params):
+    return fetch_connected(order_connection(db), params)
+
+
+def fetch_connected(connection, params):
+    base, username, password = connection
     try:
         url = customer_endpoint(base).rsplit("/", 1)[0] + "/orders"
         with httpx.Client(
@@ -253,6 +262,25 @@ def fetch(db, params):
         raise HTTPException(504, "1С не ответила вовремя. Повторите запрос.") from None
     except (OneCError, httpx.HTTPError, ValueError):
         raise HTTPException(502, "Не удалось получить заказы из 1С.") from None
+
+
+def parse_page(data, params):
+    try:
+        result = Page.model_validate(data)
+    except ValidationError:
+        raise HTTPException(502, "Проверьте формат списка заказов в расширении 1С.") from None
+    if result.filters is None and params.keys() - {"q", "page", "page_size"}:
+        # A previous extension silently ignores unknown parameters.
+        raise HTTPException(503, "Для фильтров и сортировки обновите расширение «Коравто» в 1С.")
+    if "status" in params and any(row.status != params["status"] for row in result.orders):
+        raise HTTPException(502, "Данные 1С не соответствуют выбранным фильтрам.")
+    if (
+        (result.page, result.page_size) != (params["page"], params["page_size"])
+        or len(result.orders) > min(result.page_size, result.total)
+        or len({row.id for row in result.orders}) != len(result.orders)
+    ):
+        raise HTTPException(502, "Получена некорректная страница заказов из 1С.")
+    return result
 
 
 @router.get("")
@@ -287,28 +315,15 @@ def orders(
         params.update(sort=sort, direction=direction)
     if procurement:
         params["procurement"] = 1
-    try:
-        result = Page.model_validate(fetch(db, {**params, "contacts": 1}))
-    except ValidationError:
-        raise HTTPException(502, "Проверьте формат списка заказов в расширении 1С.") from None
-    if result.filters is None and params.keys() - {"q", "page", "page_size"}:
-        # A previous extension silently ignores unknown parameters.
-        raise HTTPException(503, "Для фильтров и сортировки обновите расширение «Коравто» в 1С.")
+    result = parse_page(fetch(db, {**params, "contacts": 1}), params)
     if any(
         (date_from and row.date.date() < date_from)
         or (date_to and row.date.date() > date_to)
         or (project is not None and row.project != project)
         or (country is not None and (row.country_name or row.country) != country)
-        or (status is not None and row.status != status)
         for row in result.orders
     ):
         raise HTTPException(502, "Данные 1С не соответствуют выбранным фильтрам.")
-    if (
-        (result.page, result.page_size) != (page, page_size)
-        or len(result.orders) > min(page_size, result.total)
-        or len({row.id for row in result.orders}) != len(result.orders)
-    ):
-        raise HTTPException(502, "Получена некорректная страница заказов из 1С.")
     if procurement:
         attach_progress(db, result.orders)
     attach_ems_tracking(db, result.orders)

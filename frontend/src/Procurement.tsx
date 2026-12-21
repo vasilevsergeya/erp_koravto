@@ -829,7 +829,10 @@ function Picker({
 }) {
   const [input, setInput] = useState(""),
     [search, setSearch] = useState(""),
-    [page, setPage] = useState(1);
+    [paging, setPaging] = useState({ supplier, page: 1 });
+  const page = paging.supplier === supplier ? paging.page : 1;
+  const setPage = (page: number) => setPaging({ supplier, page });
+  if (paging.supplier !== supplier) setPage(1);
   const [orderStatus, setOrderStatus] = useState("default");
   const [opened, setOpened] = useState<string[]>(() =>
     Array.from(new Set(doc?.lines.map((l) => l.invoice))),
@@ -837,22 +840,18 @@ function Picker({
   const [q, setQ] = useState(""),
     [mode, setMode] = useState("all");
   const params = new URLSearchParams({
+    supplier_id: String(supplier),
+    exclude: String(doc?.id || 0),
+    status: orderStatus || "all",
     q: search,
     page: String(page),
     page_size: "6",
   });
-  const combined = orderStatus === "default" || orderStatus === "reorder";
-  const endpoint = combined ? root + "/orders" : "/api/onec-orders";
-  if (orderStatus === "reorder") params.set("reorder_only", "1");
-  if (!combined) {
-    params.set("procurement", "1");
-    if (orderStatus) params.set("status", orderStatus);
-  }
   const list = useQuery({
-    queryKey: ["supply", "orders", endpoint, params.toString()],
+    queryKey: ["supply", "orders", params.toString()],
     enabled,
     queryFn: () =>
-      api<{ orders: Invoice[]; total: number }>(endpoint + "?" + params),
+      api<{ orders: Invoice[]; total: number }>(root + "/orders?" + params),
     gcTime: 0,
     retry: false,
   });
@@ -969,7 +968,7 @@ function Picker({
           </div>
         )}
         {!orders.length && !list.isPending && !list.error && (
-          <p>Заказы не найдены.</p>
+          <p>Для выбранного поставщика нет заказов с доступными позициями.</p>
         )}
       </div>
       {!!opened.length && (
@@ -1087,6 +1086,8 @@ function PickOrder({
   const missing = data
     ? selected.filter((s) => !data.lines.some((l) => rowKey(s) === rowKey(l)))
     : [];
+  if (data && !error && !selected.length && !data.lines.some((l) => !block(l)))
+    return null;
   if (data && !filtered.length && !missing.length && (mode !== "all" || q))
     return null;
   return (
@@ -1848,7 +1849,10 @@ export function Procurement({
             void vendors
               .refetch()
               .then(() =>
-                cache.invalidateQueries({ queryKey: ["supply", "pick"] }),
+                Promise.all([
+                  cache.invalidateQueries({ queryKey: ["supply", "pick"] }),
+                  cache.invalidateQueries({ queryKey: ["supply", "orders"] }),
+                ]),
               );
           }}
           done={async (id) => {

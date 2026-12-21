@@ -58,19 +58,21 @@ async function run() {
         return send({ id: 8 });
       }
       if (p === "/api/procurement/orders") {
-        searches.push({ ...Object.fromEntries(searchParams), combined: true });
+        const query = Object.fromEntries(searchParams);
+        searches.push(query);
+        const types = vendors[Number(query.supplier_id) - 1]?.onec.product_types || [];
+        if (![a, b, c].some(type => types.includes(type))) return send({ total: 0, orders: [] });
+        if (!["default", "reorder"].includes(query.status)) {
+          return send({ total: 7, orders: [{ ...invoice,
+            status: query.status === "all" ? "Все" : query.status,
+            number: invoice.number + "-" + query.page }] });
+        }
         const retry = { ...invoice, status: "Ждем товары",
           procurement: { status: "Нужна дозакупка", total: 4, free: 1, received: 0, reserved: 0, sent: 3 } };
-        if (searchParams.has("reorder_only")) return send({ total: 1, orders: [retry] });
+        if (query.status === "reorder") return send({ total: 1, orders: [retry] });
         return send({ total: 7, orders: searchParams.get("page") === "1"
           ? [retry, { ...invoice, id: "another-id", number: "INV-008" }]
           : [{ ...invoice, number: "INV-007-2" }] });
-      }
-      if (p === "/api/onec-orders") {
-        searches.push(Object.fromEntries(searchParams));
-        return send({ total: 7, orders: [{ ...invoice,
-          status: searchParams.get("status") || "Все",
-          number: invoice.number + "-" + searchParams.get("page") }] });
       }
       if (p === "/api/procurement/orders/" + invoice.id) {
         const id = Number(searchParams.get("supplier_id"));
@@ -113,15 +115,16 @@ async function run() {
     const list = page.locator(".pr-invoices");
     await list.getByText(/Закупка · Частично распределён/).waitFor();
     assert.equal(await filter.inputValue(), "default");
-    assert.equal(searches.at(-1).combined, true);
-    assert.ok(!("status" in searches.at(-1)));
+    assert.equal(searches.at(-1).supplier_id, "1");
+    assert.equal(searches.at(-1).exclude, "0");
+    assert.equal(searches.at(-1).status, "default");
     assert.match(await list.locator("button").first().innerText(), /Нужна дозакупка/);
     await list.locator("button[data-reorder]").click();
     await visible("PART-AAA");
     await filter.selectOption("reorder");
     await list.getByText(/Закупка · Частично распределён/).waitFor({ state: "hidden" });
     await list.getByText(/Закупка · Нужна дозакупка/).waitFor();
-    assert.equal(searches.at(-1).reorder_only, "1");
+    assert.equal(searches.at(-1).status, "reorder");
     await filter.selectOption("default");
     await list.getByText(/Закупка · Частично распределён/).waitFor();
     await text("Далее").click();
@@ -136,11 +139,11 @@ async function run() {
     assert.equal(searches.at(-1).q, "007");
     await filter.selectOption("");
     await list.getByText(/· Все$/).waitFor();
-    assert.ok(!("status" in searches.at(-1)));
+    assert.equal(searches.at(-1).status, "all");
     await filter.selectOption("Заказ принят");
     await list.getByText(/Заказ принят/).waitFor();
     assert.equal(searches.at(-1).status, "Заказ принят");
-    assert.equal(searches.at(-1).procurement, "1");
+    assert.ok(searches.every(query => query.supplier_id === "1"));
     assert.equal(await list.locator("[data-reorder]").count(), 0);
     await page.locator(".pr-invoices button").first().click();
     await visible("PART-AAA");
@@ -149,7 +152,13 @@ async function run() {
     await text("Весь доступный остаток").click();
     await visible("Выбрано · 2");
     const supplier = page.locator(".pr-fields select").first();
+    await text("Далее").click();
+    await list.getByText(/INV-007-2/).waitFor();
     await supplier.selectOption("2");
+    await list.getByText(/INV-007-1/).waitFor();
+    assert.equal(searches.at(-1).supplier_id, "2");
+    assert.equal(searches.at(-1).page, "1");
+    assert.equal(searches.at(-1).q, "007");
     await visible("PART-BBB");
     await visible("Выбрано · 0");
     assert.equal(await text("PART-AAA").count(), 0);
@@ -165,10 +174,15 @@ async function run() {
     await supplier.selectOption("4");
     await page.locator(".pr-type-info").getByText(/обновите расширение/).waitFor();
     await supplier.selectOption("5");
-    await page.getByText(/нет товаров подходящих типов/).waitFor();
+    await page.getByText(/нет заказов с доступными позициями/).waitFor();
+    assert.equal(await list.locator("button").count(), 0);
+    assert.equal(searches.at(-1).supplier_id, "5");
+    assert.ok(!searches.some(query => ["3", "4"].includes(query.supplier_id)));
+    assert.equal(await text("PART-BBB").count(), 0);
     vendors[4].onec.product_types = [a];
     await text("Обновить из 1С").click();
     await visible("PART-AAA");
+    await list.getByText(/INV-007-1/).waitFor();
     assert.equal(await text("PART-BBB").count(), 0);
     assert.ok(!picks.includes(3) && !picks.includes(4));
     await text("Весь доступный остаток").click();

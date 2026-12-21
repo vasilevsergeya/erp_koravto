@@ -7,6 +7,10 @@ from pydantic import BaseModel
 from sqlalchemy import text
 
 REORDER = "Нужна дозакупка"
+CLOSED_STATUSES = {"Отправлен", "Доставлен", "Упакован", "Готов к отправке"}
+BLOCKED_STATUSES = CLOSED_STATUSES | {
+    "Ожидаем доплату", "На удержании", "Отменён", "Отменен", "Отменить", "Отмена"
+}
 
 
 class SupplyItem(BaseModel):
@@ -30,11 +34,9 @@ def invoice_lines(order):
     # 1C supplies no stable line IDs. Fold repeats by invoice, article and type,
     # independent of display order. Different types may share the same part number.
     blocked = ""
-    if getattr(order, "closed", False) or order.status in {
-        "Отправлен", "Доставлен", "Упакован", "Готов к отправке"
-    }:
+    if getattr(order, "closed", False) or order.status in CLOSED_STATUSES:
         blocked = "Заказ закрыт или подготовлен к отправке"
-    elif order.status in {"Ожидаем доплату", "На удержании", "Отменён", "Отменен"}:
+    elif order.status in BLOCKED_STATUSES:
         blocked = order.status
     elif getattr(order, "receipt_status", "ok") != "ok":
         blocked = "Нет данных о приёмке из 1С"

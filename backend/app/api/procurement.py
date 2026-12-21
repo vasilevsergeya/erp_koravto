@@ -1,9 +1,10 @@
 """Supplier requests. Commit allocations before notifying 1C of complete orders."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
@@ -16,6 +17,7 @@ from app.api.auth import current_user
 from app.api.onec_orders import DB, order_reader
 from app.services.onec_suppliers import fetch_suppliers
 from app.services.procurement_progress import (
+    BLOCKED_STATUSES,
     REORDER,
     allocation_histories,
     allocation_history,
@@ -265,64 +267,94 @@ def _reorder_candidates(db, q):
         ):
             continue
         candidates.append(order)
-    histories = allocation_histories(db, [order.id for order in candidates])
-    result = []
-    for order in candidates:
-        lines = invoice_lines(order)
-        history = histories[order.id]
-        progress = summarize(lines, history)
-        if not progress or progress.status != REORDER or any(v["blocked"] for v in lines.values()):
+    return candidates
+
+
+# Bound concurrent reads across pickers. Workers get only HTTP settings, never
+# the request's SQLAlchemy session. Do not fetch contact lists or dialog links.
+_picker_reads = ThreadPoolExecutor(max_workers=3)
+PickerStatus = Literal["default", "reorder", "Заказ принят", "Ждем товары", "Частично получен", "all"]
+
+
+def _selection_batches(db, status, q):
+    connection = onec_orders.order_connection(db)
+    size = 100
+
+    def read(key):
+        value, page = key
+        params = dict(page=page, page_size=size, status=value, procurement=1)
+        if q.strip():
+            params["q"] = q.strip()
+        return onec_orders.parse_page(onec_orders.fetch_connected(connection, params), params)
+
+    primary = "Заказ принят" if status in {"all", "default"} else status
+    first = _picker_reads.submit(read, (primary, 1)).result()
+    heads = [(primary, first)]
+    if status == "all":
+        # 1C returns the available statuses before applying the status filter.
+        # Include unassigned orders, but skip whole archives of closed orders.
+        others = [s for s in first.filters.statuses if s != primary and s not in BLOCKED_STATUSES]
+        heads.extend(zip(others, _picker_reads.map(read, [(s, 1) for s in others])))
+    more = [(s, n) for s, head in heads for n in range(2, (head.total + size - 1) // size + 1)]
+    rows = [row for _, head in heads for row in head.orders]
+    for batch in _picker_reads.map(read, more):
+        rows.extend(batch.orders)
+    if status == "all":
+        rows.sort(key=lambda row: row.date, reverse=True)
+    return rows
+
+
+def _supplier_lines(lines, history, codes, exclude):
+    for key, line in lines.items():
+        if line["type_code"] not in codes:
             continue
-        # The picker only needs the same public header as the 1C register.
-        summary = onec_orders.Summary.model_validate(order.model_dump())
-        summary.procurement = progress
-        result.append(summary)
-    return result
+        entries = history.get(key, [])
+        if exclude:
+            # Release only the draft being edited, never a sent request.
+            entries = [r for r in entries if r["stage"] != "draft" or r["id"] != exclude]
+        yield availability(line, entries)
 
 
 @router.get("/orders")
 def selection_orders(
     db: DB,
+    supplier_id: Annotated[int, Query(gt=0)],
     page: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 6,
     q: Annotated[str, Query(max_length=100)] = "",
-    reorder_only: bool = False,
+    status: PickerStatus = "default",
+    exclude: Annotated[int, Query(ge=0)] = 0,
 ) -> onec_orders.Page:
-    """Prepend actionable refusals and paginate the union without duplicating accepted orders."""
-    retry = _reorder_candidates(db, q)
+    """Filter the union for this supplier before counting or slicing the page."""
+    codes = supplier_types(db, supplier_id)
+    retry = _reorder_candidates(db, q) if status in {"default", "reorder"} else []
+    regular = _selection_batches(db, status, q) if status != "reorder" else []
+    histories = allocation_histories(db, [row.id for row in retry + regular])
     start = (page - 1) * page_size
-    stop = start + page_size
-    picked = retry[start:stop]
-    total = len(retry)
-    if not reorder_only:
-        # Only accepted reorders can also occur in the regular 1C stream.
-        promoted = {row.id for row in retry if row.status == "Заказ принят"}
-        skip = max(0, start - len(retry))
-        # One normal request in the common case. When the prefix shifts page
-        # boundaries, fetch only as far as the last needed accepted row.
-        size = 100 if retry else page_size
-        current = 1 if promoted else skip // size + 1
-        skip -= (current - 1) * size
-        seen = set(promoted)
-        while True:
-            batch = onec_orders.orders(
-                db, page=current, page_size=size, q=q, status="Заказ принят", procurement=True
-            )
-            total = len(retry) + batch.total - len(promoted)
-            for row in batch.orders:
-                if len(picked) >= page_size:
-                    break
-                if row.id in seen:
-                    continue
-                seen.add(row.id)
-                if skip:
-                    skip -= 1
-                else:
-                    picked.append(row)
-            if len(picked) >= page_size or current * size >= batch.total or not batch.orders:
-                break
-            current += 1
-    return onec_orders.Page(page=page, page_size=page_size, total=total, orders=picked)
+    picked = []
+    eligible = set()
+    for order in retry + regular:
+        if order.id in eligible:
+            continue
+        detail = hasattr(order, "items")
+        if not detail and not order.supply_items:
+            continue
+        lines = invoice_lines(order)
+        history = histories[order.id]
+        if not any(
+            row["free"] > 0 and not row["blocked"] and supplier_id not in row["declined"]
+            for row in _supplier_lines(lines, history, codes, exclude)
+        ):
+            continue
+        progress = summarize(lines, history)
+        if detail and (not progress or progress.status != REORDER):
+            continue  # Historical refusal already covered or resolved.
+        if start <= len(eligible) < start + page_size:
+            summary = onec_orders.Summary.model_validate(order.model_dump()) if detail else order
+            summary.procurement = progress
+            picked.append(summary)
+        eligible.add(order.id)
+    return onec_orders.Page(page=page, page_size=page_size, total=len(eligible), orders=picked)
 
 
 @router.get("/orders/{invoice}")
@@ -330,22 +362,17 @@ def pick_order(invoice: UUID, db: DB, supplier_id: int, exclude: int = 0):
     codes = supplier_types(db, supplier_id)
     order = read_order(db, invoice)
     all_items = invoice_lines(order)
-    items = {key: line for key, line in all_items.items() if line["type_code"] in codes}
-    catalog(items.values())
     history = allocation_history(db, invoice, 0)
-    progress = summarize(all_items, history)
-    if exclude:
-        # Editing releases only this draft for selection, not for the saved status.
-        for key in history:
-            history[key] = [row for row in history[key] if row["id"] != exclude]
+    items = list(_supplier_lines(all_items, history, codes, exclude))
+    catalog(items)
     return dict(
         id=invoice,
         number=order.number,
         client=order.client,
         status=order.status,
-        procurement=progress,
+        procurement=summarize(all_items, history),
         excluded_count=len(all_items) - len(items),
-        lines=[availability(line, history.get(key, [])) for key, line in items.items()],
+        lines=items,
     )
 
 

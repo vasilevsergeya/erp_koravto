@@ -21,42 +21,118 @@ from app.services.onec_suppliers import OneCSupplier, ProductType
 
 
 class SupplyTest(unittest.TestCase):
+    @staticmethod
+    def summary(n, status="Заказ принят", kind="A", received=0):
+        return p.onec_orders.Summary(
+            id=uuid4(), number=str(n), channel="", date="2026-01-01T00:00:00",
+            client="Test", client_code="", project="", amount="1", country="",
+            country_name="", status=status,
+            supply_items=[dict(part="PART", kind=kind, kind_name=kind, qty=2, received_qty=received)],
+        )
+
     def test_selection_reorders_and_accepted_paginated_together(self):
-        def row(n, status="Заказ принят"):
-            return p.onec_orders.Summary(
-                id=uuid4(), number=str(n), channel="", date="2026-01-01T00:00:00",
-                client="Test", client_code="", project="", amount="1", country="",
-                country_name="", status=status,
+        # The first 100 rows have no stock for this vendor. A promoted order
+        # can also be present in the regular stream and must appear only once.
+        regular = [self.summary(i, kind="B" if i < 100 else "A") for i in range(207)]
+        extra = self.summary(210, "Ждем товары")
+        promoted = []
+        for row in [regular[201], extra]:
+            order = SimpleNamespace(id=row.id, number=row.number, status=row.status,
+                                    items=row.supply_items, model_dump=row.model_dump)
+            promoted.append(order)
+        refusal = dict(stage="sent", supplier_id=1, asked=2, refused=2, promised=0, received=0)
+        histories = {r.id: {} for r in regular + [extra]}
+        for order in promoted:
+            histories[order.id] = {("PART", "A"): [refusal]}
+
+        def source(connection, params):
+            self.assertEqual(params["status"], "Заказ принят")
+            self.assertEqual(params["procurement"], 1)
+            self.assertNotIn("contacts", params)
+            self.assertEqual(params["q"], "Test")
+            start = (params["page"] - 1) * params["page_size"]
+            return dict(
+                orders=regular[start:start + params["page_size"]], page=params["page"],
+                page_size=params["page_size"], total=len(regular),
+                filters=dict(statuses=["Заказ принят"], projects=[], countries=[]),
             )
-        regular = [row(i) for i in range(207)]
-        extra = [row(210, "Ждем товары"), row(211, "Частично получен")]
-        promoted = [regular[201], *extra, regular[7]]
-        def source(db, *, page, page_size, q, status, procurement):
-            self.assertEqual(status, "Заказ принят")
-            self.assertTrue(procurement)
-            self.assertEqual(q, "Test")
-            start = (page - 1) * page_size
-            return p.onec_orders.Page(
-                orders=regular[start:start + page_size], page=page, page_size=page_size,
-                total=len(regular),
-            )
+
         with (
+            patch.object(p, "supplier_types", return_value={"A"}),
             patch.object(p, "_reorder_candidates", return_value=promoted) as candidates,
-            patch.object(p.onec_orders, "orders", side_effect=source) as accepted,
+            patch.object(p, "allocation_histories", return_value=histories),
+            patch.object(p.onec_orders, "order_connection"),
+            patch.object(p.onec_orders, "fetch_connected", side_effect=source) as accepted,
         ):
-            only = p.selection_orders(None, q="Test", reorder_only=True)
-            self.assertEqual(only.orders, promoted)
+            only = p.selection_orders(None, 2, q="Test", status="reorder")
+            self.assertEqual([o.id for o in only.orders], [r.id for r in promoted])
             accepted.assert_not_called()
-            for retries in [promoted, extra, [], regular[:8]]:
-                candidates.return_value = retries
-                actual = []
-                for n in range(1, 37):
-                    page = p.selection_orders(None, page=n, q="Test")
-                    self.assertLessEqual(len(page.orders), 6)
-                    self.assertEqual(page.total, len({r.id for r in regular + retries}))
-                    actual.extend(page.orders)
-                self.assertEqual(actual, retries + [r for r in regular if r not in retries])
-                candidates.assert_called_with(None, "Test")
+            self.assertEqual(p.selection_orders(None, 1, status="reorder").total, 0)
+            actual = []
+            for n in range(1, 21):
+                page = p.selection_orders(None, 2, page=n, q="Test")
+                self.assertLessEqual(len(page.orders), 6)
+                self.assertEqual(page.total, 108)
+                actual.extend(row.id for row in page.orders)
+            retry = [r.id for r in promoted]
+            self.assertEqual(actual, retry + [r.id for r in regular[100:] if r.id not in retry])
+            candidates.assert_called_with(None, "Test")
+
+    def test_selection_requires_one_usable_line_for_each_filter(self):
+        rows = [self.summary(i, received=2 if i == 0 else 0) for i in range(10)]
+        rows[1].supply_items = None
+        rows[2].supply_items[0].part = ""
+        rows[3].supply_items.extend(self.summary(0, kind="B").supply_items)
+        rows[4].supply_items.extend(self.summary(0, kind="B").supply_items)
+        # One usable item is enough, even alongside an invalid or declined one.
+        rows[5].supply_items.extend(self.summary(0, kind="C").supply_items)
+        rows[6].supply_items[0].qty = 0
+        rows[6].supply_items.extend(self.summary(0, kind="C").supply_items)
+        rows[7].supply_items[0].received_qty = 1
+        rows[8].supply_items[0].kind = "B"  # match by 1C code, not displayed name
+        histories = {r.id: {} for r in rows}
+        sent = dict(id=19, stage="sent", supplier_id=1, asked=2, refused=0, promised=0, received=0)
+        for i, allocation in [
+            (3, sent), (4, dict(sent, stage="draft")), (5, dict(sent, refused=2)),
+            (9, dict(sent, promised=2, received=1)),
+        ]:
+            histories[rows[i].id]["PART", "A"] = [allocation]
+        with (
+            patch.object(p, "supplier_types", return_value={"A", "C"}),
+            patch.object(p, "_selection_batches", return_value=rows),
+            patch.object(p, "allocation_histories", return_value=histories),
+            patch.object(p, "_reorder_candidates", return_value=[]),
+        ):
+            for status in ["default", "Заказ принят", "Ждем товары", "Частично получен", "all"]:
+                result = p.selection_orders(None, 1, status=status)
+                self.assertEqual([r.number for r in result.orders], ["5", "6", "7"])
+                self.assertNotIn("supply_items", result.model_dump()["orders"][0])
+            edited = p.selection_orders(None, 1, exclude=19)
+            self.assertEqual([r.number for r in edited.orders], ["4", "5", "6", "7"])
+            self.assertEqual(edited.orders[0].procurement.status, "Частично распределён")
+
+    def test_all_statuses_omits_closed_and_keeps_unassigned(self):
+        statuses = ["Доставлен", "Отменить", "", "Частично получен", "Заказ принят", "Упакован"]
+
+        def source(_, params):
+            status = params["status"]
+            row = self.summary(1, status)
+            if status == "Частично получен":
+                row.date = row.date.replace(day=2)
+            return dict(
+                orders=[row], page=1, page_size=100, total=1,
+                filters=dict(statuses=statuses, projects=[], countries=[]),
+            )
+
+        with (
+            patch.object(p, "supplier_types", return_value={"A"}),
+            patch.object(p.onec_orders, "order_connection"),
+            patch.object(p.onec_orders, "fetch_connected", side_effect=source) as read,
+            patch.object(p, "allocation_histories", side_effect=lambda _, ids: {i: {} for i in ids}),
+        ):
+            result = p.selection_orders(None, 1, status="all")
+            self.assertEqual([r.status for r in result.orders], ["Частично получен", "Заказ принят", ""])
+            self.assertEqual(read.call_count, 3)
 
     def test_selection_excludes_resolved_closed_and_deleted(self):
         def order(status, received=0):
@@ -93,15 +169,16 @@ class SupplyTest(unittest.TestCase):
                 raise HTTPException(404, "Deleted")
             return by_id[invoice]
         with (
+            patch.object(p, "supplier_types", return_value={"1"}),
             patch.object(p, "read_order", side_effect=read),
             patch.object(p, "allocation_histories", return_value=histories),
         ):
             for q in ["", "BuY", "track", "test", "INV", "web"]:
-                result = p.selection_orders(db, q=q, reorder_only=True)
+                result = p.selection_orders(db, 2, q=q, status="reorder")
                 self.assertEqual([r.id for r in result.orders], [waiting.id, partial.id])
                 self.assertEqual([r.procurement.free for r in result.orders], [2, 1])
                 self.assertNotIn("recipient", result.model_dump()["orders"][0])
-            self.assertEqual(p.selection_orders(db, q="absent", reorder_only=True).total, 0)
+            self.assertEqual(p.selection_orders(db, 2, q="absent", status="reorder").total, 0)
 
     def test_excel(self):
         item = dict(part="00100", kind="A", name="=1+2", asked=2)
@@ -364,11 +441,11 @@ class SupplyTest(unittest.TestCase):
                 country_name="", status=order.status,
             )
             order.model_dump = header.model_dump
-            def needs_reorder():
-                with patch.object(p.onec_orders, "orders", return_value=p.onec_orders.Page(
-                        orders=[], page=1, page_size=6, total=0)):
-                    return any(o.id == invoice for o in p.selection_orders(db).orders)
-            self.assertTrue(needs_reorder())
+            def needs_reorder(supplier=b):
+                with patch.object(p, "_selection_batches", return_value=[]):
+                    return any(o.id == invoice for o in p.selection_orders(db, supplier).orders)
+            self.assertFalse(needs_reorder(a))
+            self.assertTrue(needs_reorder(b))
             doc.lines[0].asked = 2
             with self.assertRaises(HTTPException):
                 p.draft(doc, db, actor)
