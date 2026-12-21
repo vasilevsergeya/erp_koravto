@@ -21,6 +21,7 @@ from app.ems.documents import render
 from app.fedex.model import FedexDocument as Doc
 from app.fedex.shipment import (
     SERVICES,
+    SHIPMENT_PURPOSES,
     Exporter,
     Issue,
     Package,
@@ -72,6 +73,7 @@ def source(db, ident):
                   current_tracking=inv.tracking.strip(), sender=sender, blocked=blocked,
                   parcel=p.model_dump(include=set(Package.model_fields)))
     result["invoice_totals"] = valuation.invoice_totals(inv, amounts, p)
+    result["shipment_purposes"] = SHIPMENT_PURPOSES
     if amounts:
         result["valuation"] = amounts
     result["revision"] = signature(result)
@@ -180,7 +182,8 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         number=info["number"], current_tracking=current, confirm_mismatch=body.confirm_mismatch,
         carrier_mismatch=info["carrier_mismatch"],
         invoice_number=info["invoice_number"], product_ids=info["product_ids"], incoterms=body.incoterms,
-        sender=sender.model_dump(), parcel=p.model_dump(), stamp=request["shipDateStamp"],
+        shipment_purpose=body.shipment_purpose, sender=sender.model_dump(),
+        parcel=p.model_dump(include=set(Package.model_fields)), stamp=request["shipDateStamp"],
     )
     if body.include_shipping:
         snapshot.update(shipping_cents=shipping_cents, invoice_totals=info["invoice_totals"])
@@ -226,6 +229,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             manual = render(p, sender, ref, request["shipDateStamp"], {"tracking": track},
                             invoice_number=info["invoice_number"], fedex_products=info["product_ids"],
                             production=True, postpaid=False, fedex_terms=body.incoterms,
+                            fedex_purpose=body.shipment_purpose,
                             fedex_registration=sender.registration, shipping_cents=shipping_cents)
             files["invoice"] = base64.b64encode(manual).decode("ascii")
         except Exception:

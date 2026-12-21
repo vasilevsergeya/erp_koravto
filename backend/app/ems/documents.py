@@ -42,6 +42,7 @@ def render(
     label_only: bool = False,
     label_format: LabelFormat = "a4",
     fedex_terms: str = "",
+    fedex_purpose: str = "",
     fedex_products: list[dict[str, str]] | None = None,
     fedex_registration: str = "",
     invoice_number: str = "",
@@ -55,7 +56,7 @@ def render(
         raise ValueError("Custom paper sizes require a standalone EMS label")
     if fedex_terms and (
         fedex_terms not in ("DDP", "DAP") or label_only or not production
-        or not fedex_registration or not invoice_number or not fedex_products
+        or not fedex_purpose or not fedex_registration or not invoice_number or not fedex_products
         or len(fedex_products) != len(p.items)
     ):
         raise ValueError("Invalid invoice parameters")
@@ -273,7 +274,8 @@ def render(
         totals = [sum(i.qty for i in goods), sum(i.grams for i in goods), usd(sum(i.cents for i in goods))]
         for i, value in enumerate(totals, 2):
             label(cols[i+1] - 5, bottom + 13, value, 9, True, INK, cols[i+1] - cols[i] - 10, True)
-        label(410, bottom + 13, p.category.upper() + "  /  USD", 8, True)
+        purpose = fedex_purpose.replace("_", " ") if fedex_terms else p.category.upper()
+        label(410, bottom + 13, purpose + "  /  USD", 8, True, width=w - 415)
         if last and shipping_cents is not None:
             for title, value, fill in (
                 ("Shipping", shipping_cents, WHITE),

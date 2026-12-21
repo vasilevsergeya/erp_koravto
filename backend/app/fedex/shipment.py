@@ -10,7 +10,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from iso3166 import countries_by_alpha2
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from app.ems import valuation
 from app.ems.parcel import Address, Input, Line, Parcel, Sender, check, goods_errors
@@ -21,6 +21,17 @@ SERVICES = {
     "FEDEX_INTERNATIONAL_PRIORITY": "FedEx International Priority",
     "FEDEX_INTERNATIONAL_PRIORITY_EXPRESS": "FedEx International Priority Express",
     "INTERNATIONAL_ECONOMY": "FedEx International Economy",
+}
+
+# FedEx Ship API v1, customsClearanceDetail.commercialInvoice.shipmentPurpose.
+# These codes are independent of the two Korea Post content categories.
+SHIPMENT_PURPOSES = {
+    "SAMPLE": "Образец",
+    "SOLD": "Продажа",
+    "NOT_SOLD": "Без продажи",
+    "GIFT": "Подарок",
+    "REPAIR_AND_RETURN": "Ремонт и возврат",
+    "PERSONAL_EFFECTS": "Личные вещи",
 }
 
 EU27 = frozenset("AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE".split())
@@ -95,7 +106,7 @@ class Package(Input):
     items: list[Line] = Field(max_length=100)
 
     def as_parcel(self):
-        return Parcel(service="31", category="Merchandise", **self.model_dump())
+        return Parcel(service="31", **self.model_dump())
 
 
 class Issue(Input):
@@ -106,10 +117,18 @@ class Issue(Input):
     service: str
     duties: Literal["DDP", "DAP", "DDU"]
     invoice: Literal["ETD", "MANUAL"]
+    shipment_purpose: str = "SAMPLE"
     confirm: bool = Field(strict=True)
     reissue_of: UUID | None = None
     confirm_reissue: bool = Field(default=False, strict=True)
     confirm_mismatch: bool = Field(default=False, strict=True)
+
+    @field_validator("shipment_purpose")
+    @classmethod
+    def check_purpose(cls, value: str) -> str:
+        if value not in SHIPMENT_PURPOSES:
+            raise ValueError("Выберите цель отправления из списка FedEx.")
+        return value
 
     @property
     def incoterms(self) -> str:
@@ -221,7 +240,8 @@ def shipment(p: Parcel, sender: Exporter, options: Issue, reference, invoice_no,
             "isDocumentOnly": False,
             "dutiesPayment": {"paymentType": "SENDER" if options.incoterms == "DDP" else "RECIPIENT"},
             "commercialInvoice": {
-                "shipmentPurpose": "SOLD", "termsOfSale": options.incoterms, "comments": comments,
+                "shipmentPurpose": options.shipment_purpose,
+                "termsOfSale": options.incoterms, "comments": comments,
                 "customerReferences": [{"customerReferenceType": "INVOICE_NUMBER", "value": invoice_no}],
             },
             "commodities": [commodity(i, ids, eu_pid) for i, ids in zip(p.items, product_ids, strict=True)],

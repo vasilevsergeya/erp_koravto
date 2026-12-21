@@ -183,6 +183,7 @@ def test_issue(case, duties, payer, mode):
     ]
     customs = req["customsClearanceDetail"]
     terms = "DDP" if payer == "SENDER" else "DAP"
+    assert customs["commercialInvoice"]["shipmentPurpose"] == "SAMPLE"
     assert doc["duties"] == customs["commercialInvoice"]["termsOfSale"] == terms
     assert req["shipDateStamp"] == "2026-12-03"
     assert customs["commercialInvoice"]["customerReferences"] == [
@@ -223,10 +224,43 @@ def test_issue(case, duties, payer, mode):
     assert case.client.get(case.url).status_code == 403
 
 
+@pytest.mark.parametrize("mode", ["ETD", "MANUAL"])
+@pytest.mark.parametrize("purpose", [
+    "SAMPLE", "SOLD", "NOT_SOLD", "GIFT", "REPAIR_AND_RETURN", "PERSONAL_EFFECTS",
+])
+def test_fedex_shipment_purpose(case, mode, purpose):
+    info = case.client.get(case.url.removesuffix("/documents")).json()
+    assert len(info["shipment_purposes"]) == 6 and info["shipment_purposes"][purpose]
+    case.provider.return_value = response(etd=mode == "ETD")
+    body = case.body() | dict(invoice=mode, shipment_purpose=purpose, include_shipping=True)
+    with patch.object(Canvas, "drawString", autospec=True) as draw:
+        result = case.client.post(case.url, json=body).json()
+        assert result["state"] == "ready" and result["has_invoice"]
+        if mode == "MANUAL":
+            totals = [c.args[3] for c in draw.call_args_list if c.args[3].endswith("  /  USD")]
+            assert totals == [purpose.replace("_", " ") + "  /  USD"]
+    customs = case.provider.call_args.args[1]["shipment"]["customsClearanceDetail"]
+    assert customs["commercialInvoice"]["shipmentPurpose"] == purpose
+    with case.session() as db:
+        doc = db.get(FedexDocument, result["id"])
+        snapshot = api.decrypt(doc.snapshot, doc.id)
+        assert snapshot["shipment_purpose"] == purpose
+        assert "category" not in snapshot["parcel"]
+
+
+@pytest.mark.parametrize("value", ["MERCHANDISE", "OTHER", "", None])
+def test_invalid_purpose_rejected_before_booking(case, value):
+    body = case.body() | dict(shipment_purpose=value)
+    assert case.client.post(case.url, json=body).status_code == 422
+    assert case.client.get(case.url).json() == []
+    case.provider.assert_not_called()
+    case.write.assert_not_called()
+
+
 def test_reissue_only_after_confirmation(case):
     a = case.client.post(case.url, json=case.body()).json()
     case.inv.tracking = TRACK
-    retry = case.body() | dict(reissue_of=a["id"])
+    retry = case.body() | dict(reissue_of=a["id"], shipment_purpose="SOLD")
     assert case.client.post(case.url, json=retry).status_code == 422
     retry["confirm_reissue"] = True
     case.provider.return_value = {"rejected": "BAD.ADDRESS"}
@@ -238,6 +272,8 @@ def test_reissue_only_after_confirmation(case):
     assert case.write.call_args.args[3:] == (NEXT, TRACK)
     assert case.client.post(case.url, json=retry).status_code == 409
     assert case.provider.call_count == 3 and all(c.args[0] == "fedex-ship" for c in case.provider.call_args_list)
+    assert [c.args[1]["shipment"]["customsClearanceDetail"]["commercialInvoice"]["shipmentPurpose"]
+            for c in case.provider.call_args_list] == ["SAMPLE", "SOLD", "SOLD"]
     assert [r["state"] for r in case.client.get(case.url).json()] == ["ready", "rejected", "cancelled"]
     assert pdf(case, a).content == LABEL and "CANCELLED" in pdf(case, a).headers["content-disposition"]
     assert len(case.storage.items) == 4
@@ -409,6 +445,7 @@ def test_manual_invoice_prints_all_ids_and_exporter(case, monkeypatch):
     result = case.client.post(case.url, json=body).json()
     assert result["has_invoice"] and result["state"] == "ready"
     assert labels.count(f"AWB {TRACK}") == 1
+    assert "SAMPLE  /  USD" in labels
     assert all("Reference" not in label and result["reference"] not in label for label in labels)
     assert "Shipper/Exporter" in labels
     assert "Test Export Co, REG NO: 000-00-00000" in labels

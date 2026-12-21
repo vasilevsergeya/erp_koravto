@@ -25,6 +25,7 @@ type Order = {
   carrier_mismatch: boolean;
   sender: Sender & { registration: string }; parcel: Parcel; suggested: boolean; blocked: string[];
   services: Record<string, string>; current_tracking: string;
+  shipment_purposes: Record<string, string>;
 };
 type Doc = {
   id: string; tracking: string; state: string; created: string; has_invoice: boolean;
@@ -54,6 +55,7 @@ function Confirm({ order, parcel, previous, close, issue, amountMode }: {
   issue: (params: object) => void;
 }) {
   const [service, setService] = useState("");
+  const [purpose, setPurpose] = useState("SAMPLE");
   const [duties, setDuties] = useState("");
   const [invoiceChoice, setInvoice] = useState("");
   const invoice = order.manual_invoice ? "MANUAL" : invoiceChoice;
@@ -75,6 +77,11 @@ function Confirm({ order, parcel, previous, close, issue, amountMode }: {
       <NativeSelect label="Услуга FedEx" value={service} onChange={e => setService(e.currentTarget.value)}
         data={[{ value: "", label: "Выберите услугу" },
           ...Object.entries(order.services).map(([value, label]) => ({ value, label }))]} />
+      <NativeSelect label="Цель отправления" value={purpose}
+        description={purpose === "SAMPLE" ? "Если товар продан, выберите SOLD — Продажа." : undefined}
+        onChange={e => setPurpose(e.currentTarget.value)}
+        data={Object.entries(order.shipment_purposes).map(([value, title]) =>
+          ({ value, label: `${value} — ${title}` }))} />
       <Radio.Group label="Кто оплачивает пошлины и налоги?" value={duties} onChange={setDuties}>
         <Stack gap="xs" mt="xs">
           <Radio value="DDP" label="DDP — отправитель" />
@@ -104,7 +111,8 @@ function Confirm({ order, parcel, previous, close, issue, amountMode }: {
         <Button variant="default" onClick={close}>Назад</Button>
         <Button color="violet" disabled={!service || !duties || !invoice || !agreed || needsEmail || shipping.blocked}
           onClick={() => issue({
-            service, duties, invoice, parcel: { ...parcel, items: shippingItems(parcel.items) },
+            service, duties, invoice, shipment_purpose: purpose,
+            parcel: { ...parcel, items: shippingItems(parcel.items) },
             revision: order.revision, confirm: true, amount_mode: amountMode,
             include_shipping: shipping.included,
             confirm_mismatch: mismatch, reissue_of: previous?.id, confirm_reissue: !!previous,

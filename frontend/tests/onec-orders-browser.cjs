@@ -97,6 +97,8 @@ async function run() {
           valuation: nonDollar([1000]),
           invoice_totals: {convert: {shipping: 5, total: 15}, already_usd: {shipping: 500, total: 1500}},
           services: {INTERNATIONAL_ECONOMY: "FedEx International Economy"}, revision: "sample",
+          shipment_purposes: {SAMPLE: "Образец", SOLD: "Продажа", NOT_SOLD: "Без продажи",
+            GIFT: "Подарок", REPAIR_AND_RETURN: "Ремонт и возврат", PERSONAL_EFFECTS: "Личные вещи"},
           invoice_number: "KRV26120300001234", invoice_date: "2026-12-03",
           product_ids: [{mpid: "PART-1_MOBS", nspid: "PART-1", spid: "NO"}],
           sender: {name: "Test Sender", city: "Seoul", registration: "TEST-REG", phone: "123456789"}, blocked: [],
@@ -273,6 +275,10 @@ async function run() {
       await page.getByRole("dialog", { name: /квитанции FedEx/ }).getByText(/Вы оформляете FedEx/).waitFor();
       assert.ok(await request.isDisabled());
       await page.getByLabel("Услуга FedEx").selectOption("INTERNATIONAL_ECONOMY");
+      const purpose = page.getByLabel("Цель отправления");
+      assert.equal(await purpose.inputValue(), "SAMPLE");
+      assert.equal(await purpose.locator("option").count(), 6);
+      if (!i) await purpose.selectOption({label: "SOLD — Продажа"});
       await page.getByRole("radio", {name: new RegExp(duties)}).check();
       const etd = page.getByRole("radio", {name: /^ETD/});
       const manual = page.getByRole("radio", {name: /^Manual Invoice/});
@@ -303,6 +309,7 @@ async function run() {
       assert.equal(sent.amount_mode, i ? "already_usd" : "convert");
       assert.equal(sent.parcel.items[0].cents, i ? 1000 : 10);
       assert.equal(sent.invoice, mode);
+      assert.equal(sent.shipment_purpose, i ? "SAMPLE" : "SOLD");
       assert.equal(sent.include_shipping, true);
       assert.ok(!("shipping_cents" in sent));
       assert.equal(sent.duties, duties);
