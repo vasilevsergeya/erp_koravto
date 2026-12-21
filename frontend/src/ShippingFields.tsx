@@ -1,4 +1,5 @@
 import { Alert, Radio, Stack, TextInput } from "@mantine/core";
+import { EmsHsField } from "./EmsHsField";
 
 export type Address = {
   name: string;
@@ -125,12 +126,15 @@ export function checkGoods(items: Line[], gross: number) {
   return { net, invalidRows, itemsBlocked, weightMismatch };
 }
 
-export function InvoiceLines({ items, original, gross, carrier, editLine, valuation, mode, choose, rejectedHs }: {
+export function InvoiceLines({ items, original, gross, carrier, editLine, valuation, mode, choose,
+  rejectedHs, focusHs, onHsFocused }: {
   items: Line[];
   original: Line[];
   gross: number;
   carrier: "EMS" | "FedEx";
-  rejectedHs?: ReadonlySet<string>;
+  rejectedHs?: Map<number, Set<string>>;
+  focusHs?: number;
+  onHsFocused?: () => void;
   editLine: (index: number, patch: Partial<Line>) => void;
   valuation?: Valuation;
   mode?: AmountMode;
@@ -169,7 +173,7 @@ export function InvoiceLines({ items, original, gross, carrier, editLine, valuat
           </thead>
           <tbody>
             {items.map((row, i) => (
-              <tr key={i}>
+              <tr key={i} className={rejectedHs?.get(i)?.has(row.hs) ? "ems-hs-rejected" : undefined}>
                 <td>{i + 1} · {row.part}</td>
                 <td>
                   <TextInput size="xs" aria-label={`Название позиции ${i+1}`}
@@ -187,11 +191,14 @@ export function InvoiceLines({ items, original, gross, carrier, editLine, valuat
                     }} />
                 )}</td>
                 <td>
+                  {carrier === "EMS" ? <EmsHsField index={i} hs={row.hs} rejected={rejectedHs?.get(i)}
+                    focus={focusHs === i} onFocused={onHsFocused}
+                    error={!validHs(row.hs) && (row.hs ? "6–10 цифр" : "Укажите код")}
+                    onChange={hs => editLine(i, { hs })} /> :
                   <TextInput size="xs" aria-label={`HS-код позиции ${i+1}`} inputMode="numeric"
                     autoComplete="off" placeholder="6–10 цифр" value={row.hs}
-                    description={rejectedHs?.has(row.hs) ? "Был отказ EMS" : undefined}
                     error={!validHs(row.hs) && (row.hs ? "6–10 цифр" : "Укажите код")}
-                    onChange={e => editLine(i, { hs: e.currentTarget.value.trim() })} />
+                    onChange={e => editLine(i, { hs: e.currentTarget.value.trim() })} />}
                 </td>
                 <td>{original[i].origin ? countryText(row.origin) : (
                   <TextInput size="xs" aria-label={`Страна производства позиции ${i+1}`}

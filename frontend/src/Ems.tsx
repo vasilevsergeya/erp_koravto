@@ -95,6 +95,7 @@ type Doc = PostalFee & {
   mode: string;
   error: string;
   rejected_hs?: string | null;
+  rejected_lines?: {index: number; part: string}[];
   printable: boolean;
   issues?: string[];
 };
@@ -251,7 +252,10 @@ async function readInvoice(id: string) {
   };
 }
 
-export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }) {
+export function Ems({ admin, invoiceId, editHs }: {
+  admin: boolean; invoiceId?: string; editHs?: { index: number; part: string };
+}) {
+  const [focusHs, setFocusHs] = useState(editHs);
   const queries = useQueryClient();
   const refreshOrders = (id: string) => {
     void queries.invalidateQueries({ queryKey: ["onec-order", id] });
@@ -332,10 +336,20 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
   const live = cfg?.mode === "production";
   const addressId = invoice?.id;
   const country = p?.country;
-  const rejectedHs = new Set(docs.flatMap(d =>
-    d.invoice_id === addressId && d.mode === cfg?.mode && d.country === country &&
-    d.state === "rejected" && d.rejected_hs ? [d.rejected_hs] : []
-  ));
+  const rejectedHs = new Set<string>();
+  const byLine = new Map<number, Set<string>>();
+  for (const d of docs) {
+    if (d.invoice_id !== addressId || d.mode !== cfg?.mode) continue;
+    if (d.state === "ready" || d.state === "saving") break;
+    if (d.country !== country || d.state !== "rejected" || !d.rejected_hs) continue;
+    rejectedHs.add(d.rejected_hs);
+    for (const {index, part} of d.rejected_lines ?? []) {
+      if (items[index]?.part !== part) continue;
+      const codes = byLine.get(index) ?? new Set<string>();
+      codes.add(d.rejected_hs);
+      byLine.set(index, codes);
+    }
+  }
   const postal = p?.recipient.postal;
   const pending = invoice?.region_source === "pending";
   useEffect(() => {
@@ -416,8 +430,12 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
       await recent(invoice.id).catch(() => undefined);
       throw err;
     });
-    if (d.mode === "production" && d.tracking) refreshOrders(invoice.id);
+    if (d.mode === "production" && (d.tracking || d.rejected_hs)) refreshOrders(invoice.id);
     setInvoice({ ...invoice, parcel, issues: d.issues || [] });
+    if (d.state === "rejected" && d.rejected_hs) {
+      const index = parcel.items.findIndex(item => item.hs === d.rejected_hs);
+      if (index >= 0) setFocusHs({ index, part: parcel.items[index].part });
+    }
     setNote(
       d.existing
         ? "Заявка по этой накладной уже есть. Повторный запрос в Korea Post не отправлен."
@@ -700,12 +718,13 @@ export function Ems({ admin, invoiceId }: { admin: boolean; invoiceId?: string }
               <InvoiceLines items={items} original={invoice.originalItems} gross={p.gross}
                 valuation={invoice.valuation} mode={invoice.amountMode}
                 choose={(mode, lines) => update({items: lines}, mode)}
-                carrier="EMS" editLine={editLine} rejectedHs={rejectedHs} />
+                carrier="EMS" editLine={editLine} rejectedHs={byLine}
+                focusHs={!busy && focusHs && items[focusHs.index]?.part === focusHs.part ? focusHs.index : undefined}
+                onHsFocused={() => setFocusHs(undefined)} />
               {rejectedHs.size > 0 && <Alert color="orange" title="Korea Post уже отклоняла заявки по этой накладной">
                 В ответах ERR-223 указаны HS-коды {Array.from(rejectedHs).join(", ")}.
-                {" "}Сверьте полный код товара в разделе «상품(HSCODE)검색» на{" "}
-                <a href="https://ems.epost.go.kr/front.EmsApply1100c.postal" target="_blank" rel="noreferrer">сайте Korea Post</a>.
-                {" "}Введите его целиком в строке товара. ERP передаёт все цифры без изменений.
+                {" "}Нажмите на HS-код в строке товара, чтобы увидеть варианты из{" "}
+                <a href="https://ems.epost.go.kr/front.EmsSearchHscode.postal?openGubun=Y" target="_blank" rel="noreferrer">справочника Korea Post</a>.
               </Alert>}
               <p>
                 Отправитель ·{" "}

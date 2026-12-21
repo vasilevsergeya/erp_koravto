@@ -95,6 +95,7 @@ type Item = {
   amount: string;
   weight_kg: string | null;
   hs: string;
+  ems_rejected_hs?: string;
   origin: string;
 };
 type Detail = Order & {
@@ -209,7 +210,10 @@ function OrderLinks({ links = [] }: { links: Order["linked_dialogs"] }) {
   );
 }
 
-function OrderDetails({ order: o, onEms, onFedex }: { order: Detail; onEms: () => void; onFedex: () => void }) {
+type HsTarget = { index: number; part: string };
+function OrderDetails({ order: o, onEms, onFedex }: {
+  order: Detail; onEms: (target?: HsTarget) => void; onFedex: () => void;
+}) {
   const client = useQueryClient();
   const quote = useMutation({
     mutationFn: () => api<Estimate>(endpoint + "/" + o.id + "/delivery", "POST"),
@@ -241,7 +245,7 @@ function OrderDetails({ order: o, onEms, onFedex }: { order: Detail; onEms: () =
         <Button size="sm" variant="default" leftSection={<PackageCheck size={17} />} onClick={onFedex}>
           {o.fedex_tracking ? "Квитанция FedEx" : "Сформировать FedEx"}
         </Button>
-        <Button size="sm" variant="default" leftSection={<PackageCheck size={17} />} onClick={onEms}>
+        <Button size="sm" variant="default" leftSection={<PackageCheck size={17} />} onClick={() => onEms()}>
           {o.ems_tracking ? "Квитанция EMS" : "Сформировать EMS"}
         </Button>
       </div>
@@ -316,10 +320,15 @@ function OrderDetails({ order: o, onEms, onFedex }: { order: Detail; onEms: () =
               const received = known && item.received_qty != null ? Number(item.received_qty) : null;
               const complete = received !== null && received > 0 && received === Number(item.qty);
               return (
-              <tr key={index} className={complete ? "oc-complete" : undefined}>
+              <tr key={index} className={[complete && "oc-complete", item.ems_rejected_hs && "ems-hs-rejected"].filter(Boolean).join(" ")}>
                 <td><b>{display(item.part)}</b><small>{[item.kind, item.kind_name].filter(Boolean).join(" · ")}</small></td>
                 <td>{display(item.description)}</td>
-                <td>{display(item.hs)}<small>{item.origin}</small></td>
+                <td>{display(item.hs)}<small>{item.origin}</small>
+                  {item.ems_rejected_hs && <button type="button" className="oc-hs-edit"
+                    onClick={() => onEms({index, part: item.part.trim()})}>
+                    EMS отклонила {item.ems_rejected_hs} · Изменить
+                  </button>}
+                </td>
                 <td className="oc-num">{measure(item.weight_kg)}</td>
                 <td className="oc-num">{numberFormat.format(Number(item.qty))}</td>
                 <td className="oc-num oc-received" title={complete ? "Получено полностью" : undefined}>
@@ -363,6 +372,7 @@ function OrderDetails({ order: o, onEms, onFedex }: { order: Detail; onEms: () =
 
 function OrderCard({ id }: { id: string }) {
   const [carrier, setCarrier] = useState<"ems" | "fedex">();
+  const [editHs, setEditHs] = useState<HsTarget>();
   const detail = useQuery({
     queryKey: ["onec-order", id],
     queryFn: () => api<Detail>(endpoint + "/" + id),
@@ -373,7 +383,7 @@ function OrderCard({ id }: { id: string }) {
       <Button variant="subtle" mb="sm" size="xs" leftSection={<ArrowLeft size={15} />} onClick={() => setCarrier(undefined)}>
         К заказу
       </Button>
-      {carrier === "ems" ? <Ems key={id} admin={false} invoiceId={id} /> : <Fedex key={id} id={id} />}
+      {carrier === "ems" ? <Ems key={id} admin={false} invoiceId={id} editHs={editHs} /> : <Fedex key={id} id={id} />}
     </>
   );
   if (detail.isError) return (
@@ -382,7 +392,10 @@ function OrderCard({ id }: { id: string }) {
     </Alert>
   );
   if (!detail.data) return <div className="oc-empty"><Loader size="sm" /> Загружаем заказ из 1С…</div>;
-  return <OrderDetails order={detail.data} onEms={() => setCarrier("ems")} onFedex={() => setCarrier("fedex")} />;
+  return <OrderDetails order={detail.data} onEms={target => {
+    setEditHs(target);
+    setCarrier("ems");
+  }} onFedex={() => setCarrier("fedex")} />;
 }
 
 

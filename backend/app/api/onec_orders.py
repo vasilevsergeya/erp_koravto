@@ -7,6 +7,7 @@ from urllib.parse import quote, urlencode
 from uuid import UUID
 
 import httpx
+from cryptography.exceptions import InvalidTag
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
@@ -14,6 +15,8 @@ from sqlalchemy.orm import Session
 
 from app.api.auth import current_user
 from app.core.db import get_db
+from app.core.security import decrypt
+from app.ems.hs_codes import rejected_hs, rejected_lines
 from app.ems.money import amounts
 from app.ems.tracking import confirmed_track
 from app.fedex.model import FedexDocument
@@ -107,6 +110,7 @@ class Item(BaseModel):
     amount: Decimal
     weight_kg: Decimal | None
     hs: str
+    ems_rejected_hs: str = ""
     origin: str
 
 
@@ -186,6 +190,34 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
             and order.ems_sync == "pending"
         ):
             order.ems_sync = "conflict"
+
+
+def attach_hs_rejections(db: Session, order: Detail) -> None:
+    # Only the detail page needs line hints. Stop at a successful registration,
+    # so a later rejected reissue can be flagged without reviving older errors.
+    for item in order.items:
+        item.ems_rejected_hs = ""
+    stmt = select(EmsDocument).where(
+        EmsDocument.invoice_id == str(order.id), EmsDocument.mode == "production",
+        EmsDocument.state.in_(("rejected", "saving", "ready")),
+    ).order_by(EmsDocument.created_at.desc(), EmsDocument.id.desc())
+    for (record,) in db.execute(stmt):
+        if record.state in ("saving", "ready"):
+            break
+        code = rejected_hs(record)
+        if not code:
+            continue
+        try:
+            saved = decrypt(record.snapshot, record.id)
+        except (InvalidTag, ValueError):
+            continue
+        if saved["parcel"]["country"] != order.country.strip().upper():
+            continue
+        for line in rejected_lines(saved, code):
+            if line["index"] < len(order.items):
+                item = order.items[line["index"]]
+                if item.part.strip() == line["part"] and not item.ems_rejected_hs:
+                    item.ems_rejected_hs = code
 
 
 def fetch(db, params):
@@ -287,6 +319,7 @@ def detail(order_id: UUID, db: DB) -> Detail:
     if order.id != order_id:
         raise HTTPException(502, "1С вернула другую накладную. Обновите список заказов.")
     attach_ems_tracking(db, [order])
+    attach_hs_rejections(db, order)
     order.linked_dialogs = [Dialog(**row) for row in order_dialogs(db, order)]
     if order.receipt_status == "ok" and any(i.received_qty is None for i in order.items):
         order.receipt_status = "unavailable"

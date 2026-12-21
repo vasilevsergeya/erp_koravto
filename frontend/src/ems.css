@@ -107,6 +107,41 @@
   font-weight: 650;
   background: #f3f6fa;
 }
+.ems-lines tr.ems-hs-rejected td,
+.oc-items .oc-table tr.ems-hs-rejected td:not(.oc-received) {
+  background: #fff1e9;
+}
+.ems-lines tr.ems-hs-rejected td:first-child,
+.oc-items .oc-table tr.ems-hs-rejected td:first-child {
+  box-shadow: inset 3px 0 #c94b18;
+}
+.ems-lines .ems-hs-rejected td:nth-child(5) input {
+  border-color: #c94b18;
+}
+.ems-lines .ems-hs-rejected .mantine-TextInput-description,
+.oc-items .oc-hs-edit {
+  color: #962e08;
+  font-weight: 600;
+}
+.oc-items .oc-hs-edit {
+  display: block;
+  text-align: left;
+  padding: 3px 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  font-size: 12px;
+  text-decoration: underline;
+}
+.ems-hs-menu strong {
+  font-variant-numeric: tabular-nums;
+}
+.ems-hs-names {
+  display: block;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
 .ems-doc {
   padding: 10px 0;
   border-top: 1px solid #e6ecf2;

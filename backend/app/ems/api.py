@@ -21,8 +21,9 @@ from app.core.config import config
 from app.core.db import get_db
 from app.core.security import decrypt, encrypt
 from app.core.settings import direct_secret, put_setting
-from app.ems import invoices, koreapost, money, regions, registration_mode, valuation
+from app.ems import hs_codes, invoices, koreapost, money, regions, registration_mode, valuation
 from app.ems.documents import render
+from app.ems.hs_codes import rejected_hs
 from app.ems.parcel import Address, Input, Line, Parcel, Sender, ShippingOptions, errors
 from app.ems.tracking import check_replacement, confirmed_track, sync_tracking
 from app.models import AuditEvent, EmsDocument, now, uid
@@ -76,14 +77,14 @@ def search(body: Search, db: DB, user=Depends(writer)):
     return invoices.request(db, number=body.number)
 
 
-def rejected_hs(record):
-    # Historical records contain the sanitized error only. ERR-223 alone
-    # has other meanings. Only match the specific, carrier-confirmed HS hint.
-    if record.state == "rejected":
-        match = re.search(r"\bERR-223\. Проверьте HS-код ([0-9]{6,10})\b", record.error or "")
-        if match:
-            return match[1]
-    return None
+@router.get("/hs-codes/{heading}")
+def hs_directory(heading: str, user=Depends(writer)):
+    if not re.fullmatch(r"[0-9]{4}", heading):
+        raise HTTPException(422, "Для поиска нужны первые четыре цифры HS-кода.")
+    try:
+        return hs_codes.lookup(heading)
+    except hs_codes.DirectoryUnavailable:
+        raise HTTPException(503, "Справочник Korea Post временно недоступен.") from None
 
 
 def describe(record):
@@ -128,6 +129,7 @@ def recent(db: DB, user=Depends(writer), invoice_id: UUID | None = None, offset:
             describe(r), number=saved["number"], channel=saved.get("channel", ""),
             previous_tracking=saved.get("previous_tracking", ""),
             invoice_id=r.invoice_id, country=saved["parcel"]["country"], options=options,
+            rejected_lines=hs_codes.rejected_lines(saved, rejected_hs(r)),
             line_count=len(saved["parcel"]["items"]) if saved.get("itemized") else None,
         ))
     return documents

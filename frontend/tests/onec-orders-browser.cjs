@@ -31,7 +31,8 @@ async function run() {
     part: "PART-" + (n + 1), qty: n ? 1 : 2, cents: 1000, description: "Filter " + (n + 1),
     hs: n === 4 ? "" : "842123", origin: n === 4 ? "" : "KR", grams: n === 4 ? 0 : n ? 75 : 150,
   }));
-  const fedexDocs = [], fedexRequests = [];
+  const fedexDocs = [], fedexRequests = [], lookups = [];
+  let simulateRejection = false;
   const nonDollar = costs => ({
     currency: "RUB", total: String(costs.reduce((sum, v) => sum + v / 100, 0)),
     as_of: "2026-01-15", per_usd: "100", already_usd: costs,
@@ -66,7 +67,10 @@ async function run() {
       if (p.startsWith("/api/onec-orders/")) {
         detailReads++;
         const row = rows.find(r => p.endsWith(r.id));
-        return send({ ...row, recipient, items: [item], posted: true, carrier: "EMS",
+        const orderItems = documents[0]?.rejected_hs
+          ? lines.map((row, i) => ({...item, part: row.part, ems_rejected_hs: i === 4 ? documents[0].rejected_hs : ""}))
+          : [item];
+        return send({ ...row, recipient, items: orderItems, posted: true, carrier: "EMS",
           weight_kg: "1.5", length: "20", width: "14", height: "12", shipping: "23.45",
           refunded: "0", discount: "0", extra: "0", comment: "Test note" });
       }
@@ -94,6 +98,14 @@ async function run() {
       }
       if (p.startsWith("/api/ems/")) {
         emsCalls.push(p + url.search);
+        if (p.startsWith("/api/ems/hs-codes/")) {
+          lookups.push(p);
+          if (p.endsWith("/9999")) return send({detail: "Unavailable"}, 503);
+          return send(p.endsWith("/0123") ? [
+            {code:"0123900000",names:["Alternative"]}, {code:"012345",names:["Rejected"]},
+            {code:"0123456789",names:["Filter element"]},
+          ] : []);
+        }
         if (p.endsWith("/settings")) return send({ missing: [], mode: "production" });
         if (p === "/api/ems/documents") return send(documents);
         if (p === "/api/ems/region") {
@@ -102,6 +114,13 @@ async function run() {
         }
         if (route.request().method() === "POST") {
           const body = route.request().postData() ? route.request().postDataJSON() : {};
+          if (simulateRejection) {
+            simulateRejection = false;
+            documents.unshift({ id: "declined", mode: "production", state: "rejected", country: "AU",
+              invoice_id: rows[25].id, rejected_hs: body.parcel.items[4].hs,
+              rejected_lines: [{index: 4, part: "PART-5"}], created: new Date().toISOString() });
+            return send(documents[0]);
+          }
           submissions.push(body);
           if (p.endsWith("/sync-tracking")) {
             documents[0].onec_sync = "synced";
@@ -250,6 +269,7 @@ async function run() {
     }
     await text("Отменено").waitFor();
     await text("Отменённая квитанция PDF").waitFor();
+    assert.equal(lookups.length, 0);
     await button("К заказу").click();
     await button("Сформировать EMS").click();
     await page.getByText(/Бланк EMS содержит первые 4 позиции/).waitFor();
@@ -389,13 +409,36 @@ async function run() {
     await button("К заказу").click();
     assert.equal(submissions.length, 3);
     documents.length = 0;
-    documents.push({ id: "declined", mode: "production", state: "rejected", country: "AU",
-      invoice_id: rows[25].id, rejected_hs: "012345", created: new Date().toISOString() });
     await button("Квитанция EMS").click();
     await page.getByText(/В ERP ещё нет квитанции EMS/).waitFor();
+    simulateRejection = true;
+    await register.click();
+    await accept.check();
+    await issueAgain.click();
     await text("Был отказ EMS").waitFor();
+    const marked = page.locator(".ems-lines tr.ems-hs-rejected");
+    assert.equal(await marked.count(), 1);
+    assert.match(await marked.innerText(), /PART-5/);
+    const choices = page.locator(".ems-hs-menu:visible [role=option]");
+    await choices.first().waitFor();
+    assert.equal(await code.evaluate(input => input === document.activeElement), true);
+    assert.equal(await choices.count(), 2);
+    assert.match(await choices.first().innerText(), /0123456789/);
+    await code.press("Escape");
+    await button("К заказу").click();
+    const orderRow = page.locator(".oc-items tr.ems-hs-rejected");
+    await orderRow.getByRole("button", {name:/EMS отклонила 012345/}).click();
+    await choices.first().waitFor();
+    assert.equal(await code.evaluate(input => input === document.activeElement), true);
     await page.getByText(/В ответах ERR-223 указаны HS-коды 012345/).waitFor();
-    await code.fill("0123456789");
+    await code.fill("999900");
+    await page.getByText(/Справочник недоступен/).waitFor();
+    assert.equal(await code.inputValue(), "999900");
+    await code.fill("012345");
+    await choices.first().click();
+    assert.equal(await code.inputValue(), "0123456789");
+    assert.equal(await marked.count(), 0);
+    assert.ok(lookups.every(path => /^\/api\/ems\/hs-codes\/[0-9]{4}$/.test(path)));
     assert.equal(await text("Был отказ EMS").count(), 0);
     await register.click();
     await dialog.getByText(/HS-коды по порядку строк .*0123456789/).waitFor();
