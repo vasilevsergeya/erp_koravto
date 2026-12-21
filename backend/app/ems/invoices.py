@@ -196,10 +196,8 @@ def check_lines(p: Parcel, original: Parcel):
         raise HTTPException(409, "Артикулы, количества и суммы должны совпадать с 1С.")
     if p.gross != original.gross:
         raise HTTPException(409, "Полный вес должен совпадать с накладной 1С.")
-    # Descriptions and HS codes are editable for this issue only. Never let
-    # a client override measured weights or a known country of manufacture.
+    # Net grams, descriptions and HS codes may be corrected for this issue.
+    # The carrier validators still require positive grams on every line.
     for pos, (row, expected) in enumerate(zip(p.items, original.items), 1):
         if expected.origin and row.origin != expected.origin:
             raise HTTPException(409, f"Строка {pos}. Страна производства расходится с 1С.")
-        if expected.grams and row.grams != expected.grams:
-            raise HTTPException(409, f"Строка {pos}. Вес нетто расходится с 1С.")

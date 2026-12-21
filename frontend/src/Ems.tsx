@@ -405,9 +405,6 @@ export function Ems({ admin, invoiceId, editHs }: {
       setError("");
     }
   };
-  const editLine = (index: number, patch: Partial<Line>) => {
-    update({ items: items.map((row, i) => i === index ? { ...row, ...patch } : row) });
-  };
   const syncTrack = async (doc: Doc) => {
     const result = await api<Doc>(endpoint + "/documents/" + doc.id + "/sync-tracking", "POST");
     if (invoice) refreshOrders(invoice.id);
@@ -719,8 +716,8 @@ export function Ems({ admin, invoiceId, editHs }: {
               </p>
               <InvoiceLines items={items} original={invoice.originalItems} gross={p.gross}
                 valuation={invoice.valuation} mode={invoice.amountMode}
-                choose={(mode, lines) => update({items: lines}, mode)}
-                carrier="EMS" editLine={editLine} rejectedHs={byLine}
+                changeItems={(lines, mode) => update({items: lines}, mode)}
+                carrier="EMS" rejectedHs={byLine}
                 focusHs={!busy && focusHs && items[focusHs.index]?.part === focusHs.part ? focusHs.index : undefined}
                 onHsFocused={() => setFocusHs(undefined)} />
               {rejectedHs.size > 0 && <Alert color="orange" title="Korea Post уже отклоняла заявки по этой накладной">

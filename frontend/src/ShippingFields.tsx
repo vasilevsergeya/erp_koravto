@@ -1,5 +1,6 @@
-import { Alert, Radio, Stack, TextInput } from "@mantine/core";
+import { Alert, Button, Group, Radio, Stack, Text, TextInput } from "@mantine/core";
 import { EmsHsField } from "./EmsHsField";
+import { fitWeights } from "./shippingWeights";
 
 export type Address = {
   name: string;
@@ -137,7 +138,7 @@ export function checkGoods(items: Line[], gross: number) {
   return { net, invalidRows, itemsBlocked, weightMismatch };
 }
 
-export function InvoiceLines({ items, original, gross, carrier, editLine, valuation, mode, choose,
+export function InvoiceLines({ items, original, gross, carrier, changeItems, valuation, mode,
   rejectedHs, focusHs, onHsFocused }: {
   items: Line[];
   original: Line[];
@@ -146,13 +147,19 @@ export function InvoiceLines({ items, original, gross, carrier, editLine, valuat
   rejectedHs?: Map<number, Set<string>>;
   focusHs?: number;
   onHsFocused?: () => void;
-  editLine: (index: number, patch: Partial<Line>) => void;
+  changeItems: (items: Line[], mode?: AmountMode) => void;
   valuation?: Valuation;
   mode?: AmountMode;
-  choose: (mode: AmountMode, items: Line[]) => void;
 }) {
   const { net, invalidRows, itemsBlocked, weightMismatch } = checkGoods(items, gross);
   const pending = !!valuation && !mode;
+  const editLine = (index: number, patch: Partial<Line>) =>
+    changeItems(items.map((row, i) => i === index ? { ...row, ...patch } : row));
+  const applyWeights = (weights: number[]) =>
+    changeItems(items.map((row, i) => ({ ...row, grams: weights[i] })));
+  const modified = items.some((row, i) => row.grams !== original[i].grams);
+  const missing = items.some(row => !row.grams);
+  const fitted = fitWeights(items, gross);
   return (
     <>
       {valuation && <Alert color="blue" mb="sm" title="Стоимость товаров для инвойса">
@@ -160,7 +167,7 @@ export function InvoiceLines({ items, original, gross, carrier, editLine, valuat
           value={mode ?? ""} onChange={(v) => {
             const selected = v as AmountMode;
             const cents = valuation[selected];
-            if (cents) choose(selected, items.map((item, i) => ({...item, cents: cents[i]})));
+            if (cents) changeItems(items.map((item, i) => ({...item, cents: cents[i]})), selected);
           }}>
           <Stack gap="xs" mt="xs">
             {valuation.convert ? <Radio value="convert"
@@ -173,6 +180,28 @@ export function InvoiceLines({ items, original, gross, carrier, editLine, valuat
           </Stack>
         </Radio.Group>
       </Alert>}
+      {!!items.length && <Stack gap={4} my="sm">
+        <Group gap="xs">
+          <Text size="sm" fw={600} aria-live="polite">
+            Товары · {net} г · Посылка · {gross} г
+          </Text>
+          <Button size="xs" variant="light" type="button" disabled={!fitted || (!missing && net === gross)}
+            onClick={() => fitted && applyWeights(fitted)}>Подогнать под общий вес</Button>
+          {modified && <Button size="xs" variant="subtle" color="gray" type="button"
+            onClick={() => applyWeights(original.map(row => row.grams))}>Вернуть исходные веса</Button>}
+        </Group>
+        <Text size="xs" c="dimmed">
+          Вес в граммах указан за всю строку с учётом количества.{" "}
+          {!gross ? "Укажите общий вес в 1С." :
+            gross < items.length ? "На каждую строку нужен хотя бы 1 г. Проверьте общий вес." :
+            !fitted ? "На пустые строки не хватает веса. Уточните вес каждой позиции вручную." :
+            missing ? "Остаток распределится только между пустыми строками по количеству штук." :
+            "Подгонка распределит общий вес пропорционально текущим весам строк."}
+        </Text>
+        {modified && <Text size="xs" c="blue.9">
+          Проверьте вес товаров без упаковки. Правки действуют только для этих документов. Вес в 1С не изменится.
+        </Text>}
+      </Stack>}
       <div className="ems-scroll">
         <table className="ems-lines">
           <thead>
@@ -193,14 +222,16 @@ export function InvoiceLines({ items, original, gross, carrier, editLine, valuat
                     onChange={e => editLine(i, { description: e.currentTarget.value })} />
                 </td>
                 <td>{row.qty}</td>
-                <td>{original[i].grams || (
+                <td>
                   <TextInput size="xs" aria-label={`Нетто строки ${i+1}, г`} inputMode="numeric"
+                    description={original[i].grams !== row.grams && original[i].grams
+                      ? `Было ${original[i].grams} г` : undefined}
                     maxLength={7} placeholder="Граммы" value={row.grams || ""} error={!row.grams}
                     onChange={e => {
                       const v = e.currentTarget.value.trim();
                       if (/^[0-9]{0,7}$/.test(v)) editLine(i, { grams: Number(v) });
                     }} />
-                )}</td>
+                </td>
                 <td>
                   {carrier === "EMS" ? <EmsHsField index={i} hs={row.hs} rejected={rejectedHs?.get(i)}
                     focus={focusHs === i} onFocused={onHsFocused}
@@ -238,7 +269,6 @@ export function InvoiceLines({ items, original, gross, carrier, editLine, valuat
         Посылка весит {gross} г, товары — {net} г. Посылка {gross > net ? "тяжелее" : "легче"} на {Math.abs(gross - net)} г.
         {" "}Оформление доступно без изменения веса.
       </Alert>}
-      <p>Вес нетто указан за всю строку. Исправления относятся только к этому комплекту документов.</p>
       {itemsBlocked && <Alert color="orange" title="Проверьте товары перед оформлением">
         {(!items.length || items.length > 30) && <div>Для {carrier} нужно от 1 до 30 позиций. Заявка не отправлена.</div>}
         {!(gross > 0) && <div>Укажите полный вес посылки в 1С.</div>}

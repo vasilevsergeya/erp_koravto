@@ -455,7 +455,7 @@ def test_api_duplicate_storage_and_auth():
     body = {"mode": "preview", "revision": data["revision"], "parcel": data["parcel"]}
     assert [i["grams"] for i in data["parcel"]["items"]] == [490, 310]
     assert "hs_code" not in data["parcel"]
-    for field, value in [("grams", 245), ("origin", "DE"), ("part", "CHANGED")]:
+    for field, value in [("qty", 3), ("origin", "DE"), ("part", "CHANGED")]:
         items = body["parcel"]["items"].copy()
         items[0] = items[0] | {field: value}
         bad = body | {"parcel": body["parcel"] | {"items": items}}
@@ -650,6 +650,18 @@ def test_known_weights_sent_unchanged(parcel, service, gross):
     assert data["weight"] == "490;310"
 
 
+@pytest.mark.parametrize("service", ["31", "32"])
+def test_corrected_line_weights(parcel, service):
+    sender, original = parcel
+    p = original.model_copy(deep=True)
+    p.service = service
+    p.items[0].grams = 680
+    invoices.check_lines(p, original)
+    data = fields(p, sender, "abc")
+    assert data["totweight"] == "990" and data["weight"] == "680;310"
+    assert original.items[0].grams == 490
+
+
 def test_ems_rejected_hs_only_for_explicit_hints():
     record = SimpleNamespace(state="rejected", error="Korea Post отклонила заявку. Код ERR-223")
     assert api.rejected_hs(record) is None
@@ -793,7 +805,7 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         assert submit(body | {"revision": "a" * 64}).status_code == 409
         assert submit(body | {"mode": "preview", "confirm": False}).status_code == 409
         assert submit(body | {"parcel": body["parcel"] | {"hs_code": "123"}}).status_code == 422
-        for key, value in [("hs", ""), ("description", "Part;bad"), ("hs", "12&34")]:
+        for key, value in [("hs", ""), ("description", "Part;bad"), ("hs", "12&34"), ("grams", 0)]:
             items = body["parcel"]["items"].copy()
             items[0] = items[0] | {key: value}
             invalid = body | {"parcel": body["parcel"] | {"items": items}}
@@ -870,7 +882,9 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         send.side_effect = None
         send.return_value = receipt | dict(tracking="EG000000002KR", fee="50000", reservation="12345")
         second["parcel"]["items"][0]["hs"] = "123456"
+        second["parcel"]["items"][0]["grams"] = 680
         result = submit(second).json()
+        assert send.call_args.args[1].items[0].grams == 680
         assert send.call_args.args[1].items[0].hs == "123456"
         assert result["state"] == "ready" and result["id"] != issued["id"]
         assert result["previous_id"] == issued["id"] and result["reservation"] == "12345"

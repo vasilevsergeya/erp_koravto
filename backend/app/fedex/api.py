@@ -18,7 +18,9 @@ from app.ems import invoices, regions, valuation
 from app.ems.api import DEMO, bucket, order_reference, settings, signature
 from app.ems.documents import render
 from app.fedex.model import FedexDocument as Doc
-from app.fedex.shipment import SERVICES, Issue, Package, errors, pdf_bytes, receipt, shipment
+from app.fedex.shipment import (
+    SERVICES, Issue, Package, errors, manual_invoice_requirements, pdf_bytes, receipt, shipment,
+)
 from app.fedex.tracking import sync
 from app.models import AuditEvent, uid
 from app.services.storage import s3_client
@@ -53,7 +55,8 @@ def invoice(ident: UUID, db: DB, user=Depends(writer)):
     suggestion = "" if p.recipient.region else regions.lookup(p.country, p.recipient.postal)
     if suggestion:
         info["parcel"]["recipient"]["region"] = suggestion
-    return dict(info, id=ident, services=SERVICES, suggested=bool(suggestion))
+    return dict(info, id=ident, services=SERVICES, suggested=bool(suggestion),
+                manual_invoice=manual_invoice_requirements(p.country))
 
 
 def describe(doc):
@@ -107,6 +110,8 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     p = body.parcel.as_parcel().for_shipping()
     if p.country != original.country:
         raise HTTPException(409, "Страна доставки должна совпадать с 1С.")
+    if body.invoice == "ETD" and manual_invoice_requirements(p.country):
+        raise HTTPException(422, "Для этой страны FedEx не создаёт инвойс. Выберите Manual Invoice.")
     invoices.check_lines(p, original)
     sender = info["sender"]
     problems = info["blocked"] + errors(p, sender)

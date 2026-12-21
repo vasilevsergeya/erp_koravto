@@ -110,6 +110,38 @@ def test_known_weights_sent_unchanged(case, gross):
     assert [row["weight"]["value"] for row in rows] == [0.49, 0.31]
 
 
+@pytest.mark.parametrize("country,expected", [
+    ("DZ", {"signature": True, "letterhead": True}),
+    ("GR", {"signature": True, "letterhead": True}),  # paperless, own invoice
+    ("AL", {"signature": True, "letterhead": False}),
+    ("GI", {"signature": False, "letterhead": True}),
+    ("BR", None),  # paper copies required, FedEx generation supported
+    ("AU", None),
+])
+def test_invoice_requirements(case, country, expected):
+    case.parcel.country = country
+    info = case.client.get(case.url.removesuffix("/documents")).json()
+    assert info["manual_invoice"] == expected
+    if expected:
+        assert case.client.post(case.url, json=case.body()).status_code == 422
+        case.provider.assert_not_called()
+        case.write.assert_not_called()
+
+
+def test_manual_invoice_with_corrected_weights(case):
+    case.parcel.country = "DZ"
+    case.provider.return_value = response(etd=False)
+    body = case.body() | {"invoice": "MANUAL"}
+    body["parcel"]["items"][0]["grams"] = 680
+    assert case.client.post(case.url, json=body).json()["state"] == "ready"
+    req = case.provider.call_args.args[1]["shipment"]
+    assert "shipmentSpecialServices" not in req
+    assert req["requestedPackageLineItems"][0]["weight"]["value"] == .99
+    rows = req["customsClearanceDetail"]["commodities"]
+    assert [(r["quantity"], r["weight"]["value"]) for r in rows] == [(2, .68), (1, .31)]
+    assert case.parcel.items[0].grams == 490
+
+
 def pdf(case, doc, name="label"):
     return case.client.get("/api/fedex/documents/" + doc["id"] + "/" + name + ".pdf")
 
@@ -211,10 +243,13 @@ def test_validation_and_conflict(case):
         b = case.body()
         del b[key]
         assert case.client.post(case.url, json=b).status_code == 422
-    for key, value in [("hs", "12"), ("origin", "DE"), ("grams", 2), ("cents", 0), ("qty", 3)]:
+    for key, value in [("hs", "12"), ("origin", "DE"), ("grams", 0), ("cents", 0), ("qty", 3)]:
         b = case.body()
         b["parcel"]["items"][0][key] = value
-        assert case.client.post(case.url, json=b).status_code == (422 if key == "hs" else 409)
+        assert case.client.post(case.url, json=b).status_code == (422 if key in {"hs", "grams"} else 409)
+    changed = case.body()
+    changed["parcel"]["gross"] += 1
+    assert case.client.post(case.url, json=changed).status_code == 409
     stale = case.body()
     case.inv.tracking = "OLD"
     assert case.client.post(case.url, json=stale).status_code == 409

@@ -22,6 +22,28 @@ SERVICES = {
 }
 
 
+# FedEx Commercial Invoice Country List, checked 2026-12-21.
+# https://www.fedex.com/content/dam/fedex/us-united-states/services/Commercial_Invoice_Country_List.pdf
+# KR supports generation on export. Use "FedEx Document Supported" on import,
+# independently of paperless/EWO availability. Group by mandatory elements.
+_SIGNATURE_AND_LETTERHEAD = {
+    "AW", "BB", "BM", "BQ", "BS", "CO", "CW", "DZ", "EC", "FJ", "GD", "GP",
+    "GR", "KY", "LC", "ME", "MF", "RE", "SV", "TL", "VE", "ZA", "ZW",
+}
+_SIGNATURE_ONLY = {"AL", "AN", "LY", "NC", "NP", "SX", "SZ"}
+_LETTERHEAD_ONLY = {"GI"}
+
+
+def manual_invoice_requirements(country: str) -> dict[str, bool] | None:
+    code = country.strip().upper()
+    both = code in _SIGNATURE_AND_LETTERHEAD
+    signature = both or code in _SIGNATURE_ONLY
+    letterhead = both or code in _LETTERHEAD_ONLY
+    if signature or letterhead:
+        return {"signature": signature, "letterhead": letterhead}
+    return None
+
+
 class Package(Input):
     recipient: Address
     country: str

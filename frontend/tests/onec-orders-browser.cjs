@@ -89,12 +89,13 @@ async function run() {
         }
         if (p.endsWith("/documents")) return send(fedexDocs);
         return send({ ...sample, carrier: "EMS Premium", carrier_mismatch: true,
+          manual_invoice: fedexDocs.length ? {signature: true, letterhead: true} : null,
           current_tracking: fedexDocs[0]?.tracking || "",
           valuation: nonDollar([1000]),
           services: {INTERNATIONAL_ECONOMY: "FedEx International Economy"}, revision: "sample",
           sender: {name: "Test Sender", city: "Seoul", phone: "123456789"}, blocked: [],
           parcel: { recipient: {...recipient, phone:"1234567", email:"test@example.invalid"},
-            gross: 120, country: "AU", length: 10, width: 10, height: 10,
+            gross: 120, country: fedexDocs.length ? "DZ" : "AU", length: 10, width: 10, height: 10,
             items: [{...lines[0], description: "GASKET & CAP & SEAL", hs: "", cents: 0}], tax_id: "" } });
       }
       if (p.startsWith("/api/ems/")) {
@@ -230,6 +231,9 @@ async function run() {
     await page.getByText(/В 1С указан перевозчик «EMS Premium». Вы оформляете FedEx/).waitFor();
     await page.getByText(/Посылка легче на 30 г/).waitFor();
     assert.ok(await fedexRegister.isDisabled());
+    const fit = button("Подогнать под общий вес");
+    const restore = button("Вернуть исходные веса");
+    const firstWeight = page.getByLabel("Нетто строки 1, г", {exact: true});
     for (const [i, duties, mode] of [[0,"DDP","ETD"], [1,"DDU","MANUAL"]]) {
       await page.getByLabel("HS-код позиции 1", {exact:true}).fill("012345");
       const control = i ? button("Перевыпустить квитанцию FedEx") : fedexRegister;
@@ -244,6 +248,14 @@ async function run() {
       assert.ok(await control.isDisabled());
       await description.fill("GASKET & CAP & SEAL");
       assert.ok(await control.isEnabled());
+      await firstWeight.fill("");
+      assert.ok(await control.isDisabled());
+      await firstWeight.fill("111");
+      await fit.click();
+      assert.equal(await firstWeight.inputValue(), "120");
+      assert.ok(await fit.isDisabled());
+      if (!i) await firstWeight.fill("115");
+      assert.ok(await control.isEnabled());
       assert.equal(await page.locator(".ems-lines tfoot td").last().innerText(), i ? "10.00 USD" : "0.10 USD");
       await (i ? button("Перевыпустить квитанцию FedEx") : fedexRegister).click();
       const request = button("Получить трек FedEx");
@@ -251,7 +263,17 @@ async function run() {
       assert.ok(await request.isDisabled());
       await page.getByLabel("Услуга FedEx").selectOption("INTERNATIONAL_ECONOMY");
       await page.getByRole("radio", {name: new RegExp(duties)}).check();
-      await page.getByRole("radio", {name: mode === "ETD" ? /^ETD/ : /^Manual Invoice/}).check();
+      const etd = page.getByRole("radio", {name: /^ETD/});
+      const manual = page.getByRole("radio", {name: /^Manual Invoice/});
+      if (i) {
+        assert.ok(await etd.isDisabled());
+        assert.ok(await manual.isChecked());
+        await page.getByRole("dialog", { name: /квитанции FedEx/ })
+          .getByText(/Фирменный бланк обязателен. Нужна подпись/).waitFor();
+      } else {
+        assert.ok(!await manual.isChecked() && !await etd.isChecked());
+        await etd.check();
+      }
       assert.ok(await request.isDisabled());
       await page.getByRole("dialog").getByRole("checkbox").check();
       assert.equal(fedexRequests.length, i);
@@ -260,7 +282,7 @@ async function run() {
       await page.locator('a[href="/api/fedex/documents/fed-' + (i+1) + '/invoice.pdf"]').waitFor();
       const sent = fedexRequests[i];
       assert.equal(sent.parcel.gross, 120);
-      assert.equal(sent.parcel.items[0].grams, 150);
+      assert.equal(sent.parcel.items[0].grams, i ? 120 : 115);
       assert.equal(sent.amount_mode, i ? "already_usd" : "convert");
       assert.equal(sent.parcel.items[0].cents, i ? 1000 : 10);
       assert.equal(sent.invoice, mode);
@@ -294,6 +316,11 @@ async function run() {
     const netWeight = page.getByLabel("Нетто строки 5, г");
     const mismatch = text("Вес посылки отличается от веса товаров");
     assert.equal(await mismatch.count(), 0);
+    await fit.click();
+    assert.equal(await netWeight.inputValue(), "375");
+    assert.equal(await firstWeight.inputValue(), "150");
+    await restore.click();
+    assert.equal(await netWeight.inputValue(), "");
     await netWeight.fill("75");
     await page.getByText(/Посылка тяжелее на 300 г/).waitFor();
     await code.fill("123");
@@ -303,6 +330,13 @@ async function run() {
     assert.ok(await register.isDisabled());
     await page.getByRole("radio", {name: /Суммы уже в USD/}).check();
     assert.ok(await register.isEnabled());
+    await fit.click();
+    assert.equal(await mismatch.count(), 0);
+    assert.equal(await page.locator(".ems-lines tfoot td").nth(2).innerText(), "1500");
+    await restore.click();
+    assert.equal(await firstWeight.inputValue(), "150");
+    assert.equal(await netWeight.inputValue(), "");
+    assert.equal(await code.inputValue(), "012345");
     await netWeight.fill("375");
     assert.equal(await mismatch.count(), 0);
     await netWeight.fill("376");

@@ -17,6 +17,7 @@ type Parcel = {
 };
 type Order = {
   valuation?: Valuation;
+  manual_invoice?: { signature: boolean; letterhead: boolean } | null;
   id: string; number: string; channel: string; carrier: string; revision: string;
   carrier_mismatch: boolean;
   sender: Sender; parcel: Parcel; suggested: boolean; blocked: string[];
@@ -32,6 +33,18 @@ const state: Record<string, string> = {
   requesting: "Запрошено", uncertain: "Сверить с FedEx", rejected: "Отклонено",
 };
 
+function InvoiceHint({ order }: { order: Order }) {
+  const rule = order.manual_invoice;
+  if (!rule) return null;
+  return <Alert color="blue" title={countryText(order.parcel.country) + " · Manual Invoice"}>
+    Для этой страны FedEx не создаёт инвойс. Приложите к посылке бумажный инвойс отправителя.
+    <Text size="sm" fw={600} mt={4}>
+      {rule.letterhead ? "Фирменный бланк обязателен." : "Фирменный бланк необязателен."}{" "}
+      {rule.signature ? "Нужна подпись отправителя." : "Подпись отправителя необязательна."}
+    </Text>
+  </Alert>;
+}
+
 function Confirm({ order, parcel, previous, close, issue, amountMode }: {
   amountMode?: AmountMode;
   order: Order; parcel: Parcel; previous?: Doc; close: () => void;
@@ -39,7 +52,8 @@ function Confirm({ order, parcel, previous, close, issue, amountMode }: {
 }) {
   const [service, setService] = useState("");
   const [duties, setDuties] = useState("");
-  const [invoice, setInvoice] = useState("");
+  const [invoiceChoice, setInvoice] = useState("");
+  const invoice = order.manual_invoice ? "MANUAL" : invoiceChoice;
   const [agreed, setAgreed] = useState(false);
   const mismatch = order.current_tracking !== (previous?.tracking || "");
   const needsEmail = duties === "DDU" && !parcel.recipient.email.trim();
@@ -63,10 +77,12 @@ function Confirm({ order, parcel, previous, close, issue, amountMode }: {
       {needsEmail && <Alert color="orange">Для DDU вернитесь к форме и укажите email получателя.</Alert>}
       <Radio.Group label="Как оформить коммерческий инвойс?" value={invoice} onChange={setInvoice}>
         <Stack gap="xs" mt="xs">
-          <Radio value="ETD" label="ETD — FedEx создаст и отправит электронный инвойс" />
+          <Radio value="ETD" disabled={!!order.manual_invoice}
+            label="ETD — FedEx создаст и отправит электронный инвойс" />
           <Radio value="MANUAL" label="Manual Invoice — приложим свой инвойс вручную" />
         </Stack>
       </Radio.Group>
+      <InvoiceHint order={order} />
       <Text size="sm" c="dimmed">Доставку оплачивает отправитель. Сведения о товарах и HS-коды будут
         переданы FedEx при любом варианте инвойса.</Text>
       {previous && <Alert color="orange">У квитанции {previous.tracking} появится пометка «Отменено»
@@ -204,11 +220,11 @@ export function Fedex({ id }: { id: string }) {
               onChange={e => update({[key]: Number(e.currentTarget.value)})} />)}
         </div>
         <h3>Товары для FedEx и Commercial Invoice</h3>
+        <InvoiceHint order={o} />
         <p>Проверьте названия и HS-коды из каталога ERP. Заполните недостающие данные.</p>
         <InvoiceLines items={p.items} original={o.parcel.items} gross={p.gross} carrier="FedEx"
           valuation={o.valuation} mode={edits?.amountMode}
-          choose={(mode, lines) => update({ items: lines }, mode)}
-          editLine={(index, patch) => update({items: p.items.map((row, i) => i === index ? {...row, ...patch} : row)})} />
+          changeItems={(lines, mode) => update({ items: lines }, mode)} />
         <CarrierWarning invoice={o} service="FedEx" />
         {o.blocked.length > 0 && <Alert color="orange" mb="sm">{o.blocked.join(" ")}</Alert>}
         {previous && (previous.state === "saving" || previous.onec_sync === "pending") &&
