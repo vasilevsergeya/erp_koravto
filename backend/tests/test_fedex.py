@@ -409,3 +409,33 @@ def test_manual_invoice_prints_all_ids_and_exporter(case, monkeypatch):
     assert labels.count("NO") == 2
     for part in ["TEST-001", "TEST-002"]:
         assert part in labels and part + "_MOBS" in labels
+
+
+def test_weight_refusal_hint_in_response_and_history(case):
+    code = "COMMODITYWEIGHT.GREATERTHAN.PACKAGEWEIGHT"
+    case.parcel.gross = 700
+    case.provider.return_value = {"rejected": code}
+    rejected = case.client.post(case.url, json=case.body()).json()
+    assert rejected["state"] == "rejected"
+    warning = rejected["warning"]
+    assert "Суммарный вес товаров превышает вес посылки" in warning
+    assert "«Подогнать под общий вес»" in warning
+    assert "повторите выпуск квитанции" in warning and code not in warning
+    with case.session() as db:
+        doc = db.get(FedexDocument, rejected["id"])
+        assert doc.warning == "Заявка отклонена. Код FedEx " + code
+        assert doc.slot is None
+    assert case.client.get(case.url).json()[0]["warning"] == warning
+    case.provider.assert_called_once()
+    case.write.assert_not_called()
+    retry = case.body()
+    retry["parcel"]["items"][0]["grams"] = 390
+    case.provider.return_value = response()
+    assert case.client.post(case.url, json=retry).json()["state"] == "ready"
+
+
+def test_unrelated_refusal_keeps_fedex_code(case):
+    case.provider.return_value = {"rejected": "BAD.ADDRESS"}
+    rejected = case.client.post(case.url, json=case.body()).json()
+    assert rejected["warning"] == "Заявка отклонена. Код FedEx BAD.ADDRESS"
+    assert case.client.get(case.url).json()[0]["warning"] == rejected["warning"]

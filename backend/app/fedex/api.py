@@ -40,6 +40,8 @@ from app.shop.orders import provider
 
 router = APIRouter(prefix="/api/fedex")
 DB = Annotated[Session, Depends(get_db)]
+REJECTION_PREFIX = "Заявка отклонена. Код FedEx "
+WEIGHT_REJECTION = "COMMODITYWEIGHT.GREATERTHAN.PACKAGEWEIGHT"
 
 
 def source(db, ident):
@@ -86,10 +88,18 @@ def invoice(ident: UUID, db: DB, user=Depends(writer)):
 
 
 def describe(doc):
+    # Keep the original refusal for support and translate earlier refusals too.
+    warning = doc.warning
+    if doc.state == "rejected" and warning == REJECTION_PREFIX + WEIGHT_REJECTION:
+        warning = (
+            "Суммарный вес товаров превышает вес посылки. "
+            "Нажмите «Подогнать под общий вес», проверьте вес каждой позиции "
+            "и повторите выпуск квитанции."
+        )
     return dict(
         id=doc.id, created=doc.created_at, state=doc.state, tracking=doc.tracking,
         service=SERVICES.get(doc.service, doc.service), duties=doc.duties, invoice=doc.invoice,
-        previous_id=doc.previous_id, onec_sync=doc.onec_sync, warning=doc.warning,
+        previous_id=doc.previous_id, onec_sync=doc.onec_sync, warning=warning,
         reference=order_reference(doc.id), has_invoice=doc.has_invoice,
     )
 
@@ -192,7 +202,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             doc = db.get(Doc, doc_id)
             doc.state = "rejected"
             doc.slot = None
-            doc.warning = "Заявка отклонена. Код FedEx " + result["rejected"]
+            doc.warning = REJECTION_PREFIX + result["rejected"]
             db.commit()
             return describe(doc)
         track, files, codes = receipt(result, {old_track, current}, body.service)
