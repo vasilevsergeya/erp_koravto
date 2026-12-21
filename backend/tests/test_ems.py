@@ -490,6 +490,11 @@ def test_api_duplicate_storage_and_auth():
             small = client.get(base + "/pdf?label_only=true&label_format=label_printer")
             assert small.status_code == 200 and small.content.count(b"/Type /Page\n") == 1
             assert "EMS-LABEL-PRINTER-TEST" in small.headers["Content-Disposition"]
+            strip = client.get(base + "/pdf?label_only=true&label_format=small_label")
+            assert strip.status_code == 200 and strip.content.count(b"/Type /Page\n") == 1
+            assert "EMS-SMALL-LABEL-TEST" in strip.headers["Content-Disposition"]
+            assert strip.headers["Cache-Control"] == "private, no-store"
+            assert client.get(base + "/pdf?label_format=small_label").status_code == 422
             assert client.get(base + "/pdf?label_only=true&label_format=unknown").status_code == 422
             assert client.get(base + "/pdf?label_format=label_printer").status_code == 422
             assert len(s3.items) == 1
@@ -568,6 +573,7 @@ def test_api_duplicate_storage_and_auth():
         assert client.get(base + "/pdf").status_code == 401
         assert client.get(base + "/pdf?label_only=true").status_code == 401
         assert client.get(base + "/pdf?label_only=true&label_format=label_printer").status_code == 401
+        assert client.get(base + "/pdf?label_only=true&label_format=small_label").status_code == 401
 
 
 @pytest.mark.parametrize("service,track", [
@@ -586,7 +592,7 @@ def test_label_printer_page_and_cn23(parcel, service, track):
     ):
         barcode.return_value.width = 78 * mm
         pdf = render(p, sender, "DEMO", "2026-01-01 11:52", receipt, production=production,
-                     label_only=True, label_printer=True)
+                     label_only=True, label_format="label_printer")
     assert pdf.count(b"/Type /Page\n") == 1
     box = re.search(rb"/MediaBox\s*\[\s*0 0 ([\d.]+) ([\d.]+)\s*\]", pdf)
     assert box and [float(n) / mm for n in box.groups()] == pytest.approx([101.6, 152.4])
@@ -606,11 +612,12 @@ def test_label_printer_page_and_cn23(parcel, service, track):
     if production:
         with pytest.raises(ValueError, match="Unconfirmed"):
             render(p, sender, "ref", "2026-01-01", receipt | {"prcpaymethcd": "10"},
-                   production=True, label_only=True, label_printer=True)
+                   production=True, label_only=True, label_format="label_printer")
 
 
 @pytest.mark.parametrize("track", ["", "MG000000001KR", "PW000000001KR"])
-def test_a4_form_receipts_barcodes_and_preview(parcel, track):
+@pytest.mark.parametrize("label_format,size", [("a4", (210, 297)), ("small_label", (107.1, 271.2))])
+def test_form_receipts_barcodes_and_preview(parcel, track, label_format, size):
     sender, p = parcel
     p.service = "32" if track.startswith("PW") else "31"
     receipt = {"tracking": track, "fee": "44000", "office": "TEST OFFICE"} if track else {}
@@ -620,8 +627,11 @@ def test_a4_form_receipts_barcodes_and_preview(parcel, track):
         patch("app.ems.label.Code128", autospec=True) as barcode,
     ):
         barcode.return_value.width = 150
-        pdf = render(p, sender, "DEMO", "2026-01-01 11:52", receipt, label_only=True)
+        options = {} if label_format == "a4" else {"label_format": label_format}
+        pdf = render(p, sender, "DEMO", "2026-01-01 11:52", receipt, label_only=True, **options)
     assert pdf.count(b"/Type /Page\n") == 1
+    box = re.search(rb"/MediaBox\s*\[\s*0 0 ([\d.]+) ([\d.]+)\s*\]", pdf)
+    assert box and [float(n) / mm for n in box.groups()] == pytest.approx(size)
     strings = [call.args[3] for call in draw.call_args_list]
     assert strings.count("영수증") == 2 and "CN23" in strings
     assert strings.count("TEST") == 3 and any("NOT VALID FOR POSTING" in t for t in strings)
@@ -631,12 +641,43 @@ def test_a4_form_receipts_barcodes_and_preview(parcel, track):
     assert "490" in strings and "310" in strings and any("3 pcs  /  USD 42.10" in v for v in strings)
     assert "1064 g" in strings
     if track:
-        assert strings.count(track) == 4 and strings.count("44,000 원") == 3
+        assert strings.count(track) == 4
+        # A4 omits the thousands separator on the narrow stub.
+        assert strings.count("44,000 원") == (3 if label_format == "a4" else 4)
+        assert sum(t.replace(",", "") == "44000 원" for t in strings) == 4
         assert barcode.call_count == 4 and barcode.return_value.drawOn.call_count == 4
         assert all(call.args[0] == track for call in barcode.call_args_list)
     else:
         barcode.assert_not_called()
         assert "PREVIEW" in strings and "44,000 원" not in strings
+
+
+def test_small_label_perforations_and_legacy_snapshot(parcel):
+    sender, p = parcel
+    receipt = {"tracking": "MG000000001KR"}
+    frames = []
+
+    def frame(canvas, x, y, width, height, *args, **kwargs):
+        # Paper coordinates from the leading edge, after rotation and translation.
+        points = [canvas.absolutePosition(x, y), canvas.absolutePosition(x + width, y + height)]
+        if width > 50 * mm and height > 20 * mm:
+            xs, ys = zip(*points)
+            frames.append((271.2 - max(ys) / mm, 271.2 - min(ys) / mm,
+                           min(xs) / mm, max(xs) / mm))
+
+    with (
+        patch("reportlab.pdfgen.canvas.Canvas.rect", new=frame),
+        patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw,
+    ):
+        render(p, sender, "DEMO", "2026-01-01", receipt, label_only=True,
+               label_format="small_label", legacy_hs="8708999000")
+    assert frames[0] == pytest.approx((2.8, 161.4, 39.6, 85.85), abs=0.01)
+    assert frames[-2] == pytest.approx((165.8, 239, 53.45, 102.85), abs=0.01)
+    assert frames[-1] == pytest.approx((165.8, 239, 2.85, 52.25), abs=0.01)
+    strings = [call.args[3] for call in draw.call_args_list]
+    assert "CAR PARTS" in strings and "8708999000" in strings
+    with pytest.raises(ValueError, match="standalone"):
+        render(p, sender, "DEMO", "2026-01-01", receipt, label_format="small_label")
 
 
 @pytest.mark.parametrize(("raw", "expected"), [
@@ -879,7 +920,8 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         base = "/api/ems/documents/" + issued["id"]
         assert client.post(base + "/save").json()["state"] == "ready"
         assert list(s3.items) == ["pdf_ems/production/" + issued["id"] + ".pdf"]
-        for query in ("", "?label_only=true", "?label_only=true&label_format=label_printer"):
+        for query in ("", "?label_only=true", "?label_only=true&label_format=label_printer",
+                      "?label_only=true&label_format=small_label"):
             pdf = client.get(base + "/pdf" + query)
             assert pdf.content.startswith(b"%PDF-") and "TEST" not in pdf.headers["Content-Disposition"]
         assert client.post(base + "/regenerate").status_code == 409

@@ -2,6 +2,7 @@
 
 import re
 from pathlib import Path
+from typing import Literal
 
 from reportlab.graphics.barcode.code128 import Code128
 from reportlab.lib.pagesizes import A4
@@ -28,6 +29,9 @@ BLUE = "#2525EB"
 TEST = "#9A312A"
 HEIGHT = A4[1]
 LABEL_SIZE = (4 * inch, 6 * inch)
+LabelFormat = Literal["a4", "label_printer", "small_label"]
+SMALL_LABEL_SIZE = (107.1 * mm, 271.2 * mm)
+LABEL_SIZES = {"a4": A4, "label_printer": LABEL_SIZE, "small_label": SMALL_LABEL_SIZE}
 
 
 def street(a):
@@ -96,11 +100,12 @@ class Sheet:
             self.text(x, y, line, size, width)
             y += step
 
-    def barcode(self, track, cx, top, bottom, *, module=None):
+    def barcode(self, track, cx, top, bottom, *, module=None, width=150):
         if not track:
             return
         code = Code128(track, quiet=False, barWidth=module or 1, barHeight=bottom - top)
-        width = code.width if module else 150
+        if module:
+            width = code.width
         self.c.saveState()
         self.c.translate(cx - width / 2, self.height - bottom)
         if not module:
@@ -402,6 +407,102 @@ class Sheet:
                 self.center(x, y, v, 8 if v == country else 9, 78)
 
 
+class SmallLabel(Sheet):
+    """One perforated EMS form. Positions in mm from the top left of the print template."""
+
+    def put(self, x, y, value, size, width, *, center=True, color=BLACK, bold=False):
+        self.text(x * mm, y * mm, value, size, width * mm, center=center, color=color, bold=bold)
+
+    def edge(self, x, y, x2, y2):
+        self.line(x * mm, y * mm, x2 * mm, y2 * mm)
+
+    def main(self, sender, p, country, service, reference, created, receipt, track,
+             gross, fee, postpaid, legacy, missing):
+        # The waybill ends at 163.6 mm. Leave the gap before the detachable receipts empty.
+        self.put(13.8, 9.2, service, 8, 17, bold=True)
+        self.put(54.3, 9.5, track or "PREVIEW", 12, 64)
+        self.barcode(track, 54.3 * mm, 10.5 * mm, 21.6 * mm, width=56 * mm)
+        self.put(13.8, 20.2, "Item No.", 5.3, 15)
+        self.put(13.8, 22.7, "우편물 번호", 5.3, 15)
+        if self.production:
+            self.put(126.1, 9.5, reference, 7, 74)
+        else:
+            self.put(126.1, 9.5, "TEST / NOT VALID FOR POSTING", 8, 74, color=TEST, bold=True)
+        if not p.quantity or missing or not p.gross:
+            self.put(126.1, 13.6, "CHECK INVOICE QUANTITY AND WEIGHT", 7, 74, color=TEST)
+        self.rect(88.6 * mm, 16.2 * mm, 163.6 * mm, 24.2 * mm)
+        self.edge(129.2, 16.2, 129.2, 24.2)
+        self.edge(88.6, 20.4, 163.6, 20.4)
+        self.put(108.9, 19.1, "Prepared (KST) 작성일시", 7, 39)
+        self.put(146.4, 19.1, created, 7.3, 33)
+        self.put(108.9, 23.2, "Post office code 우편용국기호", 6.9, 39)
+        self.put(146.4, 23.2, receipt.get("office_code", ""), 7.1, 33)
+
+        # Map the shared A4 address and CN23 grids to the physical waybill boundaries.
+        c = self.c
+        c.saveState()
+        c.translate(5 * mm, self.height - 24.2 * mm)
+        c.scale(158.6 * mm / (568 - 27.5), 46.25 * mm / (280 - 112.5))
+        c.translate(-27.5, 112.5 - self.height)
+        self.parties(sender, p, country)
+        c.restoreState()
+        c.saveState()
+        c.translate(5 * mm, self.height - 70.45 * mm)
+        c.scale(158.6 * mm / (568 - 27.5), 35.8 * mm / (408 - 280))
+        c.translate(-27.5, 280 - self.height)
+        self.customs(p, sender, track or reference.split()[-1], False, legacy)
+        self.postage(p, gross, fee, receipt.get("office", ""), postpaid, receipt.get("exchange", ""))
+        c.restoreState()
+
+    def slip(self, top, created, track, sender, country, gross, fee, recipient):
+        self.c.saveState()
+        self.c.translate(168 * mm, -top * mm)
+        self.rect(0, 0, 73.2 * mm, 49.4 * mm)
+        self.edge(13.8, 5, 13.8, 41.6)
+        for y in (5, 9.4, 14, 18.6, 23, 27.2, 31.6, 41.6):
+            self.edge(0, y, 73.2, y)
+        if not self.production:
+            self.put(7.5, 3.8, "TEST", 7, 12, color=TEST, bold=True)
+        self.put(21, 3.8, "영수증", 9.4, 14)
+        self.put(46, 3.8, f"( {created} )", 9.4, 35)
+        for y, title, value in (
+            (8, "등기번호", track), (12.6, "발송인명", sender.name),
+            (17.2, "국가명", country), (21.6, "중량", gross),
+            (26, "우편요금", fee), (30.4, "수취인명", recipient.name),
+        ):
+            self.put(6.9, y, title, 6.8, 12.5)
+            self.put(16.1, y, value, 8, 56.2, center=False)
+        self.put(6.9, 37.5, "수취인주소", 6.8, 12.5)
+        self.address(16.1 * mm, 37.4 * mm, street(recipient), 6.5, 56 * mm,
+                     center_y=True, max_lines=3)
+        self.barcode(track, 37.6 * mm, 42.1 * mm, 48.95 * mm, width=45 * mm)
+        self.c.restoreState()
+
+    def side_stub(self, date, time, track, sender, recipient, country, gross, fee):
+        self.c.saveState()
+        self.c.translate(246.6 * mm, self.height - 107.6 * mm)
+        self.c.rotate(90)
+        self.c.translate(0, -self.height)
+        self.edge(0, 9.6, 100.2, 9.6)
+        for x in (29, 48.6, 64.8, 84, 100.2):
+            self.edge(x, 0, x, 24 if x in (29, 100.2) else 9.6)
+        self.put(14.5, 2.4, "보내는 사람 (FROM)", 6, 27)
+        self.put(14.5, 7, sender.name, 7, 27)
+        self.put(14.5, 12.7, "받는 사람 (TO)", 6, 27)
+        self.put(14.5, 16.6, recipient.name, 7, 27)
+        if not self.production:
+            self.put(14.5, 21.2, "TEST", 7.2, 17, color=TEST, bold=True)
+        for x, title, value in (
+            (38.8, "Country", country), (56.7, "Weight", gross),
+            (74.4, date, time), (92.1, "Postage", fee),
+        ):
+            self.put(x, 2.8, title, 6.5, 15)
+            self.put(x, 7.1, value, 6.8, 15)
+        self.barcode(track, 64.6 * mm, 10.5 * mm, 19 * mm, width=60 * mm)
+        self.put(64.6, 22.8, track, 10.7, 60)
+        self.c.restoreState()
+
+
 def draw_label(
     canvas: Canvas,
     p: Parcel,
@@ -415,7 +516,7 @@ def draw_label(
     *,
     legacy=None,
     link_invoice=False,
-    label_printer=False,
+    label_format: LabelFormat = "a4",
 ):
     track = receipt.get("tracking", "")
     if not valid_track(p.service, track, production=production):
@@ -430,7 +531,22 @@ def draw_label(
     fee = f"{int(amount):,} 원" if re.fullmatch(r"[0-9]{1,15}", amount) else ""
     service = "EMS Premium" if p.service == "32" else "EMS"
     missing = not legacy.grams if legacy else any(not i.grams for i in p.items)
-    if label_printer:
+    if label_format == "small_label":
+        # Feed the address end first. Centre the template's printed bounds on the
+        # perforated stock, preserving all distances in mm without scaling the page.
+        width, height = SMALL_LABEL_SIZE
+        canvas.translate(width / 2, height / 2)
+        canvas.rotate(-90)
+        canvas.translate(-137.8 * mm, 56.5 * mm)
+        sheet = SmallLabel(canvas, production, height=0)
+        sheet.main(sender, p, country, service, reference, created, receipt, track,
+                   gross, fee, postpaid, legacy, missing)
+        for top in (7.2, 57.8):
+            sheet.slip(top, created, track, sender, country, gross, fee, p.recipient)
+        sheet.side_stub(date, time[:5], track, sender, p.recipient, country, gross, fee)
+        canvas.showPage()
+        return
+    if label_format == "label_printer":
         sheet = Sheet(canvas, production, height=LABEL_SIZE[1])
         sheet.thermal(sender, p, country, service, reference, created, receipt, track,
                       gross, fee, postpaid, legacy, missing)

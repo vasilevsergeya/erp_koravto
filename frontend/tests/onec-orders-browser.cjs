@@ -379,8 +379,10 @@ async function run() {
     assert.ok(await radio("Sample 상품견본").isChecked());
     assert.ok(await radio("EMS").isChecked());
     const printer = "Label Printer · 4 × 6″";
+    const smallLabel = "EMS Small Label";
     assert.ok(await radio("A4").isChecked());
-    await radio(printer).check();
+    await radio(smallLabel).check();
+    await dialog.getByText(/Длинный бланк с перфорацией/).waitFor();
     assert.equal(await exportFlag.isChecked(), false);
     await radio("EMS Premium").check();
     await dialog.getByText(/Вы оформляете EMS Premium/).waitFor();
@@ -407,6 +409,10 @@ async function run() {
     assert.ok(await labels.getByRole("radio", {name: printer}).isChecked());
     assert.equal(await pdfLink("Бланк EMS · Label Printer").getAttribute("href"),
       labelUrl + "&label_format=label_printer");
+    assert.equal(await pdfLink("PDF с инвойсом").getAttribute("href"), "/api/ems/documents/first/pdf");
+    await labels.getByRole("radio", {name: smallLabel, exact:true}).check();
+    assert.equal(await pdfLink("Бланк · EMS Small Label").getAttribute("href"),
+      labelUrl + "&label_format=small_label");
     assert.equal(await pdfLink("PDF с инвойсом").getAttribute("href"), "/api/ems/documents/first/pdf");
     await labels.getByRole("radio", {name: "A4", exact: true}).check();
     await text("Бланк EMS · A4").waitFor();
@@ -449,6 +455,10 @@ async function run() {
     assert.equal(await text("Бланк EMS · Label Printer").count(), 2);
     assert.equal(await pdfLink("Бланк EMS · Label Printer").last().getAttribute("href"),
       labelUrl + "&label_format=label_printer");
+    await labels.getByRole("radio", {name: smallLabel, exact:true}).check();
+    assert.equal(await pdfLink("Бланк · EMS Small Label").count(), 2);
+    assert.equal(await pdfLink("Бланк · EMS Small Label").last().getAttribute("href"),
+      labelUrl + "&label_format=small_label");
     assert.equal(submissions.length, 3);
     assert.equal(await text("Трек в 1С").count(), 1);
     const history = page.locator(".ems-doc");

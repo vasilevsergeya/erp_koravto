@@ -24,6 +24,7 @@ from app.core.settings import direct_secret, put_setting
 from app.ems import hs_codes, invoices, koreapost, money, regions, registration_mode, valuation
 from app.ems.documents import render
 from app.ems.hs_codes import rejected_hs
+from app.ems.label import LabelFormat
 from app.ems.parcel import Address, Input, Line, Parcel, Sender, ShippingOptions, errors
 from app.ems.tracking import check_replacement, confirmed_track, sync_tracking
 from app.models import AuditEvent, EmsDocument, now, uid
@@ -288,7 +289,7 @@ def saved_parcel(data):
     return Parcel.model_validate(values)
 
 
-def render_record(record, *, label_only: bool = False, label_printer: bool = False):
+def render_record(record, *, label_only: bool = False, label_format: LabelFormat = "a4"):
     data = decrypt(record.snapshot, record.id)
     # The international label uses Latin text. Prefer the sales order when the
     # internal invoice prefix cannot be printed, keeping both IDs in the snapshot.
@@ -307,7 +308,7 @@ def render_record(record, *, label_only: bool = False, label_printer: bool = Fal
         stamp,
         record.receipt,
         label_only=label_only,
-        label_printer=label_printer,
+        label_format=label_format,
         show_product_ids=data.get("product_ids", False),
         legacy_hs=None if data.get("itemized") else data["parcel"].get("hs_code", "8708999000"),
         production=getattr(record, "mode", "preview") == "production",
@@ -606,11 +607,10 @@ def retry_storage(ident: UUID, db: DB, user=Depends(writer)):
 @router.get("/documents/{ident}/pdf")
 def pdf(
     ident: UUID, db: DB, user=Depends(writer), label_only: bool = False,
-    label_format: Literal["a4", "label_printer"] = "a4",
+    label_format: LabelFormat = "a4",
 ):
-    label_printer = label_format == "label_printer"
-    if label_printer and not label_only:
-        raise HTTPException(422, "Для Label Printer выберите печать отдельного бланка EMS.")
+    if label_format != "a4" and not label_only:
+        raise HTTPException(422, "Для выбранного формата откройте отдельный бланк EMS.")
     record = db.get(EmsDocument, str(ident))
     if not record or record.state not in ("ready", "saving"):
         raise HTTPException(404, "Документ недоступен.")
@@ -618,7 +618,7 @@ def pdf(
     db.commit()
     if label_only:
         # Keep archived PDFs immutable. Even old snapshots can use the current form.
-        content = render_record(record, label_only=True, label_printer=label_printer)
+        content = render_record(record, label_only=True, label_format=label_format)
     elif record.state == "ready":
         try:
             if record.storage_key != storage_key(record):
@@ -634,7 +634,8 @@ def pdf(
             content = render_record(record)
     else:
         content = render_record(record)
-    form = "LABEL-PRINTER-" if label_printer else "LABEL-" if label_only else ""
+    prefixes = {"a4": "LABEL-", "label_printer": "LABEL-PRINTER-", "small_label": "SMALL-LABEL-"}
+    form = prefixes[label_format] if label_only else ""
     mark = "" if record.mode == "production" else "TEST-"
     return Response(
         content,

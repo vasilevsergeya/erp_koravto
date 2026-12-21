@@ -117,7 +117,12 @@ const states: Record<string, string> = {
 };
 type IssueMode = Config["mode"];
 type Request = { mode: IssueMode; previous?: Doc };
-type LabelFormat = "a4" | "label_printer";
+const labelButtons = {
+  a4: "Бланк EMS · A4",
+  label_printer: "Бланк EMS · Label Printer",
+  small_label: "Бланк · EMS Small Label",
+};
+type LabelFormat = keyof typeof labelButtons;
 
 function LabelFormatPicker({ value, onChange }: {
   value: LabelFormat;
@@ -125,14 +130,21 @@ function LabelFormatPicker({ value, onChange }: {
 }) {
   return (
     <Radio.Group label="Формат квитанции" value={value}
-      onChange={(v) => onChange(v === "label_printer" ? v : "a4")}>
-      <Group mt={8} gap="xl">
+      onChange={(v) => onChange(v === "label_printer" || v === "small_label" ? v : "a4")}>
+      <Group mt={8} gap="md">
         <Radio value="a4" label="A4" />
         <Radio value="label_printer" label="Label Printer · 4 × 6″" />
+        <Radio value="small_label" label="EMS Small Label" />
       </Group>
       {value === "label_printer" && (
         <Text size="xs" mt={6}>
           Этикетка 101,6 × 152,4 мм. Печатайте в масштабе 100 %. PDF с инвойсом останется на A4.
+        </Text>
+      )}
+      {value === "small_label" && (
+        <Text size="xs" mt={6}>
+          Длинный бланк с перфорацией 107,1 × 271,2 мм. Печатайте в масштабе 100 % без подгонки.
+          Сначала проверьте совмещение на одном бланке.
         </Text>
       )}
     </Radio.Group>
@@ -896,10 +908,10 @@ export function Ems({ admin, invoiceId, editHs }: {
                       rel="noopener noreferrer"
                       href={
                         endpoint + "/documents/" + d.id + "/pdf?label_only=true" +
-                        (labelFormat === "label_printer" ? "&label_format=label_printer" : "")
+                        (labelFormat === "a4" ? "" : "&label_format=" + labelFormat)
                       }
                     >
-                      Бланк EMS · {labelFormat === "label_printer" ? "Label Printer" : "A4"}
+                      {labelButtons[labelFormat]}
                     </Button>
                     <Button
                       size="xs"
