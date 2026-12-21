@@ -88,7 +88,8 @@ async function run() {
           return send(fedexDocs[0]);
         }
         if (p.endsWith("/documents")) return send(fedexDocs);
-        return send({ ...sample, carrier: "FedEx", current_tracking: fedexDocs[0]?.tracking || "",
+        return send({ ...sample, carrier: "EMS Premium", carrier_mismatch: true,
+          current_tracking: fedexDocs[0]?.tracking || "",
           valuation: nonDollar([1000]),
           services: {INTERNATIONAL_ECONOMY: "FedEx International Economy"}, revision: "sample",
           sender: {name: "Test Sender", city: "Seoul", phone: "123456789"}, blocked: [],
@@ -149,7 +150,8 @@ async function run() {
             number: rows[25].number, printable: true, created: new Date().toISOString() });
           return send(documents[0]);
         }
-        return send({ ...rows[25], current_tracking: rows[25].tracking || "",
+        return send({ ...rows[25], carrier: "FedEx", carrier_mismatch: true,
+          current_tracking: rows[25].tracking || "",
           valuation: !documents.length && !rows[25].tracking ? nonDollar(lines.map(l => l.cents)) : undefined,
           sender: {}, blocked: [], issues: [], revision: "sample", region_source: "geonames",
           parcel: { recipient, gross: 1500, country: "AU", items: lines, service: "31", tax_id: "" } });
@@ -225,6 +227,7 @@ async function run() {
     await button("Сформировать FedEx").click();
     const fedexRegister = button("Оформить FedEx с трек-номером");
     await fedexRegister.waitFor();
+    await page.getByText(/В 1С указан перевозчик «EMS Premium». Вы оформляете FedEx/).waitFor();
     await page.getByText(/Посылка легче на 30 г/).waitFor();
     assert.ok(await fedexRegister.isDisabled());
     for (const [i, duties, mode] of [[0,"DDP","ETD"], [1,"DDU","MANUAL"]]) {
@@ -244,6 +247,7 @@ async function run() {
       assert.equal(await page.locator(".ems-lines tfoot td").last().innerText(), i ? "10.00 USD" : "0.10 USD");
       await (i ? button("Перевыпустить квитанцию FedEx") : fedexRegister).click();
       const request = button("Получить трек FedEx");
+      await page.getByRole("dialog", { name: /квитанции FedEx/ }).getByText(/Вы оформляете FedEx/).waitFor();
       assert.ok(await request.isDisabled());
       await page.getByLabel("Услуга FedEx").selectOption("INTERNATIONAL_ECONOMY");
       await page.getByRole("radio", {name: new RegExp(duties)}).check();
@@ -279,6 +283,8 @@ async function run() {
     assert.ok(emsCalls.includes("/api/ems/invoices/" + rows[25].id));
     assert.ok(emsCalls.filter(x => x.includes("/documents")).every(x => x.endsWith("?invoice_id=" + rows[25].id)));
     await text("Рабочий режим").waitFor();
+    await page.getByText(/В 1С указан перевозчик «FedEx». Вы оформляете EMS/).waitFor();
+    assert.equal(await text("Оформление недоступно").count(), 0);
     assert.equal(await button("Предпросмотр PDF").count(), 0);
     const register = button("Оформить EMS с трек-номером");
     const code = page.getByLabel("HS-код позиции 5", {exact: true});
@@ -337,6 +343,8 @@ async function run() {
     assert.ok(await radio("EMS").isChecked());
     assert.equal(await exportFlag.isChecked(), false);
     await radio("EMS Premium").check();
+    await dialog.getByText(/Вы оформляете EMS Premium/).waitFor();
+    assert.ok(await button("Зарегистрировать в Korea Post").isEnabled());
     await dialog.getByText("Отмена").click();
     assert.equal(submissions.length, 0);
     await register.click();

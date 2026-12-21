@@ -7,7 +7,7 @@ import { FileText, PackageCheck, RefreshCw } from "lucide-react";
 import { api } from "./api";
 import {
   AddressFields, checkGoods, countryText, InvoiceLines, shippingItems, usd, type Address, type Line, type Sender,
-  AmountSummary, type AmountMode, type Valuation,
+  AmountSummary, CarrierWarning, type AmountMode, type Valuation,
 } from "./ShippingFields";
 import "./ems.css";
 
@@ -18,6 +18,7 @@ type Parcel = {
 type Order = {
   valuation?: Valuation;
   id: string; number: string; channel: string; carrier: string; revision: string;
+  carrier_mismatch: boolean;
   sender: Sender; parcel: Parcel; suggested: boolean; blocked: string[];
   services: Record<string, string>; current_tracking: string;
 };
@@ -49,6 +50,7 @@ function Confirm({ order, parcel, previous, close, issue, amountMode }: {
         <br />1 место · {parcel.gross} г · {parcel.items.length} поз. · {usd(parcel.items.reduce((v, i) => v + i.cents, 0))}
       </Text>
       <AmountSummary info={order.valuation} mode={amountMode} />
+      <CarrierWarning invoice={order} service="FedEx" />
       <NativeSelect label="Услуга FedEx" value={service} onChange={e => setService(e.currentTarget.value)}
         data={[{ value: "", label: "Выберите услугу" },
           ...Object.entries(order.services).map(([value, label]) => ({ value, label }))]} />
@@ -207,6 +209,7 @@ export function Fedex({ id }: { id: string }) {
           valuation={o.valuation} mode={edits?.amountMode}
           choose={(mode, lines) => update({ items: lines }, mode)}
           editLine={(index, patch) => update({items: p.items.map((row, i) => i === index ? {...row, ...patch} : row)})} />
+        <CarrierWarning invoice={o} service="FedEx" />
         {o.blocked.length > 0 && <Alert color="orange" mb="sm">{o.blocked.join(" ")}</Alert>}
         {previous && (previous.state === "saving" || previous.onec_sync === "pending") &&
           <p>Перевыпуск будет доступен после сохранения PDF в S3 и завершения записи трека в 1С.</p>}

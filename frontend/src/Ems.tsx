@@ -22,7 +22,7 @@ import { api } from "./api";
 import { EmsFee, type PostalFee } from "./EmsFee";
 import {
   AddressFields, checkGoods, countryName, countryText, InvoiceLines, shippingItems, usd,
-  AmountSummary, type Address, type AmountMode, type Line, type Sender, type Valuation,
+  AmountSummary, CarrierWarning, type Address, type AmountMode, type Line, type Sender, type Valuation,
 } from "./ShippingFields";
 import "./ems.css";
 
@@ -59,6 +59,7 @@ type Invoice = {
   channel: string;
   date: string;
   carrier: string;
+  carrier_mismatch: boolean;
   demo: boolean;
   blocked: string[];
   current_tracking?: string;
@@ -162,6 +163,7 @@ function ShippingDialog({ request, invoice, close, submit }: {
             <Radio value="32" label="EMS Premium" />
           </Group>
         </Radio.Group>
+        <CarrierWarning invoice={invoice} service={service === "32" ? "EMS Premium" : "EMS"} />
         <Text size="sm">
           В комплекте бланк EMS и Commercial Invoice. В инвойс и заявку Korea Post попадут
           все позиции ({invoice.parcel.items.length}) на сумму {usd(invoice.parcel.items.reduce((v, i) => v + i.cents, 0))}.
@@ -748,6 +750,8 @@ export function Ems({ admin, invoiceId, editHs }: {
                 </p>
               )}
               {invoice.demo && !live && <p>Для теста API оставьте вымышленные данные без правок.</p>}
+              <CarrierWarning invoice={invoice}
+                service={(registered?.options?.service ?? p.service) === "32" ? "EMS Premium" : "EMS"} />
               {invoice.blocked.length > 0 && (
                 <Alert color="orange" title="Оформление недоступно">
                   {invoice.blocked.join(" ")}

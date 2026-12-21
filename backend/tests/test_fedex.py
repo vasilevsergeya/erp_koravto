@@ -240,6 +240,28 @@ def test_recover_storage_and_tracking_without_creation(case, monkeypatch):
     case.provider.assert_called_once()
 
 
+def test_different_carrier_only_warns_and_sync_waits_for_upgrade(case, monkeypatch):
+    case.inv.carrier = "EMS Premium"
+    check = Mock(return_value=False)
+    monkeypatch.setattr(tracking, "check_replacement", check)
+    form = case.client.get(case.url.removesuffix("/documents")).json()
+    assert form["carrier_mismatch"] and not form["blocked"]
+    for field in ("closed", "returns"):
+        setattr(case.inv, field, True)
+        assert case.client.post(case.url, json=case.body()).status_code == 422
+        setattr(case.inv, field, False)
+    case.provider.assert_not_called()
+    doc = case.client.post(case.url, json=case.body()).json()
+    assert doc["state"] == "ready" and doc["onec_sync"] == "pending"
+    assert check.call_args.kwargs["carrier_mismatch"] is True
+    case.write.assert_not_called()
+    check.return_value = True
+    url = "/api/fedex/documents/" + doc["id"] + "/sync-tracking"
+    assert case.client.post(url).json()["onec_sync"] == "synced"
+    assert case.write.call_args.args[3] == TRACK
+    case.provider.assert_called_once()
+
+
 def test_onec_wire_contract():
     ident = str(uuid4())
     with patch("app.ems.tracking.httpx.Client") as http:

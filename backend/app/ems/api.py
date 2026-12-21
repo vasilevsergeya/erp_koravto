@@ -194,6 +194,7 @@ def order(db, ident):
             number="DEMO-EMS",
             channel="",
             carrier="EMS",
+            carrier_mismatch=False,
             date="",
             sender=sender,
             parcel=p,
@@ -207,8 +208,6 @@ def order(db, ident):
         blocked.append("Накладная в 1С закрыта.")
     if inv.returns:
         blocked.append("В 1С есть возвраты. Проверьте состав отправки.")
-    if inv.carrier and not re.search(r"ems|korea\s*post", inv.carrier, re.I):
-        blocked.append("В 1С выбран другой перевозчик.")
     # Keep a track separate from hard blocks. Only an explicit replacement may use it.
     tracking = inv.tracking.strip()
     return dict(
@@ -216,6 +215,7 @@ def order(db, ident):
         current_tracking=tracking,
         channel=inv.channel,
         carrier=inv.carrier,
+        carrier_mismatch=invoices.carrier_mismatch(inv.carrier),
         date=inv.date,
         sender=settings(db).sender,
         parcel=p,
@@ -394,6 +394,8 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         itemized=True, product_ids=True, number=source["number"],
         sender=sender.model_dump(), parcel=p.model_dump()
     )
+    if production and source.get("carrier_mismatch"):
+        data["carrier_mismatch"] = True
     if body.amount_mode:
         data.update(valuation=source["valuation"], amount_mode=body.amount_mode)
     record_id = uid()

@@ -26,8 +26,10 @@ def confirmed_track(receipt: dict) -> str:
     return track if any(valid_track(s, track, production=True) for s in ("31", "32")) else ""
 
 
-def check_replacement(db, *, mismatch: bool = False, fedex: bool = False) -> bool:
-    """Check capabilities before requesting another real pickup."""
+def check_replacement(
+    db, *, mismatch: bool = False, fedex: bool = False, carrier_mismatch: bool = False,
+) -> bool:
+    """Check 1C capabilities. Carrier support is checked only after issuance."""
     (base, username, password), _ = connection_settings(db)
     db.commit()
     if not all((base, username, password)):
@@ -46,6 +48,7 @@ def check_replacement(db, *, mismatch: bool = False, fedex: bool = False) -> boo
             and obj.get("ems_tracking_write") is True
             and obj.get("ems_tracking_replace") is True
             and (not mismatch or obj.get("ems_tracking_mismatch") is True)
+            and (not carrier_mismatch or obj.get("carrier_independent_tracking") is True)
         )
     except (OneCError, httpx.HTTPError, ValueError):
         return False
@@ -112,7 +115,11 @@ def sync_tracking(db, record, actor=None):
     db.commit()  # No pooled connection held during the request to 1C.
     previous = snapshot.get("previous_tracking", "")
     args = (connection, invoice_id, snapshot["number"], track)
-    if previous and snapshot.get("confirm_mismatch") is True:
+    # Older extensions reject other carriers with the same 409 as a closed
+    # invoice. Keep this track pending for the normal retry after the upgrade.
+    if snapshot.get("carrier_mismatch") and not check_replacement(db, carrier_mismatch=True):
+        status = "pending"
+    elif previous and snapshot.get("confirm_mismatch") is True:
         status = write_tracking(*args, previous, mismatch=True)
     elif previous:
         status = write_tracking(*args, previous)

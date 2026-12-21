@@ -37,9 +37,8 @@ def source(db, ident):
     blocked = []
     if inv.closed or inv.returns:
         blocked.append("Накладная закрыта или есть возвраты. Проверьте заказ в 1С.")
-    if inv.carrier and not re.search(r"fed\s*ex", inv.carrier, re.I):
-        blocked.append("В 1С выбран другой перевозчик.")
     result = dict(number=inv.number, channel=inv.channel, carrier=inv.carrier,
+                  carrier_mismatch=invoices.carrier_mismatch(inv.carrier, fedex=True),
                   current_tracking=inv.tracking.strip(), sender=sender, blocked=blocked,
                   parcel=p.model_dump(include=set(Package.model_fields)))
     if amounts:
@@ -135,6 +134,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         raise HTTPException(409, "Сверьте трек 1С с историей ERP и подтвердите расхождение.")
     snapshot = dict(
         number=info["number"], current_tracking=current, confirm_mismatch=body.confirm_mismatch,
+        carrier_mismatch=info["carrier_mismatch"],
         sender=sender.model_dump(), parcel=p.model_dump(), stamp=request["shipDateStamp"],
     )
     if body.amount_mode:

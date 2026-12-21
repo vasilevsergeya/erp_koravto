@@ -991,6 +991,63 @@ def test_postal_fee_and_rounding(monkeypatch):
         assert money.amounts({"fee": bad}) == {}
 
 
+@pytest.mark.parametrize("carrier,ems,fedex", [
+    ("", False, False), ("  ", False, False), ("Fed ex", True, False),
+    ("FEDEX Express", True, False), ("EMS Premium", False, True),
+    ("Korea Post", False, True), ("Other", True, True),
+])
+def test_carrier_warnings(carrier, ems, fedex):
+    assert invoices.carrier_mismatch(carrier) is ems
+    assert invoices.carrier_mismatch(carrier, fedex=True) is fedex
+
+
+@pytest.mark.parametrize("service,track", [("31", "EG000000019KR"), ("32", "UP000000019KR")])
+def test_issue_ems_with_another_carrier_then_sync_after_upgrade(monkeypatch, service, track):
+    engine = create_engine("sqlite://")
+    for table in (User, Setting, AuditEvent, EmsDocument):
+        table.__table__.create(engine)
+    monkeypatch.setenv("EMS_PRODUCTION", "1")
+    sender, parcel = api.example()
+    inv = SimpleNamespace(number="INV", channel="TEST", tracking="", carrier="Fedex",
+                          currency="840", closed=False, returns=False, date="2026-01-01")
+    cfg = api.Settings(sender=sender, credentials=koreapost.Credentials(
+        key="test", customer="0011223344", security="0123456789ABCDEF", approval="TEST"
+    ))
+    s3 = S3()
+    s3.blocked = False
+    ident, user = uuid4(), SimpleNamespace(id=str(uuid4()))
+    with (
+        sessionmaker(bind=engine, expire_on_commit=False)() as db,
+        patch.object(invoices, "load", return_value=(inv, parcel)),
+        patch.object(api, "settings", return_value=cfg),
+        patch.object(api, "s3_client", return_value=s3),
+        patch.object(api, "bucket", return_value="test"),
+        patch.object(money, "delivery_rate", return_value=""),
+        patch.object(koreapost, "apply_production", return_value={
+            "tracking": track, "prcpaymethcd": "12",
+        }) as send,
+        patch.object(tracking, "connection_settings", return_value=(("url", "u", "p"), None)),
+        patch.object(tracking, "check_replacement", return_value=False) as support,
+        patch.object(tracking, "write_tracking", return_value="synced") as write,
+    ):
+        inv.closed = inv.returns = True
+        assert len(api.order(db, ident)["blocked"]) == 2
+        inv.closed = inv.returns = False
+        form = api.invoice(ident, db, user)
+        assert form["carrier_mismatch"] and not form["blocked"]
+        request = api.Issue(mode="production", revision=form["revision"], confirm=True,
+                            parcel=parcel.model_copy(update={"service": service}))
+        doc = api.issue(ident, request, db, user)
+        assert doc["state"] == "ready" and doc["onec_sync"] == "pending"
+        assert send.call_args.args[1].service == service
+        support.assert_called_once_with(db, carrier_mismatch=True)
+        write.assert_not_called()
+        support.return_value = True
+        assert api.retry_tracking(doc["id"], db, user)["onec_sync"] == "synced"
+        write.assert_called_once_with(("url", "u", "p"), str(ident), "INV", track)
+        send.assert_called_once()
+
+
 def test_onec_replacement_contract(monkeypatch):
     import json
 
@@ -1014,6 +1071,9 @@ def test_onec_replacement_contract(monkeypatch):
     assert not tracking.check_replacement(db)
     flags["ems_tracking_replace"] = True
     assert tracking.check_replacement(db)
+    assert not tracking.check_replacement(db, carrier_mismatch=True)
+    flags["carrier_independent_tracking"] = True
+    assert tracking.check_replacement(db, carrier_mismatch=True)
     assert tracking.write_tracking(conn, ident, "INV", new, old) == "synced"
     assert not tracking.check_replacement(db, mismatch=True)
     flags["ems_tracking_mismatch"] = True

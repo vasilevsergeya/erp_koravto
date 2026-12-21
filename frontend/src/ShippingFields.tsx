@@ -47,6 +47,17 @@ export type Valuation = {
 const sumUsd = (amounts: number[]) => usd(amounts.reduce((sum, value) => sum + value, 0));
 const rateDate = (day?: string) => day?.split("-").reverse().join(".");
 
+export function CarrierWarning({ invoice, service }: {
+  invoice: { carrier: string; carrier_mismatch: boolean };
+  service: "EMS" | "EMS Premium" | "FedEx";
+}) {
+  if (!invoice.carrier_mismatch) return null;
+  return <Alert color="orange" my="xs">
+    В 1С указан перевозчик «{invoice.carrier}». Вы оформляете {service}.
+    {" "}Можно продолжить. Перевозчик в накладной не изменится.
+  </Alert>;
+}
+
 export function AmountSummary({ info, mode }: { info?: Valuation; mode?: AmountMode }) {
   if (!info || !mode) return null;
   return <Alert color="blue">

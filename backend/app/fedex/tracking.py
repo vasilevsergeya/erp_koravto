@@ -23,7 +23,9 @@ def sync(db, doc, actor=None):
     connection, _ = connection_settings(db)
     db.commit()
     status = "pending"
-    if check_replacement(db, mismatch=mismatch, fedex=True):
+    if check_replacement(
+        db, mismatch=mismatch, fedex=True, carrier_mismatch=source.get("carrier_mismatch", False),
+    ):
         status = write_tracking(
             connection, doc.invoice_id, source["number"], doc.tracking,
             previous, mismatch=mismatch, fedex=True,

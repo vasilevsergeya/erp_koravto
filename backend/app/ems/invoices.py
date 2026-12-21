@@ -159,6 +159,13 @@ def invoice_line(row, catalog, *, amount_in_usd=True):
     )
 
 
+def carrier_mismatch(carrier: str, *, fedex: bool = False) -> bool:
+    """The invoice carrier is advisory. EMS and Premium share Korea Post."""
+    name = carrier.strip()
+    pattern = r"fed\s*ex" if fedex else r"ems|korea\s*post"
+    return bool(name) and not re.search(pattern, name, re.I)
+
+
 def load(db, ident):
     inv = request(db, ident=ident)
     if any(line.qty <= 0 or line.qty != int(line.qty) or line.amount < 0 for line in inv.items):
