@@ -592,3 +592,23 @@
   font-weight: 600;
   overflow-wrap: anywhere;
 }
+.pr-mobs {
+  min-width: 0;
+  margin: 0;
+  padding: 8px 12px 10px;
+  border: 1px solid #dce5ed;
+  border-radius: 9px;
+}
+.pr-mobs legend {
+  font-weight: 600;
+}
+.pr-mobs label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  cursor: pointer;
+  padding: 4px 8px 6px 0;
+}
+.pr-mobs input {
+  margin: 0;
+}

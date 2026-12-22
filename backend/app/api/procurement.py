@@ -1,9 +1,12 @@
 """Supplier requests. Commit allocations before notifying 1C of complete orders."""
 
 import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import date
+from itertools import batched
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -37,6 +40,7 @@ router = APIRouter(prefix="/api/procurement", dependencies=[Depends(order_reader
 User = Annotated[object, Depends(current_user)]
 Qty = Annotated[int, Field(strict=True, ge=0, le=100000000)]
 Label = Annotated[str, Field(min_length=1, max_length=120)]
+MOBS_BRANDS = ("Hyundai", "Kia")
 
 
 class Form(BaseModel):
@@ -54,6 +58,7 @@ class Supplier(Form):
     method: str = ""
     pay: str = ""
     brand: str = ""
+    mobs_brands: list[Literal["Hyundai", "Kia"]] | None = Field(default=None, max_length=2)
     payments: int = Field(default=0, ge=0, le=10**12)
     invoices: int = Field(default=0, ge=0, le=10**12)
     refunds: int = Field(default=0, ge=0, le=10**12)
@@ -156,7 +161,7 @@ def refresh_suppliers(db: DB, response: Response):
             """),
             {
                 "batch": json.dumps([{"id": str(v.id), "name": v.label} for v in current.values()]),
-                "defaults": Supplier(name="_").model_dump_json(exclude={"version", "name"}),
+                "defaults": Supplier(name="_").model_dump_json(exclude={"version", "name"}, exclude_none=True),
             },
         )
     result = suppliers(db)
@@ -168,24 +173,41 @@ def refresh_suppliers(db: DB, response: Response):
     return result
 
 
+def mobs_codes(types):
+    return {t.code for t in types if t.code and (t.name.upper() == "MOBS" or t.code.upper() == "MOBS")}
+
+
 @router.post("/suppliers")
 def save_supplier(body: Supplier, db: DB, supplier_id: int | None = None):
-    params = dict(name=body.name, details=body.model_dump_json(exclude={"version", "name"}))
+    details = body.model_dump(exclude={"version", "name"}, exclude_none=True)
+    if body.mobs_brands is not None:
+        if supplier_id is None:
+            raise HTTPException(422, "Марки MOBS можно указать только для поставщика из 1С.")
+        # Reading the directory releases the DB connection. Do it before locking the row.
+        directory = fetch_suppliers(db)
+        details["mobs_brands"] = [brand for brand in MOBS_BRANDS if brand in body.mobs_brands]
     try:
         if supplier_id is None:
             result = one(
                 db,
                 """INSERT INTO supply_supplier (name,details)
                 VALUES (:name,CAST(:details AS jsonb)) RETURNING id""",
-                **params,
+                name=body.name, details=json.dumps(details),
             )
         else:
             old = one(
                 db,
-                "SELECT version,onec_id,name FROM supply_supplier WHERE id=:id FOR UPDATE",
+                "SELECT version,onec_id,name,details FROM supply_supplier WHERE id=:id FOR UPDATE",
                 id=supplier_id,
             )
             check_version(old, body.version)
+            if body.mobs_brands is not None:
+                entry = directory.get(old["onec_id"])
+                if not entry or not mobs_codes(entry.product_types or []):
+                    raise HTTPException(409, "У поставщика нет типа MOBS. Обновите список поставщиков.")
+            elif "mobs_brands" in old["details"]:
+                # Legacy clients and forms opened while 1C is offline omit the checkboxes.
+                details["mobs_brands"] = old["details"]["mobs_brands"]
             if old["onec_id"]:
                 if body.name != old["name"][:120].strip() or body.phone or body.address or body.contact:
                     raise HTTPException(409, "Название и контакты поставщика изменяются в 1С.")
@@ -194,7 +216,7 @@ def save_supplier(body: Supplier, db: DB, supplier_id: int | None = None):
                 """UPDATE supply_supplier SET name=:name, details=CAST(:details AS jsonb),
                 version=version+1 WHERE id=:id RETURNING id""",
                 id=supplier_id,
-                **params,
+                name=body.name, details=json.dumps(details),
             )
         db.commit()
         return result
@@ -213,11 +235,57 @@ def read_order(db, invoice):
     return order
 
 
-def supplier_types(db, supplier_id):
-    supplier = one(db, "SELECT onec_id FROM supply_supplier WHERE id=:id", id=supplier_id)
+@dataclass(frozen=True)
+class SupplierTypes:
+    codes: set[str]
+    mobs: frozenset[str] = frozenset()
+    brands: tuple[str, ...] = MOBS_BRANDS
+
+    def is_mobs(self, line):
+        return line["type_code"] in self.mobs or line["kind"] == "MOBS"
+
+    def allows(self, line, matches):
+        return line["type_code"] in self.codes and (
+            not self.is_mobs(line) or line["part"] in matches
+        )
+
+    def matching_parts(self, lines):
+        """Read the same article/model links as the catalog, once per batch of distinct parts."""
+        if not self.brands:
+            return set()
+        parts = {
+            line["part"] for line in lines
+            if line["type_code"] in self.codes and self.is_mobs(line)
+        }
+        matches = set()
+        if not parts:
+            return matches
+        try:
+            with closing(nomenclature.connection()) as conn:
+                for batch in batched(parts, 500):
+                    rows = conn.execute(
+                        f"""SELECT DISTINCT am.part_number
+                        FROM article_models am JOIN models m ON m.id=am.model_id
+                        WHERE am.nomenclature_type='MOBS'
+                          AND am.part_number IN ({','.join('?' for _ in batch)})
+                          AND trim(m.brand) COLLATE NOCASE IN ({','.join('?' for _ in self.brands)})""",
+                        (*batch, *self.brands),
+                    )
+                    matches.update(row[0].upper() for row in rows)
+        except sqlite3.Error:
+            raise HTTPException(503, "Не удалось проверить совместимые машины MOBS. Повторите подбор.") from None
+        return matches
+
+
+def supplier_types(db, supplier_id, *, lock=False):
+    directory = fetch_suppliers(db)
+    supplier = one(
+        db, "SELECT onec_id,details FROM supply_supplier WHERE id=:id" + (" FOR SHARE" if lock else ""),
+        id=supplier_id,
+    )
     if not supplier["onec_id"]:
         raise HTTPException(409, "Для подбора выберите поставщика из 1С.")
-    entry = fetch_suppliers(db).get(supplier["onec_id"])
+    entry = directory.get(supplier["onec_id"])
     if not entry:
         raise HTTPException(409, "Поставщик недоступен в 1С. Обновите список поставщиков.")
     if entry.product_types is None:
@@ -225,7 +293,10 @@ def supplier_types(db, supplier_id):
     codes = {t.code for t in entry.product_types if t.code}
     if not codes:
         raise HTTPException(409, "Заполните «Типы товаров поставщика» в карточке контрагента в 1С.")
-    return codes
+    return SupplierTypes(
+        codes, frozenset(mobs_codes(entry.product_types)),
+        tuple(supplier["details"].get("mobs_brands", MOBS_BRANDS)),
+    )
 
 
 def catalog(lines):
@@ -315,9 +386,9 @@ def _selection_batches(db, status, q, date_from=None, date_to=None):
     return rows
 
 
-def _supplier_lines(lines, history, codes, exclude):
+def _supplier_lines(lines, history, types, matches, exclude):
     for key, line in lines.items():
-        if line["type_code"] not in codes:
+        if not types.allows(line, matches):
             continue
         entries = history.get(key, [])
         if exclude:
@@ -341,7 +412,7 @@ def selection_orders(
     """Filter the union for this supplier before counting or slicing the page."""
     if date_from and date_to and date_from > date_to:
         raise HTTPException(422, "Дата начала позже даты окончания.")
-    codes = supplier_types(db, supplier_id)
+    types = supplier_types(db, supplier_id)
     retry = _reorder_candidates(db, q) if status in {"default", "accepted_reorder", "reorder"} else []
     regular = _selection_batches(db, status, q, date_from, date_to) if status != "reorder" else []
     # Refusals are read by invoice ID outside the paged 1C query. Apply the
@@ -352,20 +423,22 @@ def selection_orders(
         and (not date_to or row.date.date() <= date_to)
     ]
     histories = allocation_histories(db, [row.id for row in candidates])
+    orders = [
+        (order, invoice_lines(order)) for order in candidates
+        if hasattr(order, "items") or order.supply_items
+    ]
+    matches = types.matching_parts(line for _, lines in orders for line in lines.values())
     start = (page - 1) * page_size
     picked = []
     eligible = set()
-    for order in candidates:
+    for order, lines in orders:
         if order.id in eligible:
             continue
         detail = hasattr(order, "items")
-        if not detail and not order.supply_items:
-            continue
-        lines = invoice_lines(order)
         history = histories[order.id]
         if not any(
             row["free"] > 0 and not row["blocked"] and supplier_id not in row["declined"]
-            for row in _supplier_lines(lines, history, codes, exclude)
+            for row in _supplier_lines(lines, history, types, matches, exclude)
         ):
             continue
         progress = summarize(lines, history)
@@ -381,11 +454,12 @@ def selection_orders(
 
 @router.get("/orders/{invoice}")
 def pick_order(invoice: UUID, db: DB, supplier_id: int, exclude: int = 0):
-    codes = supplier_types(db, supplier_id)
+    types = supplier_types(db, supplier_id)
     order = read_order(db, invoice)
     all_items = invoice_lines(order)
     history = allocation_history(db, invoice, 0)
-    items = list(_supplier_lines(all_items, history, codes, exclude))
+    matches = types.matching_parts(all_items.values())
+    items = list(_supplier_lines(all_items, history, types, matches, exclude))
     catalog(items)
     return dict(
         id=invoice,
@@ -408,14 +482,22 @@ def snapshots(db, selections, supplier_id, orders=None):
         orders = {}
     orders.update({key: read_order(db, key) for key in ids})
     result = {key: invoice_lines(orders[key]) for key in ids}
-    codes = supplier_types(db, supplier_id)
+    types = supplier_types(db, supplier_id, lock=True)
+    selected = []
     for selection in selections:
         item = result[selection.invoice].get((selection.part, selection.kind))
-        if not item or item["type_code"] not in codes:
+        if not item or item["type_code"] not in types.codes:
             raise HTTPException(
                 409, f"{selection.part} · {selection.kind} недоступен для этого поставщика. Обновите подбор."
             )
-    catalog(result[s.invoice][s.part, s.kind] for s in selections)
+        selected.append(item)
+    matches = types.matching_parts(selected)
+    for item in selected:
+        if not types.allows(item, matches):
+            raise HTTPException(
+                409, f"{item['part']} · MOBS: нет совпадения с марками поставщика. Обновите подбор."
+            )
+    catalog(selected)
     return result
 
 

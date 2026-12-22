@@ -10,12 +10,14 @@ const invoice = {
   procurement: { status: "Частично распределён", total: 12, free: 6, received: 3, reserved: 1, sent: 2 },
 };
 const [a, b, c, other] = ["AAA", "BBB", "CCC", "DDD"].map((name, i) => ({ code: "0" + i, name }));
-const vendors = [[a, c], [b], [], null, [other]].map((product_types, i) => ({
+const mobs = { code: "07", name: "MOBS" };
+const vendors = [[a, c], [b], [], null, [other], [{ code: "mobs", name: "Mobis" }]].map((product_types, i) => ({
   id: i + 1, version: 1, name: "Vendor " + (i + 1), onec_id: "supplier-" + i,
   onec: { code: String(i + 1), product_types, phones: [], first_name: "", last_name: "", address1: "", notes: "" },
   details: { kind: "Primary", brand: "TEST", payments: 0, credits: 0, invoices: 0, refunds: 0 },
   requests: 0, received_value: 0, unpriced: 0,
 }));
+vendors[5].details.mobs_brands = [];
 const item = ({ name, code }) => ({
   invoice: invoice.id, number: invoice.number, part: "PART-" + name, kind: name,
   type_code: code, name: "Test part", qty: 4, free: 3, reserved: 0, waiting: 0, received: 1,
@@ -27,7 +29,7 @@ async function run() {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.setDefaultTimeout(6000);
   const errors = [], picks = [], saves = [], searches = [], actions = [];
-  const lookups = [];
+  const lookups = [], supplierEdits = [];
   let doc;
   page.on("pageerror", e => errors.push(e.message));
   page.on("dialog", dialog => dialog.accept());
@@ -42,6 +44,15 @@ async function run() {
       if (p.startsWith("/api/auth/")) return send({ id: "test", display_name: "Test", role: "manager", csrf_token: "mock" });
       if (p === "/api/me/language") return send({ language: "en" });
       if (p === "/api/procurement/suppliers/refresh") return send({ items: vendors, defaults: { buyer: "Test", phone: "000" } });
+      if (p === "/api/procurement/suppliers" && request.method() === "POST") {
+        const supplier = vendors[Number(searchParams.get("supplier_id")) - 1];
+        const body = request.postDataJSON();
+        if (!supplier || body.version !== supplier.version) return send({ detail: "Conflict" }, 409);
+        supplierEdits.push(body);
+        supplier.details.mobs_brands = body.mobs_brands;
+        supplier.version++;
+        return send({ id: supplier.id });
+      }
       if (p === "/api/procurement/requests") {
         if (request.method() === "GET") return send([]);
         saves.push(request.postDataJSON());
@@ -113,7 +124,12 @@ async function run() {
         picks.push(id);
         const types = vendors[id - 1]?.onec.product_types || [];
         const lines = [a, b, c].filter(t => types.includes(t)).map(item);
-        return send({ ...invoice, lines, excluded_count: 3 - lines.length });
+        if (types.includes(mobs)) {
+          for (const brand of vendors[id - 1].details.mobs_brands) {
+            lines.push({ ...item(mobs), part: "PART-" + brand });
+          }
+        }
+        return send({ ...invoice, lines, excluded_count: 5 - lines.length });
       }
       return send({ items: [], total: 0, unread: 0 });
     });
@@ -133,20 +149,41 @@ async function run() {
     const modal = page.getByRole("dialog");
     await modal.getByText("Типы номенклатуры").waitFor();
     assert.deepEqual(await modal.locator(".pr-vendor-types li").allTextContents(), ["AAA", "CCC"]);
+    assert.equal(await modal.getByRole("checkbox").count(), 0);
     await modal.getByText("Отмена").click();
     await modal.waitFor({ state: "hidden" });
     vendors[0].onec.product_types = [];
     await types.getByText("Обновить из 1С").click();
     await types.getByText(/Не указаны в 1С/).waitFor();
     assert.equal(await types.locator("li").count(), 0);
-    vendors[0].onec.product_types = [a, c];
+    vendors[0].onec.product_types = [a, c, mobs];
     await types.getByText("Обновить из 1С").click();
-    await types.getByText("CCC", { exact: true }).waitFor();
+    await types.getByText("MOBS (Hyundai, Kia)", { exact: true }).waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
     assert.ok(await types.evaluate(el => el.scrollWidth <= el.clientWidth));
+    const edit = text("Условия закупки в ERP");
+    const hyundai = modal.getByRole("checkbox", { name: "Hyundai" });
+    const kia = modal.getByRole("checkbox", { name: "Kia" });
+    const saveBrands = async expected => {
+      await modal.getByRole("button", { name: "Сохранить" }).click();
+      await modal.waitFor({ state: "hidden" });
+      assert.deepEqual(supplierEdits.at(-1).mobs_brands, expected);
+      assert.equal(supplierEdits.at(-1).brand, "TEST");
+    };
+    await edit.click();
+    assert.ok(await hyundai.isChecked() && await kia.isChecked());
+    await kia.uncheck();
+    await hyundai.uncheck();
+    await saveBrands([]);
+    await types.getByText("MOBS (поставка отключена)").waitFor();
     await page.setViewportSize({ width: 1280, height: 900 });
+    await edit.click();
+    assert.ok(!await hyundai.isChecked() && !await kia.isChecked());
+    await hyundai.check();
+    await saveBrands(["Hyundai"]);
+    await types.getByText("MOBS (Hyundai)").waitFor();
     await text("Новая заявка").click();
-    await visible("Типы товаров · AAA, CCC");
+    await visible("Типы товаров · AAA, CCC, MOBS (Hyundai)");
     const filter = page.getByLabel("Статус заказа в подборе");
     const list = page.locator(".pr-invoices");
     const regular = list.getByRole("button", { name: /Закупка · Частично распределён/ }).first();
@@ -277,8 +314,16 @@ async function run() {
     await visible("PART-AAA");
     await visible("PART-CCC");
     assert.equal(await text("PART-BBB").count(), 0);
+    await visible("PART-Hyundai");
+    assert.equal(await text("PART-Kia").count(), 0);
+    await visible("Скрыто позиций по типу товара или марке автомобиля · 2");
+    vendors[0].details.mobs_brands = ["Kia"];
+    await text("Обновить из 1С").click();
+    await visible("Типы товаров · AAA, CCC, MOBS (Kia)");
+    await visible("PART-Kia");
+    assert.equal(await text("PART-Hyundai").count(), 0);
     await text("Выбрать все позиции").click();
-    await visible("Выбрано · 2");
+    await visible("Выбрано · 3");
     const supplier = page.locator(".pr-fields select").first();
     await text("Далее").click();
     await list.getByText(/INV-007-2/).waitFor();
@@ -301,14 +346,20 @@ async function run() {
     assert.ok(await text("Сохранить черновик").isDisabled());
     await supplier.selectOption("4");
     await page.locator(".pr-type-info").getByText(/обновите расширение/).waitFor();
+    await supplier.selectOption("6");
+    await page.locator(".pr-type-info").getByText(/Поставка MOBS отключена/).waitFor();
+    assert.equal(await page.locator(".pr-invoices").count(), 0);
+    assert.ok(!searches.some(query => query.supplier_id === "6") && !picks.includes(6));
     await supplier.selectOption("5");
     await page.getByText(/нет заказов с доступными позициями/).waitFor();
     assert.equal(await list.locator("button").count(), 0);
     assert.equal(searches.at(-1).supplier_id, "5");
     assert.ok(!searches.some(query => ["3", "4"].includes(query.supplier_id)));
     assert.equal(await text("PART-BBB").count(), 0);
-    vendors[4].onec.product_types = [a];
+    vendors[4].onec.product_types = [a, mobs];
+    vendors[4].details.mobs_brands = [];
     await text("Обновить из 1С").click();
+    await visible("Типы товаров · AAA, MOBS (поставка отключена)");
     await visible("PART-AAA");
     await list.getByText(/INV-007-1/).waitFor();
     assert.equal(await text("PART-BBB").count(), 0);

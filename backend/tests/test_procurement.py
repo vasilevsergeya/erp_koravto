@@ -35,7 +35,7 @@ class SupplyTest(unittest.TestCase):
         rows[0].project = "Shopify"
         rows[0].channel = "#7020"
         with (
-            patch.object(p, "supplier_types", return_value={"A"}),
+            patch.object(p, "supplier_types", return_value=p.SupplierTypes({"A"})),
             patch.object(p, "_reorder_candidates", return_value=[]) as retry,
             patch.object(p, "allocation_histories", side_effect=lambda _, ids: {i: {} for i in ids}),
             patch.object(p.onec_orders, "order_connection"),
@@ -89,7 +89,7 @@ class SupplyTest(unittest.TestCase):
             )
 
         with (
-            patch.object(p, "supplier_types", return_value={"A"}),
+            patch.object(p, "supplier_types", return_value=p.SupplierTypes({"A"})),
             patch.object(p, "_reorder_candidates", return_value=promoted) as candidates,
             patch.object(p, "allocation_histories", return_value=histories),
             patch.object(p.onec_orders, "order_connection"),
@@ -117,7 +117,7 @@ class SupplyTest(unittest.TestCase):
         for day, row in enumerate(rows, start=1):
             row.date = row.date.replace(day=day, hour=23 if day == 3 else 0)
         with (
-            patch.object(p, "supplier_types", return_value={"A"}) as supplier,
+            patch.object(p, "supplier_types", return_value=p.SupplierTypes({"A"})) as supplier,
             patch.object(p, "allocation_histories", side_effect=lambda _, ids: {i: {} for i in ids}),
             patch.object(p, "_reorder_candidates", return_value=[]),
             patch.object(p.onec_orders, "order_connection"),
@@ -162,7 +162,7 @@ class SupplyTest(unittest.TestCase):
         ]:
             histories[rows[i].id]["PART", "A"] = [allocation]
         with (
-            patch.object(p, "supplier_types", return_value={"A", "C"}),
+            patch.object(p, "supplier_types", return_value=p.SupplierTypes({"A", "C"})),
             patch.object(p, "_selection_batches", return_value=rows),
             patch.object(p, "allocation_histories", return_value=histories),
             patch.object(p, "_reorder_candidates", return_value=[]),
@@ -191,7 +191,7 @@ class SupplyTest(unittest.TestCase):
             )
 
         with (
-            patch.object(p, "supplier_types", return_value={"A"}),
+            patch.object(p, "supplier_types", return_value=p.SupplierTypes({"A"})),
             patch.object(p.onec_orders, "order_connection"),
             patch.object(p.onec_orders, "fetch_connected", side_effect=source) as read,
             patch.object(p, "allocation_histories", side_effect=lambda _, ids: {i: {} for i in ids}),
@@ -235,7 +235,7 @@ class SupplyTest(unittest.TestCase):
                 raise HTTPException(404, "Deleted")
             return by_id[invoice]
         with (
-            patch.object(p, "supplier_types", return_value={"1"}),
+            patch.object(p, "supplier_types", return_value=p.SupplierTypes({"1"})),
             patch.object(p, "read_order", side_effect=read),
             patch.object(p, "allocation_histories", return_value=histories),
         ):
@@ -368,7 +368,7 @@ class SupplyTest(unittest.TestCase):
         ])
         db = Mock()
         with (
-            patch.object(p, "one", return_value={"onec_id": vendor}) as record,
+            patch.object(p, "one", return_value={"onec_id": vendor, "details": {}}) as record,
             patch.object(p, "fetch_suppliers", return_value={vendor: entry}) as fetch,
             patch.object(p, "read_order", return_value=order) as read,
             patch.object(p, "catalog"),
