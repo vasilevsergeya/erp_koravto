@@ -80,6 +80,30 @@ class MobsTest(unittest.TestCase):
                 self.assertEqual(result["excluded_count"], 7 - len(expected))
                 self.assertEqual((result["procurement"].total, result["procurement"].free), (7, 7))
 
+    def test_picker_keeps_both_compatible_brands_for_single_brand_supplier(self):
+        queries = []
+
+        def traced_catalog():
+            conn = catalog()
+            conn.executescript("""
+                INSERT INTO models VALUES (4,' KIA '), (5,' hyundai ');
+                INSERT INTO article_models VALUES ('BOTH','MOBS',4), ('BOTH','MOBS',5);
+            """)
+            conn.set_trace_callback(queries.append)
+            return conn
+
+        for brand, part in [("Hyundai", "H"), ("Kia", "K")]:
+            with self.subTest(brand=brand), patch.object(p.nomenclature, "connection", side_effect=traced_catalog):
+                queries.clear()
+                self.details["mobs_brands"] = [brand]
+                result = p.pick_order(self.mixed.id, self.db, 1)
+                rows = {line["part"]: line for line in result["lines"]}
+                self.assertEqual(set(rows), {part, "BOTH", "OEM"})
+                self.assertEqual(rows[part]["mobs_brands"], [brand])
+                self.assertEqual(rows["BOTH"]["mobs_brands"], ["Hyundai", "Kia"])
+                self.assertNotIn("mobs_brands", rows["OEM"])
+                self.assertEqual(sum("article_models" in sql.lower() for sql in queries), 1)
+
     def test_filter_before_pagination_and_count_only_usable_orders(self):
         self.details["mobs_brands"] = ["Hyundai"]
         rows = [invoice("kia", "K"), self.mixed, invoice("reserved", "H", "K"),

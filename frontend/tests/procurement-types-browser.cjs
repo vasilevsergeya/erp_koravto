@@ -30,6 +30,9 @@ async function run() {
   page.setDefaultTimeout(6000);
   const errors = [], picks = [], saves = [], searches = [], actions = [];
   const lookups = [], supplierEdits = [];
+  const extraOrders = [];
+  let releaseError;
+  const pendingOrder = new Promise(resolve => { releaseError = resolve; });
   let doc;
   page.on("pageerror", e => errors.push(e.message));
   page.on("dialog", dialog => dialog.accept());
@@ -126,10 +129,27 @@ async function run() {
         const lines = [a, b, c].filter(t => types.includes(t)).map(item);
         if (types.includes(mobs)) {
           for (const brand of vendors[id - 1].details.mobs_brands) {
-            lines.push({ ...item(mobs), part: "PART-" + brand });
+            lines.push({ ...item(mobs), part: "PART-" + brand, mobs_brands: [brand] });
           }
         }
         return send({ ...invoice, lines, excluded_count: 5 - lines.length });
+      }
+      if (p.startsWith("/api/procurement/orders/test-")) {
+        const id = p.split("/").pop();
+        extraOrders.push(id);
+        if (id === "test-1") {
+          await pendingOrder;
+          return send({ detail: "Подбор временно недоступен" }, 409);
+        }
+        const order = { ...invoice, id, number: "00НФ-100000", client: "Test buyer 0" };
+        const line = { ...item(a), invoice: id, number: order.number };
+        return send({ ...order, excluded_count: 0, lines: [
+          { ...item(mobs), invoice: id, number: order.number, part: "SHARED", mobs_brands: ["Hyundai", "Kia"], reserved: 1, free: 2 },
+          { ...line, part: "REORDER", declined: [2] },
+          { ...line, part: "DECLINED", declined: [1] },
+          { ...line, part: "RESERVED", reserved: 3, free: 0 },
+          { ...line, part: "CLOSED", blocked: "Заказ закрыт" },
+        ] });
       }
       return send({ items: [], total: 0, unread: 0 });
     });
@@ -265,8 +285,53 @@ async function run() {
     await regular.waitFor();
     assert.equal(searches.at(-1).date_to, "2026-01-03");
     assert.equal(saves.length, 0);
+    const selectAll = page.getByRole("button", { name: "Выбрать все", exact: true });
+    const brands = part => page.locator(".pr-part").filter({ has: text(part) }).locator(".pr-part-brands");
+    const asked = part => page.getByLabel("В заявку " + part, { exact: true });
+    assert.equal(await selectAll.count(), 0);
     await list.locator("button[data-reorder]").click();
     await visible("PART-AAA");
+    await regular.click();
+    await visible("SHARED");
+    assert.equal(await brands("PART-Hyundai").innerText(), "Hyundai");
+    assert.equal(await brands("SHARED").innerText(), "Hyundai / Kia");
+    assert.equal(await brands("PART-AAA").count(), 0);
+    assert.equal(await selectAll.count(), 1);
+    assert.equal(await text("Выбрать все позиции").count(), 0);
+    assert.equal(await page.locator("section.pr-card").getByRole("button", { name: "Обновить", exact: true }).count(), 0);
+
+    // A slow or failed third order must not lead to a partial selection.
+    await Promise.all([
+      page.waitForRequest(r => r.url().includes("/api/procurement/orders/test-1?")),
+      list.locator("button").nth(2).click(),
+    ]);
+    assert.ok(await selectAll.isDisabled());
+    releaseError();
+    await visible("Подбор временно недоступен");
+    assert.ok(await selectAll.isDisabled());
+    await page.locator("section.pr-card").filter({ hasText: "Подбор временно недоступен" })
+      .getByRole("button", { name: "Убрать заказ" }).click();
+
+    // Ignore both the mode and the search string, but never pick unopened orders.
+    await text("Выбрано · 0").click();
+    const partSearch = page.getByPlaceholder("Артикул или название в открытых заказах");
+    await partSearch.fill("not-a-match");
+    await selectAll.click();
+    await visible("Выбрано · 5");
+    assert.equal(await partSearch.inputValue(), "");
+    await text("Все позиции").click();
+    for (const [part, qty] of [["PART-AAA", 3], ["PART-CCC", 3], ["PART-Hyundai", 3], ["SHARED", 2], ["REORDER", 3]]) {
+      assert.equal(await asked(part).inputValue(), String(qty), part);
+    }
+    for (const part of ["DECLINED", "RESERVED", "CLOSED"]) {
+      assert.ok(await asked(part).isDisabled(), part);
+      assert.equal(await asked(part).inputValue(), "", part);
+    }
+    assert.deepEqual([...new Set(extraOrders)].sort(), ["test-0", "test-1"]);
+    await text("Очистить подбор").click();
+    await page.locator("section.pr-card").filter({ has: text("SHARED") })
+      .getByRole("button", { name: "Убрать заказ" }).click();
+    await text("SHARED").waitFor({ state: "hidden" });
     await filter.selectOption("reorder");
     await regular.waitFor({ state: "hidden" });
     await list.getByRole("button", { name: /Нужна дозакупка/ }).waitFor();
@@ -321,8 +386,9 @@ async function run() {
     await text("Обновить из 1С").click();
     await visible("Типы товаров · AAA, CCC, MOBS (Kia)");
     await visible("PART-Kia");
+    assert.equal(await brands("PART-Kia").innerText(), "Kia");
     assert.equal(await text("PART-Hyundai").count(), 0);
-    await text("Выбрать все позиции").click();
+    await selectAll.click();
     await visible("Выбрано · 3");
     const supplier = page.locator(".pr-fields select").first();
     await text("Далее").click();
@@ -335,7 +401,7 @@ async function run() {
     await visible("PART-BBB");
     await visible("Выбрано · 0");
     assert.equal(await text("PART-AAA").count(), 0);
-    await text("Выбрать все позиции").click();
+    await selectAll.click();
     await text("Сохранить черновик").click();
     await visible("Проверка сохранения");
     assert.equal(saves[0].supplier_id, 2);
@@ -364,7 +430,7 @@ async function run() {
     await list.getByText(/INV-007-1/).waitFor();
     assert.equal(await text("PART-BBB").count(), 0);
     assert.ok(!picks.includes(3) && !picks.includes(4));
-    await text("Выбрать все позиции").click();
+    await selectAll.click();
     await filter.selectOption("Частично получен");
     await visible("Выбрано · 1");
     await text("Сохранить черновик").click();

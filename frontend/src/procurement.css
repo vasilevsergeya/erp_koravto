@@ -612,3 +612,14 @@
 .pr-mobs input {
   margin: 0;
 }
+.pr-part-brands {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #e6f4f3;
+  color: #08676a;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}

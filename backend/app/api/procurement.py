@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
@@ -250,31 +251,39 @@ class SupplierTypes:
         )
 
     def matching_parts(self, lines):
-        """Read the same article/model links as the catalog, once per batch of distinct parts."""
+        return set(self.matching_brands(lines))
+
+    def matching_brands(self, lines) -> dict[str, list[str]]:
+        """Filter by the supplier but keep every compatible MOBS brand for display."""
         if not self.brands:
-            return set()
+            return {}
         parts = {
             line["part"] for line in lines
             if line["type_code"] in self.codes and self.is_mobs(line)
         }
-        matches = set()
         if not parts:
-            return matches
+            return {}
+        found = defaultdict(set)
+        names = {brand.upper(): brand for brand in MOBS_BRANDS}
         try:
             with closing(nomenclature.connection()) as conn:
                 for batch in batched(parts, 500):
                     rows = conn.execute(
-                        f"""SELECT DISTINCT am.part_number
+                        f"""SELECT DISTINCT am.part_number, upper(trim(m.brand))
                         FROM article_models am JOIN models m ON m.id=am.model_id
                         WHERE am.nomenclature_type='MOBS'
                           AND am.part_number IN ({','.join('?' for _ in batch)})
-                          AND trim(m.brand) COLLATE NOCASE IN ({','.join('?' for _ in self.brands)})""",
-                        (*batch, *self.brands),
+                          AND upper(trim(m.brand)) IN ({','.join('?' for _ in names)})""",
+                        (*batch, *names),
                     )
-                    matches.update(row[0].upper() for row in rows)
+                    for part, brand in rows:
+                        found[part.upper()].add(names[brand])
         except sqlite3.Error:
             raise HTTPException(503, "Не удалось проверить совместимые машины MOBS. Повторите подбор.") from None
-        return matches
+        return {
+            part: [brand for brand in MOBS_BRANDS if brand in brands]
+            for part, brands in found.items() if not brands.isdisjoint(self.brands)
+        }
 
 
 def supplier_types(db, supplier_id, *, lock=False):
@@ -458,8 +467,11 @@ def pick_order(invoice: UUID, db: DB, supplier_id: int, exclude: int = 0):
     order = read_order(db, invoice)
     all_items = invoice_lines(order)
     history = allocation_history(db, invoice, 0)
-    matches = types.matching_parts(all_items.values())
+    matches = types.matching_brands(all_items.values())
     items = list(_supplier_lines(all_items, history, types, matches, exclude))
+    for item in items:
+        if types.is_mobs(item):
+            item["mobs_brands"] = matches[item["part"]]
     catalog(items)
     return dict(
         id=invoice,

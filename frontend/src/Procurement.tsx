@@ -1,6 +1,6 @@
 import { useReloadPosition } from "./reloadPosition";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Loader, Modal, Tooltip } from "@mantine/core";
 import {
   ArrowLeft,
@@ -129,6 +129,7 @@ type RecordRow = Doc &
     unpriced: number;
   };
 type Available = Part & {
+  mobs_brands?: (typeof mobsBrands)[number][];
   qty: number;
   onec: number;
   reserved: number;
@@ -956,6 +957,17 @@ function InvoiceCard({
   );
 }
 
+function blockingReason(line: Available, supplier: number) {
+  return (
+    line.blocked ||
+    (line.declined.includes(supplier)
+      ? "Этот поставщик отказал"
+      : !line.free
+        ? "Нет свободного остатка"
+        : "")
+  );
+}
+
 function Picker({
   doc,
   supplier,
@@ -1006,7 +1018,37 @@ function Picker({
     gcTime: 0,
     retry: false,
   });
+  const exclude = doc?.id || 0;
+  const details = useQueries({
+    queries: (enabled ? opened : []).map((id) => ({
+      queryKey: ["supply", "pick", id, exclude, supplier, mobs],
+      queryFn: () =>
+        api<Order>(
+          root + "/orders/" + id + "?exclude=" + exclude + "&supplier_id=" + supplier,
+        ),
+      retry: false,
+      gcTime: 0,
+      refetchOnWindowFocus: false,
+    })),
+  });
   if (!enabled) return null;
+  // Wait for every open order so the batch never silently skips a failed or pending request.
+  const ready = details.every((result) => result.isSuccess && !result.isFetching);
+  const available = ready
+    ? details.flatMap(({ data }) =>
+        data?.lines.filter((line) => !blockingReason(line, supplier)) ?? [],
+      )
+    : [];
+  const selectAll = () => {
+    if (!available.length) return;
+    const next: SelectionMap = new Map();
+    for (const line of available) {
+      next.set(rowKey(line), { ...line, asked: line.free });
+    }
+    setChosen(next);
+    setQ("");
+    setMode("all");
+  };
   const show = (id: string) =>
     setOpened([id, ...opened.filter((v) => v !== id)]);
   const close = (id: string) => {
@@ -1195,6 +1237,16 @@ function Picker({
             </Button>
           ))}
           <Button
+            type="button"
+            size="xs"
+            variant="light"
+            title="Выбрать весь свободный остаток во всех открытых заказах"
+            disabled={!available.length}
+            onClick={selectAll}
+          >
+            Выбрать все
+          </Button>
+          <Button
             size="xs"
             variant="subtle"
             onClick={() => setChosen(new Map())}
@@ -1203,11 +1255,12 @@ function Picker({
           </Button>
         </div>
       )}
-      {opened.map((id) => (
+      {opened.map((id, index) => (
         <PickOrder
           key={id}
           id={id}
-          exclude={doc?.id || 0}
+          data={details[index].data}
+          error={details[index].error}
           {...{ supplier, mobs, chosen, setChosen, q, mode }}
           close={() => close(id)}
         />
@@ -1217,7 +1270,8 @@ function Picker({
 }
 function PickOrder({
   id,
-  exclude,
+  data,
+  error,
   supplier,
   mobs,
   chosen,
@@ -1227,7 +1281,8 @@ function PickOrder({
   close,
 }: {
   id: string;
-  exclude: number;
+  data?: Order;
+  error: Error | null;
   supplier: number;
   mobs: string;
   chosen: SelectionMap;
@@ -1236,30 +1291,8 @@ function PickOrder({
   mode: string;
   close: () => void;
 }) {
-  const { data, error, refetch } = useQuery({
-    queryKey: ["supply", "pick", id, exclude, supplier, mobs],
-    queryFn: () =>
-      api<Order>(
-        root +
-          "/orders/" +
-          id +
-          "?exclude=" +
-          exclude +
-          "&supplier_id=" +
-          supplier,
-      ),
-    retry: false,
-    gcTime: 0,
-    refetchOnWindowFocus: false,
-  });
   const selected = [...chosen.values()].filter((l) => l.invoice === id);
-  const block = (l: Available) =>
-    l.blocked ||
-    (l.declined.includes(supplier)
-      ? "Этот поставщик отказал"
-      : !l.free
-        ? "Нет свободного остатка"
-        : "");
+  const block = (line: Available) => blockingReason(line, supplier);
   const filtered =
     (!error &&
       data?.lines.filter(
@@ -1273,14 +1306,10 @@ function PickOrder({
             (mode === "chosen" ? chosen.has(rowKey(l)) : !block(l))),
       )) ||
     [];
-  const active = filtered.filter((l) => !block(l));
-  const pick = (lines: Available[], n?: number) => {
+  const pick = (line: Available, asked: number) => {
     const copy = new Map(chosen);
-    lines.forEach((l) => {
-      const value = n ?? l.free;
-      if (value) copy.set(rowKey(l), { ...l, asked: value });
-      else copy.delete(rowKey(l));
-    });
+    if (asked) copy.set(rowKey(line), { ...line, asked });
+    else copy.delete(rowKey(line));
     setChosen(copy);
   };
   const missing = data
@@ -1298,17 +1327,6 @@ function PickOrder({
           <small>{data?.status}</small>
           <PurchaseStatus data={data?.procurement} />
         </h3>
-        <Button
-          size="xs"
-          variant="light"
-          disabled={!active.length}
-          onClick={() => pick(active)}
-        >
-          Выбрать все позиции
-        </Button>
-        <Button size="xs" variant="default" onClick={() => void refetch()}>
-          Обновить
-        </Button>
         <Button
           size="xs"
           variant="subtle"
@@ -1386,10 +1404,15 @@ function PickOrder({
                           type="checkbox"
                           checked={!!n}
                           disabled={!!reason && !n}
-                          onChange={() => pick([l], n ? 0 : max)}
+                          onChange={() => pick(l, n ? 0 : max)}
                         />
                         <span>
                           <b>{l.part}</b> {l.kind}
+                          {!!l.mobs_brands?.length && (
+                            <span className="pr-part-brands">
+                              {l.mobs_brands.join(" / ")}
+                            </span>
+                          )}
                           <small>{l.name}</small>
                         </span>
                       </label>
@@ -1448,7 +1471,7 @@ function PickOrder({
                         disabled={!!reason && !n}
                         value={n || ""}
                         placeholder="0"
-                        onChange={(e) => pick([l], Number(e.target.value))}
+                        onChange={(e) => pick(l, Number(e.target.value))}
                       />
                       {n > 0 && (
                         <small className={n > max ? "pr-warning" : ""}>
