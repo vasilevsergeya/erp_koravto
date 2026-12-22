@@ -260,8 +260,9 @@ def test_issue(case, duties, payer, mode):
     assert "freightCharge" not in customs["commercialInvoice"]
     assert customs["totalCustomsValue"] == dict(currency="USD", amount=42.1)
     first, second = customs["commodities"]
-    assert first["description"] == "GASKET AND CAP AND SEAL"
-    assert first["partNumber"] == "TEST-001" and second["description"] == "Air filter"
+    assert first["description"] == "GASKET AND CAP AND SEAL (TEST-001)"
+    assert second["description"] == "Air filter (TEST-002)"
+    assert [first["partNumber"], second["partNumber"]] == ["TEST-001", "TEST-002"]
     assert first["harmonizedCode"] == "012345" and second["harmonizedCode"] == "8421311000"
     assert first["quantity"] == 2 and first["unitPrice"]["amount"] == 13.2
     assert first["weight"]["value"] == .49 and first["customsValue"]["amount"] == 26.4
@@ -279,6 +280,8 @@ def test_issue(case, duties, payer, mode):
     with case.session() as db:
         doc = db.get(FedexDocument, doc["id"])
         assert "Sydney" not in doc.snapshot and base64.b64encode(LABEL).decode() not in doc.files
+        saved = api.decrypt(doc.snapshot, doc.id)["parcel"]["items"]
+        assert [i["description"] for i in saved] == [first["description"], second["description"]]
     case.user.role = "staff"
     assert case.client.get(case.url).status_code == 403
 
@@ -314,6 +317,25 @@ def test_invalid_purpose_rejected_before_booking(case, value):
     assert case.client.get(case.url).json() == []
     case.provider.assert_not_called()
     case.write.assert_not_called()
+
+
+def test_part_numbers_added_once_without_shortening_or_changing_source(case):
+    a, b = case.parcel.items
+    a.part = case.inv.items[0].part = "000A-01"
+    a.description = "BEARING"
+    b.description = "FILTER " + "X" * 63
+    result = case.client.post(case.url, json=case.body()).json()
+    assert result["state"] == "ready"
+    expected = ["BEARING (000A-01)", b.description + " (TEST-002)"]
+    assert a.description == "BEARING" and len(b.description) == 70
+    case.inv.tracking = TRACK
+    case.provider.return_value = response(NEXT)
+    retry = case.body() | dict(reissue_of=result["id"], confirm_reissue=True)
+    retry["parcel"]["items"][0]["description"] = expected[0]
+    assert case.client.post(case.url, json=retry).json()["state"] == "ready"
+    for call in case.provider.call_args_list:
+        rows = call.args[1]["shipment"]["customsClearanceDetail"]["commodities"]
+        assert [row["description"] for row in rows] == expected
 
 
 def test_reissue_only_after_confirmation(case):
@@ -446,6 +468,7 @@ def test_eu_line_ids_and_repeated_parts(case, mode):
     for row, kind in zip(req["customsClearanceDetail"]["commodities"], ["MOBS", "RNKR"], strict=True):
         sku = "0000123_" + kind
         assert row["partNumber"] == "0000123"
+        assert row["description"].endswith(" (0000123)")
         assert row["regulatoryDetails"] == [{
             "regulationCode": "EU_DE_MINIMIS", "productIdType": "SKU", "productId": sku,
             "details": {"merchantProductId": sku, "nonStandardManufacturerProductId": "0000123",
@@ -511,6 +534,7 @@ def test_manual_invoice_prints_all_ids_and_exporter(case, monkeypatch):
     assert "TEL: +82 32 000 0000" in labels
     assert "Incoterms   /   DAP" in labels
     assert labels.count("NO") == 2
+    assert "Oil filter (TEST-001)" in labels and "Air filter (TEST-002)" in labels
     for part in ["TEST-001", "TEST-002"]:
         assert part in labels and part + "_MOBS" in labels
 

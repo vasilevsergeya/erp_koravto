@@ -30,6 +30,7 @@ from app.fedex.shipment import (
     pdf_bytes,
     receipt,
     shipment,
+    with_part_numbers,
 )
 from app.fedex.tracking import sync
 from app.models import AuditEvent, uid
@@ -156,6 +157,8 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         problems.append("Для DAP укажите email получателя для оплаты пошлин.")
     if problems:
         raise HTTPException(422, " · ".join(problems[:15]))
+    # Validate the original name and part separately before adding the suffix.
+    p = with_part_numbers(p)
     doc_id = uid()
     ref = order_reference(doc_id)
     try:

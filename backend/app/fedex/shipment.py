@@ -162,6 +162,17 @@ def party(a, country):
     return {"contact": contact, "address": address}
 
 
+def with_part_numbers(p: Parcel) -> Parcel:
+    """Use one copy for the FedEx request, archive and manual invoice."""
+    items = []
+    for line in p.items:
+        name = line.description
+        if not re.search(rf"\(\s*{re.escape(line.part)}\s*\)", name, re.IGNORECASE):
+            name = f"{name} ({line.part})"
+        items.append(line.model_copy(update={"description": name}))
+    return p.model_copy(update={"items": items})
+
+
 def commodity(line, ids, eu_pid):
     amount = Decimal(line.cents) / 100
     unit = (amount / line.qty).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
