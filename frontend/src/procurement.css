@@ -178,8 +178,7 @@
 }
 .pr-invoice-row > *,
 .pr-invoice-channel > span,
-.pr-invoice-project > span,
-.pr-invoice-ordered {
+.pr-invoice-project > span {
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -222,7 +221,29 @@
 }
 .pr-invoice-ordered {
   color: #52667c;
-  font-size: 11px;
+  font-size: clamp(10px, 5.85cqi, 11px);
+  justify-content: space-between;
+  flex-wrap: wrap;
+  row-gap: 0;
+  letter-spacing: -0.02em;
+}
+.pr-invoice-drafts {
+  font-weight: 600;
+}
+.pr-invoice-drafts span:last-child,
+.pr-invoice-ordered[data-large] .pr-invoice-drafts span:first-child {
+  display: none;
+}
+.pr-invoice-ordered[data-large] .pr-invoice-drafts span:last-child {
+  display: inline;
+}
+@container (max-width: 171px) {
+  .pr-invoice-drafts span:first-child {
+    display: none;
+  }
+  .pr-invoice-drafts span:last-child {
+    display: inline;
+  }
 }
 .pr-invoices button[data-reorder] {
   border-color: #e8b465;
@@ -286,8 +307,8 @@
     letter-spacing: -0.02em;
     font-size: 10px;
   }
-  .pr-invoice-ordered {
-    font-size: 10px;
+  .pr-invoice-ordered[data-large] {
+    letter-spacing: -0.05em;
   }
 }
 /* Keep both order numbers and the date together in the eight-column grid. */

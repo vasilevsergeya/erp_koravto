@@ -27,6 +27,7 @@ async function run() {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.setDefaultTimeout(6000);
   const errors = [], picks = [], saves = [], searches = [], actions = [];
+  const lookups = [];
   let doc;
   page.on("pageerror", e => errors.push(e.message));
   page.on("dialog", dialog => dialog.accept());
@@ -45,9 +46,21 @@ async function run() {
         if (request.method() === "GET") return send([]);
         saves.push(request.postDataJSON());
         if (saves.length === 1) return send({ detail: "Проверка сохранения" }, 409);
+        const line = { ...item(a), id: 1, asked: 3, promised: 0, refused: 0, received: 0 };
         doc = { ...saves.at(-1), id: 8, version: 1, stage: "draft",
-          lines: [{ ...item(a), id: 1, asked: 3, promised: 0, refused: 0, received: 0 }] };
+          lines: [line,
+            { ...line, id: 2, invoice: "legacy", number: "INV-008" },
+            { ...line, id: 3, invoice: "legacy", number: "INV-008", part: "PART-CCC" },
+            { ...line, id: 4, invoice: "empty", number: "INV-009" },
+            { ...line, id: 5, invoice: "unavailable", number: "INV-010" },
+          ] };
         return send({ id: 8 });
+      }
+      if (p.startsWith("/api/onec-orders/")) {
+        const id = p.split("/").pop();
+        lookups.push(id);
+        if (id === "unavailable") return send({ detail: "Not available" }, 404);
+        return send({ id, channel: id === "legacy" ? " #8888 " : "" });
       }
       if (p === "/api/procurement/requests/8") return send(doc);
       if (p === "/api/procurement/requests/8/sent" || p === "/api/procurement/requests/8/sync") {
@@ -81,6 +94,8 @@ async function run() {
                 client: "Very long customer name ".repeat(3), channel: "EXT-123456789012345",
                 amount: "125000.00", currency: "KRW", currency_name: "", procurement: null,
               } : {}),
+              ...(i === 3 ? { procurement: { ...invoice.procurement, total: 60, sent: 17, reserved: 34 } } : {}),
+              ...(i === 4 ? { procurement: { ...invoice.procurement, total: 360, sent: 117, reserved: 234 } } : {}),
             }))]
           : [{ ...invoice, status, number: "INV-007-2" }] });
       }
@@ -139,14 +154,14 @@ async function run() {
     assert.deepEqual(await rows.nth(0).locator(":scope > *").allTextContents(), ["INV-007", "(#7020)", "03.01"]);
     assert.deepEqual(await rows.nth(1).locator(":scope > *").allTextContents(), ["Test", "(Shopify)"]);
     assert.deepEqual(await rows.nth(2).locator(":scope > *").allTextContents(), ["Ждем товары", "123,40 USD"]);
-    assert.equal(await retryCard.locator(".pr-invoice-ordered").innerText(), "Заказано 3 из 4");
+    assert.match(await retryCard.getAttribute("aria-label"), /Заказано 3 из 4 · В черновиках 0/);
     assert.equal(await regular.locator(".pr-invoice-project").count(), 0);
     assert.match(await regular.getAttribute("aria-label"), /Канал не указан/);
     assert.equal(await regular.locator(".pr-invoice-channel").count(), 0);
-    assert.equal(await regular.locator(".pr-invoice-ordered").innerText(), "Заказано 5 из 12");
+    assert.match(await regular.getAttribute("aria-label"), /Заказано 5 из 12 · В черновиках 1/);
     const longCard = list.getByRole("button", { name: /EXT-123456789012345/ });
     assert.match(await longCard.getAttribute("aria-label"), /125\s000,00 KRW/);
-    assert.equal(await longCard.locator(".pr-invoice-ordered").innerText(), "Заказано —");
+    assert.match(await longCard.getAttribute("aria-label"), /Заказано — · В черновиках —/);
     const picker = page.locator(".pr-picker");
     for (const width of [2048, 1920, 1440, 1280, 768, 390]) {
       await page.setViewportSize({ width, height: 980 });
@@ -169,6 +184,12 @@ async function run() {
         assert.equal(grid[3], 8);
       }
       assert.equal(grid[4], true);
+      assert.equal(await regular.locator(".pr-invoice-ordered > span").first().innerText(), "Заказано 5 из 12");
+      assert.match(await regular.locator(".pr-invoice-drafts").innerText(), /^(В черновиках|Черн\.) 1$/);
+      assert.ok(await list.locator(".pr-invoice-ordered").evaluateAll(rows => rows.every(row =>
+        row.firstElementChild.offsetTop === row.lastElementChild.offsetTop &&
+        [...row.children].every(field => field.scrollWidth <= field.clientWidth)
+      )), `Ordered and draft counts must fit together at ${width}px`);
       const standard = list.locator("button").nth(2);
       assert.ok(await standard.locator(".pr-invoice-meta b, .pr-invoice-channel > span, time, .pr-invoice-amount").evaluateAll(
         fields => fields.length === 4 && fields.every(field => field.scrollWidth <= field.clientWidth),
@@ -285,11 +306,16 @@ async function run() {
     await filter.selectOption("Частично получен");
     await visible("Выбрано · 1");
     await text("Сохранить черновик").click();
+    await visible("↳ Заказ INV-007 (#7020)");
+    await text("↳ Заказ INV-008 (#8888)").nth(1).waitFor();
+    await visible("↳ Заказ INV-009");
+    await visible("↳ Заказ INV-010");
     await text("Отметить отправку").click();
     await page.getByText(/Нет связи с 1С/).waitFor();
     await text("Повторить синхронизацию с 1С").click();
     await page.getByText(/Переход в «Ждём товары» подтверждён/).waitFor();
     assert.deepEqual(actions, ["sent", "sync"]);
+    assert.deepEqual(lookups.sort(), ["empty", "legacy", "unavailable"]);
     assert.deepEqual(errors, []);
     console.log("OK: period, 2x8 cards, channel and status, reorders and accepted orders, type search, filter, bulk pick, change, save, empty, legacy, no matches, refresh");
   } catch (error) {

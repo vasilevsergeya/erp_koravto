@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Loader, Modal, Tooltip } from "@mantine/core";
 import {
@@ -820,6 +820,7 @@ function RequestList({
   );
 }
 const pickerPageSize = 16;
+const channelKey = (id: string) => ["supply-invoice-channel", id] as const;
 const invoiceAmount = new Intl.NumberFormat("ru-RU", {
   minimumFractionDigits: 2,
   maximumFractionDigits: 4,
@@ -849,11 +850,12 @@ function InvoiceCard({
   const ordered = procurement
     ? `Заказано ${procurement.sent + procurement.received} из ${procurement.total}`
     : "Заказано —";
+  const drafts = procurement?.reserved ?? "—";
   const details = [
     [number, channelNumber && `(${channelNumber})`, day].filter(Boolean).join(" "),
     `${client || "—"} (${salesChannel || "Канал не указан"})`,
     `${orderStatus} · ${amount}`,
-    ordered,
+    `${ordered} · В черновиках ${drafts}`,
     procurement && "Закупка · " + procurement.status,
     procurement && "К закупке " + procurement.free + " шт.",
   ].filter(Boolean);
@@ -897,7 +899,17 @@ function InvoiceCard({
           <span className="pr-invoice-status">{orderStatus}</span>
           <span className="pr-invoice-amount">{amount}</span>
         </span>
-        <span className="pr-invoice-ordered">{ordered}</span>
+        <span
+          className="pr-invoice-row pr-invoice-ordered"
+          data-large={procurement && procurement.total >= 100 ? true : undefined}
+        >
+          <span>{ordered}</span>
+          <span className="pr-invoice-drafts">
+            <span>В черновиках</span>
+            <span>Черн.</span>{" "}
+            {drafts}
+          </span>
+        </span>
       </button>
     </Tooltip>
   );
@@ -916,6 +928,7 @@ function Picker({
   chosen: SelectionMap;
   setChosen: (v: SelectionMap) => void;
 }) {
+  const cache = useQueryClient();
   const [input, setInput] = useState(""),
     [search, setSearch] = useState(""),
     [paging, setPaging] = useState({ supplier, page: 1 });
@@ -1099,6 +1112,7 @@ function Picker({
                 order={o}
                 opened={opened.includes(o.id)}
                 onOpen={() => {
+                  cache.setQueryData(channelKey(o.id), o.channel.trim());
                   setMode("all");
                   setQ("");
                   show(o.id);
@@ -1621,6 +1635,45 @@ function Editor({
     </form>
   );
 }
+function useInvoiceChannels(lines: Line[]) {
+  const cache = useQueryClient();
+  const [channels, setChannels] = useState<Record<string, string>>({});
+  useEffect(() => {
+    let active = true;
+    // Saved lines only carry the 1C invoice ID and number. Two workers share
+    // the queue so a large request does not open every invoice at once.
+    const pending = new Set(lines.map((line) => line.invoice)).values();
+    const load = async () => {
+      while (active) {
+        const next = pending.next();
+        if (next.done) return;
+        const id = next.value;
+        try {
+          const channel = await cache.fetchQuery({
+            queryKey: channelKey(id),
+            queryFn: async () => {
+              const order = await api<Pick<Invoice, "id" | "channel">>(
+                "/api/onec-orders/" + encodeURIComponent(id),
+              );
+              return order.id === id ? order.channel.trim() : "";
+            },
+            staleTime: 5 * 60_000,
+            retry: false,
+          });
+          if (active) setChannels((prev) => ({ ...prev, [id]: channel }));
+        } catch {
+          // Keep the 1C number usable if this invoice is unavailable.
+        }
+      }
+    };
+    for (let worker = 0; worker < 2; worker++) void load();
+    return () => {
+      active = false;
+    };
+  }, [cache, lines]);
+  return channels;
+}
+
 function DocumentView({
   doc,
   supplier,
@@ -1635,6 +1688,7 @@ function DocumentView({
   refresh: () => Promise<void>;
 }) {
   const [answer, setAnswer] = useState<Line>();
+  const channels = useInvoiceChannels(doc.lines);
   const { error, busy, run } = useAction();
   const path = root + "/requests/" + doc.id;
   const draft = doc.stage === "draft",
@@ -1776,7 +1830,10 @@ function DocumentView({
                 </tr>
                 {lines.map((l) => (
                   <tr key={l.id}>
-                    <td>↳ Заказ {l.number}</td>
+                    <td>
+                      ↳ Заказ {l.number}
+                      {channels[l.invoice] && ` (${channels[l.invoice]})`}
+                    </td>
                     <td>{l.asked}</td>
                     <td>{l.promised}</td>
                     <td>{l.refused}</td>
