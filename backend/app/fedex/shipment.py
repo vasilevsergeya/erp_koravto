@@ -219,8 +219,10 @@ def shipment(p: Parcel, sender: Exporter, options: Issue, reference, invoice_no,
         "serviceType": options.service, "packagingType": packaging.code if packaging else "YOUR_PACKAGING",
         "shipDateStamp": stamp,
         "shippingChargesPayment": {"paymentType": "SENDER"},
-        "labelSpecification": {"imageType": "PDF", "labelStockType": "PAPER_4X6",
-                               "labelFormatType": "COMMON2D"},
+        "labelSpecification": {
+            "imageType": "PDF", "labelStockType": "PAPER_85X11_TOP_HALF_LABEL",
+            "labelFormatType": "COMMON2D",
+        },
         "totalPackageCount": 1,
         "requestedPackageLineItems": [{
             "sequenceNumber": 1, "groupPackageCount": 1,

@@ -238,6 +238,10 @@ def test_issue(case, duties, payer, mode):
     route, packet = case.provider.call_args.args
     assert route == "fedex-ship" and packet["reference"] == doc["reference"]
     req = packet["shipment"]
+    assert req["labelSpecification"] == {
+        "imageType": "PDF", "labelStockType": "PAPER_85X11_TOP_HALF_LABEL",
+        "labelFormatType": "COMMON2D",
+    }
     assert req["requestedPackageLineItems"][0]["customerReferences"] == [
         {"customerReferenceType": "CUSTOMER_REFERENCE", "value": doc["reference"]}
     ]
@@ -388,6 +392,8 @@ def test_reissue_only_after_confirmation(case):
     case.provider.return_value = response(NEXT)
     b = case.client.post(case.url, json=retry).json()
     assert b["previous_id"] == a["id"] and b["tracking"] == NEXT
+    spec = case.provider.call_args.args[1]["shipment"]["labelSpecification"]
+    assert spec["labelStockType"] == "PAPER_85X11_TOP_HALF_LABEL"
     assert case.write.call_args.args[3:] == (NEXT, TRACK)
     assert case.client.post(case.url, json=retry).status_code == 409
     assert case.provider.call_count == 3 and all(c.args[0] == "fedex-ship" for c in case.provider.call_args_list)
