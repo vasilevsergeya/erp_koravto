@@ -62,6 +62,7 @@ type Directory = {
   items: Vendor[];
   defaults: Partial<Header>;
   onec_error?: string;
+  allow_request_deletion?: boolean;
 };
 const productTypes = (v?: Vendor) =>
   v?.onec?.product_types?.filter((t) => t.code) ?? [];
@@ -706,10 +707,6 @@ function VendorInfo({
 }
 type DeleteTarget = Pick<Doc, "id" | "version" | "stage" | "day"> & { supplier: string };
 
-function canDeleteRequest(doc: Doc) {
-  return doc.stage === "draft" || doc.stage === "cancelled";
-}
-
 function DeleteRequestDialog({
   target,
   close,
@@ -745,6 +742,13 @@ function DeleteRequestDialog({
         </div>
         <div>
           {target.stage === "draft" && "Резервы черновика освободятся. "}
+          {target.stage === "sent" && (
+            <Alert color="orange" mb="sm">
+              Заявка уже отправлена. ERP перестанет учитывать заказанные
+              количества, ответы и приёмку по ней. Позиции могут снова попасть
+              в закупку. Заказ у поставщика не отменится.
+            </Alert>
+          )}
           Заказы покупателей в 1С останутся без изменений.
         </div>
         <Notice error={error} />
@@ -767,7 +771,7 @@ function RequestList({
   create,
   remove,
 }: {
-  remove: (target: DeleteTarget) => void;
+  remove?: (target: DeleteTarget) => void;
   vendor?: Vendor;
   open: (id: number) => void;
   create: () => void;
@@ -855,7 +859,7 @@ function RequestList({
                 <th>Получено / всего</th>
                 <th>Сумма</th>
                 <th>Ответственный</th>
-                <th aria-label="Действия" />
+                {remove && <th aria-label="Действия" />}
               </tr>
             </thead>
             <tbody>
@@ -881,8 +885,8 @@ function RequestList({
                   </td>
                   <td>{r.unpriced ? "—" : money(r.amount)}</td>
                   <td>{r.owner}</td>
-                  <td>
-                    {canDeleteRequest(r) && (
+                  {remove && (
+                    <td>
                       <Button
                         type="button"
                         color="red"
@@ -894,8 +898,8 @@ function RequestList({
                       >
                         <Trash2 size={16} />
                       </Button>
-                    )}
-                  </td>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -1884,7 +1888,7 @@ function DocumentView({
   refresh,
   remove,
 }: {
-  remove: (target: DeleteTarget) => void;
+  remove?: (target: DeleteTarget) => void;
   doc: Doc;
   supplier: Vendor;
   edit: () => void;
@@ -1959,7 +1963,7 @@ function DocumentView({
             Сформировать Excel
           </Button>
         )}
-        {canDeleteRequest(doc) && (
+        {remove && (
           <Button
             type="button"
             color="red"
@@ -2245,7 +2249,7 @@ export function Procurement({
         />
       ) : doc ? (
         <DocumentView
-          remove={setDeleting}
+          remove={dir.allow_request_deletion ? setDeleting : undefined}
           doc={doc}
           supplier={dir.items.find((s) => s.id === doc.supplier_id)!}
           back={closeDoc}
@@ -2293,14 +2297,14 @@ export function Procurement({
             </Alert>
           )}
           <RequestList
-            remove={setDeleting}
+            remove={dir.allow_request_deletion ? setDeleting : undefined}
             vendor={directory ? vendor : undefined}
             open={setDocId}
             create={start}
           />
         </>
       )}
-      {deleting && (
+      {deleting && dir.allow_request_deletion && (
         <DeleteRequestDialog
           target={deleting}
           close={() => setDeleting(undefined)}

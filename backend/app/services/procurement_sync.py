@@ -118,6 +118,13 @@ def sync_waiting(key, actor_id):
             try:
                 invoice = UUID(payload["id"])
                 invoice_lock(db, invoice)
+                # The request may have been deleted after this job was queued.
+                # Deletion takes this same invoice lock before releasing allocations.
+                if not db.scalar(text("""
+                    SELECT 1 FROM supply_request WHERE id=:key AND stage='sent'
+                """), {"key": key}):
+                    db.rollback()
+                    return
                 # Concurrent retries serialize with each other and supplier refusals.
                 done = db.scalar(text("""
                     SELECT 1 FROM supply_event WHERE request_id=:key AND action='waiting'

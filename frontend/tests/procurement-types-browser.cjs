@@ -38,7 +38,8 @@ async function run() {
     day: "2026-01-02", due: "2026-01-04", owner: "Test", orders: 1, total: 1,
     asked: 3, promised: 0, refused: 0, received: 0, amount: 300, unpriced: 0,
   };
-  let deleted = false;
+  let allowDeletion = false;
+  const deleted = new Set();
   let releaseError;
   const pendingOrder = new Promise(resolve => { releaseError = resolve; });
   let doc;
@@ -54,7 +55,10 @@ async function run() {
       if (p.startsWith("/assets/")) return route.fulfill({ path: path.join("dist/assets", path.basename(p)) });
       if (p.startsWith("/api/auth/")) return send({ id: "test", display_name: "Test", role: "manager", csrf_token: "mock" });
       if (p === "/api/me/language") return send({ language: "en" });
-      if (p === "/api/procurement/suppliers/refresh") return send({ items: vendors, defaults: { buyer: "Test", phone: "000" } });
+      if (p === "/api/procurement/suppliers/refresh") return send({
+        items: vendors, defaults: { buyer: "Test", phone: "000" },
+        ...(allowDeletion && { allow_request_deletion: true }),
+      });
       if (p === "/api/procurement/suppliers" && request.method() === "POST") {
         const supplier = vendors[Number(searchParams.get("supplier_id")) - 1];
         const body = request.postDataJSON();
@@ -66,12 +70,14 @@ async function run() {
       }
       if (/^\/api\/procurement\/requests\/\d+\/delete$/.test(p)) {
         deletions.push({ method: request.method(), path: p, body: request.postDataJSON() });
+        const id = Number(p.split("/").at(-2));
+        if (!allowDeletion || deleted.has(id)) return send({ detail: "Not available" }, 409);
         if (deletions.length === 1) return send({ detail: "Не удалось удалить тестовую заявку" }, 409);
-        deleted = true;
-        return send({ id: draftRow.id });
+        deleted.add(id);
+        return send({ id });
       }
       if (p === "/api/procurement/requests") {
-        if (request.method() === "GET") return send(deleted ? [] : [draftRow]);
+        if (request.method() === "GET") return send(deleted.has(draftRow.id) ? [] : [draftRow]);
         saves.push(request.postDataJSON());
         if (saves.length === 1) return send({ detail: "Проверка сохранения" }, 409);
         const line = { ...item(a), id: 1, asked: 10, promised: 0, refused: 0, received: 0 };
@@ -90,7 +96,7 @@ async function run() {
         if (id === "unavailable") return send({ detail: "Not available" }, 404);
         return send({ id, channel: id === "legacy" ? " #8888 " : "" });
       }
-      if (p === "/api/procurement/requests/8") return send(doc);
+      if (p === "/api/procurement/requests/8") return deleted.has(8) ? send({ detail: "Not available" }, 404) : send(doc);
       if (p.startsWith("/api/procurement/requests/8/lines/")) {
         const id = Number(p.split("/").pop());
         const { version, ...body } = request.postDataJSON();
@@ -231,6 +237,10 @@ async function run() {
       method: "POST", path: "/api/procurement/requests/9/delete",
       body: { version: draftRow.version, confirmed: true },
     };
+    await draftLink.waitFor();
+    assert.equal(await deleteFromList.count(), 0);
+    allowDeletion = true;
+    await types.getByText("Обновить из 1С").click();
     await deleteFromList.click();
     await deletePrompt("ЗП-0009", "Vendor 1");
     assert.deepEqual(deletions, []);
@@ -495,14 +505,15 @@ async function run() {
     await visible("↳ Заказ INV-009");
     await visible("↳ Заказ INV-010");
     assert.equal(await text("Ответ / приёмка").count(), 0);
-    await page.getByRole("button", { name: "Удалить заявку", exact: true }).click();
+    const deleteFromCard = page.getByRole("button", { name: "Удалить заявку", exact: true });
+    await deleteFromCard.click();
     await deletePrompt("ЗП-0008", "Vendor 5");
     await modal.getByRole("button", { name: "Отмена", exact: true }).click();
     await modal.waitFor({ state: "hidden" });
     assert.deepEqual(deletions, [expectedDelete, expectedDelete]);
     await text("Отметить отправку").click();
     await page.getByText(/Нет связи с 1С/).waitFor();
-    assert.equal(await page.getByRole("button", { name: "Удалить заявку", exact: true }).count(), 0);
+    await deleteFromCard.waitFor();
     await text("Повторить синхронизацию с 1С").click();
     await page.getByText(/Переход в «Ждём товары» подтверждён/).waitFor();
     assert.deepEqual(actions, ["sent", "sync"]);
@@ -557,7 +568,28 @@ async function run() {
     await submit();
     assert.deepEqual(actions.at(-1), { id: 3, version: 5, promised: 1, refused: 9, received: 1 });
     assert.deepEqual(lookups.sort(), ["empty", "legacy", "unavailable"]);
+    assert.equal(doc.stage, "sent");
+    assert.equal(doc.lines[2].received, 1);
+    await deleteFromCard.click();
+    await deletePrompt("ЗП-0008", "Vendor 5");
+    const warning = (await modal.locator(".pr-delete-dialog > :not(:first-child)").allTextContents()).join(" ");
+    assert.match(warning, /1С останутся без изменений/);
+    assert.match(warning, /Заказ у поставщика не отменится/);
+    assert.match(warning, /ответы и приёмку/);
+    await modal.getByRole("button", { name: "Отмена", exact: true }).click();
+    await modal.waitFor({ state: "hidden" });
     assert.deepEqual(deletions, [expectedDelete, expectedDelete]);
+    await deleteFromCard.click();
+    await deletePrompt("ЗП-0008", "Vendor 5");
+    await confirmDelete.click();
+    await modal.waitFor({ state: "hidden" });
+    await visible("Новая заявка");
+    await page.getByText(/Заявок пока нет/).waitFor();
+    assert.equal(await deleteFromCard.count(), 0);
+    assert.deepEqual(deletions, [expectedDelete, expectedDelete, {
+      method: "POST", path: "/api/procurement/requests/8/delete",
+      body: { version: 6, confirmed: true },
+    }]);
     assert.deepEqual(errors, []);
     console.log("OK: period, 2x8 cards, channel and status, reorders and accepted orders, type search, filter, bulk pick, change, save, empty, legacy, no matches, refresh");
   } catch (error) {

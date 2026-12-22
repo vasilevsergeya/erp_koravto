@@ -120,6 +120,13 @@ def check_version(item, version, stage=None):
         raise HTTPException(409, "Документ изменён. Откройте его заново.")
 
 
+def request_deletion_enabled(db, *, lock=False):
+    # Temporary test switch. Absence of the setting disables the UI and the endpoint.
+    query = "SELECT value FROM settings WHERE key='procurement_test_delete'"
+    flag = db.scalar(text(query + (" FOR SHARE" if lock else "")))
+    return isinstance(flag, dict) and flag.get("enabled") is True
+
+
 @router.get("/suppliers")
 def suppliers(db: DB):
     result = rows(
@@ -135,7 +142,11 @@ def suppliers(db: DB):
     """,
     )
     defaults = rows(db, "SELECT buyer,phone FROM supply_defaults")
-    return {"items": result, "defaults": defaults[0] if defaults else {}}
+    return {
+        "items": result,
+        "defaults": defaults[0] if defaults else {},
+        "allow_request_deletion": request_deletion_enabled(db),
+    }
 
 
 @router.post("/suppliers/refresh")
@@ -694,10 +705,13 @@ def cancel(key: int, body: Version, db: DB, actor: User):
 
 @router.post("/requests/{key}/delete")
 def delete_request(key: int, body: DeleteRequest, db: DB, actor: User):
+    if not request_deletion_enabled(db, lock=True):
+        raise HTTPException(403, "Удаление заявок отключено. Обновите страницу.")
     doc = document(db, key, True)
     check_version(doc, body.version)
-    if doc["stage"] not in ("draft", "cancelled"):
-        raise HTTPException(409, "Отправленную заявку удалить нельзя.")
+    # Serialize with allocations, receipts and pending 1C status updates.
+    for invoice in sorted({line["invoice"] for line in lines_for(db, key)}):
+        invoice_lock(db, invoice)
     # Cancellation releases allocations. The event also hides the document
     # from the directory and direct reads without erasing the audit trail.
     db.execute(
