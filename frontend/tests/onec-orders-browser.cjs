@@ -11,6 +11,7 @@ const rows = Array.from({ length: 60 }, (_, i) => ({
   client_code: "CODE-" + i, currency_name: "USD", currency: "840",
   project: "Channel " + Math.floor(i / 25), country: "AU", country_name: "Австралия",
   status: i === 59 ? "" : "Готов к отправке",
+  latest_tracking: "", latest_delivery: null,
 }));
 const recipient = { name: "Test Recipient", phone: "", email: "", city: "Sydney",
   street: "Example Street", postal: "2000", region: "NSW" };
@@ -27,6 +28,17 @@ const inTransit = { status: "in_transit", label: "В пути", checked_at: "202
   event_at: "2026-01-16T11:30:00Z", unavailable: false };
 const delivered = { ...inTransit, status: "delivered", label: "Доставлено" };
 const pending = { status: "pending", label: "Ждём статус", checked_at: null, event_at: null, unavailable: false };
+// FedEx was issued after EMS, but 1C still points at the older EMS receipt.
+Object.assign(rows[28], {
+  tracking: "EG000000028KR", delivery: delivered,
+  ems_tracking: "EG000000028KR", ems_delivery: delivered, ems_sync: "conflict",
+  fedex_tracking: "100000000028", fedex_delivery: { ...pending, unavailable: true }, fedex_sync: "pending",
+  latest_tracking: "100000000028", latest_delivery: { ...pending, unavailable: true },
+});
+Object.assign(rows[29], {
+  fedex_tracking: "100000000029", fedex_delivery: { ...inTransit, unavailable: true },
+  latest_tracking: "100000000029", latest_delivery: { ...inTransit, unavailable: true },
+});
 const services = {
   FEDEX_INTERNATIONAL_PRIORITY: "FedEx International Priority",
   INTERNATIONAL_ECONOMY: "FedEx International Economy",
@@ -120,8 +132,8 @@ async function run() {
             delivery: n === 1 ? delivered : { ...pending, unavailable: true },
             tracking: String(100000000000 + n), invoice: body.invoice, duties: body.duties,
             created: new Date().toISOString(), has_invoice: true, onec_sync: "synced"});
-          sample.fedex_tracking = fedexDocs[0].tracking;
-          sample.fedex_delivery = fedexDocs[0].delivery;
+          sample.latest_tracking = sample.fedex_tracking = fedexDocs[0].tracking;
+          sample.latest_delivery = sample.fedex_delivery = fedexDocs[0].delivery;
           return send(fedexDocs[0]);
         }
         if (p.endsWith("/documents")) return send(fedexDocs);
@@ -191,7 +203,8 @@ async function run() {
           const delivery = replacement ? pending : inTransit;
           const previous_delivery = documents.find(doc => doc.tracking === previous_tracking)?.delivery;
           const fees = replacement ? {fee_krw:"50000", fee_usd:"37.50"} : {fee_krw:"40000", fee_usd:"30.00"};
-          Object.assign(rows[25], { tracking, ems_tracking: tracking, ems_delivery: delivery, ems_sync: replacement ? "synced" : "pending", ...fees });
+          Object.assign(rows[25], { tracking, ems_tracking: tracking, ems_delivery: delivery,
+            latest_tracking: tracking, latest_delivery: delivery, ems_sync: replacement ? "synced" : "pending", ...fees });
           documents.unshift({ id: replacement ? "second" : "first", mode: body.mode, options: body.parcel, state: "ready",
             tracking, delivery, previous_tracking, previous_delivery, ...fees, onec_sync: rows[25].ems_sync,
             number: rows[25].number, printable: true, created: new Date().toISOString() });
@@ -232,6 +245,14 @@ async function run() {
     await page.locator(".oc-pager").getByText("2", { exact: true }).click();
     await text("26–50 из 60").waitFor();
     const rowFor = i => page.locator(".oc-register tbody tr").filter({has: text("Test buyer " + i)});
+    const checkTracking = async (i, tracking, label) => {
+      const row = rowFor(i);
+      await row.locator(".oc-track .tracking-value").filter({hasText: tracking}).waitFor();
+      assert.equal(await row.locator(".oc-track").count(), 1);
+      assert.equal((await row.locator(".oc-track .delivery-badge").innerText()).trim(), label);
+      const cell = row.locator("td").filter({has: page.locator(".oc-status")});
+      assert.equal((await cell.innerText()).replace(/\s+/g, " ").trim(), [rows[i].status, tracking, label].join(" "));
+    };
     const jump = async (target, backTo) => {
       await page.waitForURL("https://orders.example.test" + target);
       await page.locator(".crm-thread-header").waitFor();
@@ -630,7 +651,7 @@ async function run() {
     assert.equal(submissions[0].parcel.service, "31");
     assert.equal(submissions[0].parcel.items[4].description, "Filter AND Seal, (L) - 2 X 3");
     assert.equal(submissions[0].parcel.items[4].part, "PART-5");
-    await page.locator(".oc-register .oc-track").filter({hasText:"EG000000001KR"}).waitFor();
+    await checkTracking(25, "EG000000001KR", "В пути");
     await button("Повторить запись трека в 1С").click();
     await text("Трек в 1С").waitFor();
     assert.equal(emsCalls.filter(p=>p.endsWith("/documents")).length, 1);
@@ -687,23 +708,19 @@ async function run() {
     await page.locator(".oc-detail dd").filter({hasText:/EG000000002KR.*\$37.50/}).waitFor();
     assert.deepEqual((await page.locator(".oc-detail .delivery-badge").allTextContents()).map(s => s.trim()),
       ["Проверить в FedEx", "Ждём статус"]);
+    const fedexLink = page.locator(".oc-detail").getByRole("link", { name: /Проверить в FedEx/ });
+    assert.equal(await fedexLink.getAttribute("href"), "https://www.fedex.com/fedextrack/?trknbr=100000000002");
+    assert.equal(await fedexLink.getAttribute("target"), "_blank");
+    assert.match(await fedexLink.getAttribute("rel"), /noreferrer/);
     await text("Подтверждена").waitFor();
     assert.equal(await page.locator(".oc-summary").getByRole("button", {name: /EMS|FedEx/}).count(), 0);
     await button("Закрыть заказ").click();
     await text("26–50 из 60").waitFor();
-    await page.locator(".oc-register .oc-track").filter({hasText:/EG000000002KR.*\$37.50/}).waitFor();
-    const tracks = rowFor(25).locator(".oc-track");
-    assert.deepEqual((await tracks.locator(".delivery-badge").allTextContents()).map(s => s.trim()),
-      ["Проверить в FedEx", "Ждём статус"]);
-    const fedexLink = tracks.getByRole("link", { name: /Проверить в FedEx/ });
-    assert.equal(await fedexLink.getAttribute("href"), "https://www.fedex.com/fedextrack/?trknbr=100000000002");
-    assert.equal(await fedexLink.getAttribute("target"), "_blank");
-    assert.match(await fedexLink.getAttribute("rel"), /noreferrer/);
-    await fedexLink.evaluate(link => {
-      link.addEventListener("click", event => event.preventDefault(), { once: true });
-      link.click();
-    });
-    assert.equal(await page.locator(".oc-detail:visible").count(), 0, "carrier link must not open the order");
+    await checkTracking(25, "EG000000002KR", "Ждём статус");
+    await checkTracking(28, "100000000028", "Статус недоступен");
+    await checkTracking(29, "100000000029", "В пути");
+    assert.equal(await page.locator(".oc-register .oc-track a").count(), 0);
+    assert.match(await rowFor(29).locator(".delivery-badge").getAttribute("title"), /Не удалось обновить статус/);
     // Both the existing receipt and a first issue with a legacy track require consent.
     const external = "000000000123";
     rows[25].tracking = external;
@@ -824,6 +841,7 @@ async function run() {
       await search.press("Enter");
       await text("1–1 из 1").waitFor();
       await rowFor(i).locator(".oc-track").getByText(rows[i].tracking, {exact: true}).waitFor();
+      assert.equal(await rowFor(i).locator(".oc-track").innerText(), rows[i].tracking);
       assert.equal(await rowFor(i).locator(".delivery-badge").count(), 0, "external tracking number");
       assert.equal(lastParams.get("q"), term);
       assert.equal(lastParams.get("page"), "1");
@@ -865,9 +883,10 @@ async function run() {
     Object.assign(rows[0], {
       ems_tracking: "EG000000003KR", ems_delivery: { ...pending, document_id: emsId },
       fedex_tracking: "100000000003", fedex_delivery: { ...delivered, document_id: fedexId },
+      latest_tracking: "EG000000003KR", latest_delivery: { ...pending, document_id: emsId },
     });
     await button("Обновить").click();
-    const listed = rowFor(0).locator(".oc-track .delivery-badge").last();
+    const listed = rowFor(0).locator(".oc-track .delivery-badge");
     await rowFor(0).getByText("Ждём статус", { exact: true }).waitFor();
     await text("Test buyer 0").click();
     await text("TEST-PART").waitFor();

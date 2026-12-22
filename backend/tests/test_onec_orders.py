@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -256,7 +257,8 @@ def test_old_extension_does_not_display_unfiltered_results(client):
         assert client.get(url, params={"sort": "amount"}).status_code == 503
 
 
-def test_order_tracking_by_uuid_and_storage_failure(client):
+@pytest.fixture
+def tracking_session(client):
     from sqlalchemy import create_engine
     from sqlalchemy.dialects.postgresql import JSONB
     from sqlalchemy.ext.compiler import compiles
@@ -283,6 +285,16 @@ def test_order_tracking_by_uuid_and_storage_failure(client):
             yield db
 
     client.app.dependency_overrides[get_db] = get_session
+    yield session
+    engine.dispose()
+
+
+def test_order_tracking_by_uuid_and_storage_failure(client, tracking_session):
+    from app.fedex.model import FedexDocument
+    from app.models import EmsDocument
+    from app.services.delivery import ShipmentStatus
+
+    session = tracking_session
     a, b, c = row(), row(), row()
     with session() as db:
         for i, (order, mode, state, track, pay) in enumerate([
@@ -308,6 +320,9 @@ def test_order_tracking_by_uuid_and_storage_failure(client):
     with patch.object(orders, "fetch", return_value=page) as fetch:
         data = client.get(url).json()["orders"]
         assert [o["tracking"] for o in data] == ["EG000000001KR", "UP000000001KR", ""]
+        assert [o["latest_tracking"] for o in data] == ["EG000000001KR", "UP000000001KR", ""]
+        assert data[0]["latest_delivery"] == data[0]["ems_delivery"]
+        assert data[2]["latest_delivery"] is None
         assert data[0]["ems_sync"] == "pending" and data[2]["ems_sync"] == ""
         assert data[0]["delivery"] == data[0]["ems_delivery"]
         assert data[0]["delivery"]["status"] == "pending" and data[2]["delivery"] is None
@@ -334,7 +349,57 @@ def test_order_tracking_by_uuid_and_storage_failure(client):
         fetch.return_value = page
         result = client.get(url).json()["orders"][-1]
         assert result["fedex_tracking"] == result["tracking"] == "222222222222"
+        assert result["latest_tracking"] == result["fedex_tracking"]
+        assert result["latest_delivery"] == result["fedex_delivery"]
         assert result["fedex_sync"] == "pending"
+
+
+@pytest.mark.parametrize("newest", ["ems", "fedex"])
+def test_latest_tracking_follows_issue_time_not_sync_or_scan(client, tracking_session, newest):
+    from app.fedex.model import FedexDocument
+    from app.models import EmsDocument
+    from app.services.delivery import ShipmentStatus
+
+    order, manual = row(), row()
+    issued = datetime(2026, 2, 1, 10, tzinfo=UTC)
+    ems, fedex = "EG000000011KR", "123456789012"
+    previous, expected = (fedex, ems) if newest == "ems" else (ems, fedex)
+    order["tracking"] = previous
+    manual["tracking"] = "external"
+    invoice = order["id"]
+    with tracking_session.begin() as db:
+        docs = [
+            EmsDocument(invoice_id=invoice, mode="production", state="ready",
+                        fingerprint="ems", snapshot="unused",
+                        receipt={"tracking": ems, "prcpaymethcd": "12"},
+                        created_at=issued + timedelta(minutes=int(newest == "ems"))),
+            FedexDocument(invoice_id=invoice, state="saving", tracking=fedex,
+                          service="INTERNATIONAL_ECONOMY", duties="DDU", invoice="ETD",
+                          snapshot="unused", onec_sync="pending",
+                          created_at=issued + timedelta(minutes=int(newest == "fedex"))),
+        ]
+        db.add_all(docs)
+        db.flush()
+        for doc, track in zip(docs, (ems, fedex), strict=True):
+            db.add(ShipmentStatus(
+                document_id=doc.id, invoice_id=invoice, tracking=track,
+                status="delivered" if track == previous else "in_transit",
+                checked_at=issued + timedelta(hours=4 if track == previous else 2),
+            ))
+        db.add(FedexDocument(invoice_id=invoice, state="cancelled", tracking="123456789013",
+                             service="INTERNATIONAL_ECONOMY", duties="DDU", invoice="ETD",
+                             snapshot="unused", created_at=issued + timedelta(hours=1)))
+
+    page = dict(page=1, page_size=25, total=2, orders=[order, manual])
+    with patch.object(orders, "fetch", return_value=page):
+        primary, external = client.get(url).json()["orders"]
+    assert primary["latest_tracking"] == expected
+    assert primary["latest_delivery"] == primary[newest + "_delivery"]
+    assert primary["latest_delivery"]["status"] == "in_transit"
+    assert primary["tracking"] == previous and primary["delivery"]["status"] == "delivered"
+    assert (primary["ems_tracking"], primary["fedex_tracking"]) == (ems, fedex)
+    assert external["tracking"] == "external"
+    assert external["latest_tracking"] == "" and external["latest_delivery"] is None
 
 
 def test_quote_requires_order_access_and_matching_id(client):

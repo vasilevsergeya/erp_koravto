@@ -1,4 +1,4 @@
-"""Expense invoices with confirmed EMS tracking linked by the 1C invoice UUID."""
+"""Expense invoices with confirmed shipping labels linked by the 1C invoice UUID."""
 
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -63,6 +63,8 @@ class Summary(BaseModel):
     procurement: Progress | None = None
     tracking: str = ""
     delivery: dict | None = None
+    latest_tracking: str = ""
+    latest_delivery: dict | None = None
     fedex_delivery: dict | None = None
     ems_delivery: dict | None = None
     fedex_tracking: str = ""
@@ -167,37 +169,53 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
     if not by_id:
         return
     for row in rows:
+        row.latest_tracking = ""
         row.fedex_tracking = row.fedex_sync = ""
         row.ems_tracking = ""
         row.ems_sync = ""
         row.fee_krw = row.fee_usd = ""
-    issued = {}
+    issued: dict[tuple[str, str], str] = {}
+    latest: dict[str, tuple[datetime, str]] = {}
+
+    def register(invoice_id: str, track: str, document_id: str, created_at: datetime) -> None:
+        # Compare label times across carriers, independently of 1C sync and scan times.
+        issued[invoice_id, track] = document_id
+        key = (created_at, document_id)
+        if invoice_id not in latest or key > latest[invoice_id]:
+            latest[invoice_id] = key
+            by_id[invoice_id].latest_tracking = track
+
     fedex = select(
         FedexDocument.invoice_id, FedexDocument.tracking, FedexDocument.onec_sync, FedexDocument.id,
+        FedexDocument.created_at,
     ).where(
         FedexDocument.invoice_id.in_(by_id.keys()),
         FedexDocument.state.in_(("saving", "ready")),
-    )
-    for invoice_id, track, status, document_id in db.execute(fedex):
-        issued[invoice_id, track] = document_id
+    ).order_by(FedexDocument.created_at.desc(), FedexDocument.id.desc())
+    for invoice_id, track, status, document_id, created_at in db.execute(fedex):
         row = by_id[invoice_id]
+        if row.fedex_tracking or len(track) != 12 or not track.isascii() or not track.isdigit():
+            continue
+        register(invoice_id, track, document_id, created_at)
         row.fedex_tracking = track
         row.fedex_sync = status
         if row.tracking.strip() != track and status == "synced":
             row.fedex_sync = "conflict"
         if not row.tracking.strip():
             row.tracking = track
-    stmt = select(EmsDocument.invoice_id, EmsDocument.receipt, EmsDocument.id).where(
+    stmt = select(
+        EmsDocument.invoice_id, EmsDocument.receipt, EmsDocument.id, EmsDocument.created_at,
+    ).where(
         EmsDocument.invoice_id.in_(by_id.keys()),
         EmsDocument.mode == "production",
         EmsDocument.state.in_(("saving", "ready")),
-    ).order_by(EmsDocument.created_at.desc())
-    for invoice_id, receipt, document_id in db.execute(stmt):
+    ).order_by(EmsDocument.created_at.desc(), EmsDocument.id.desc())
+    for invoice_id, receipt, document_id, created_at in db.execute(stmt):
         track = confirmed_track(receipt)
         if not track or receipt.get("replaced_by") or by_id[invoice_id].ems_tracking:
             continue
         order = by_id[invoice_id]
-        issued[invoice_id, track] = document_id
+        register(invoice_id, track, document_id, created_at)
         order.ems_tracking = track
         order.ems_sync = receipt.get("onec_sync", "")
         fees = amounts(receipt)
@@ -223,6 +241,7 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
         order.fedex_delivery = status_for(invoice_id, order.fedex_tracking)
         order.ems_delivery = status_for(invoice_id, order.ems_tracking)
         order.delivery = status_for(invoice_id, order.tracking)
+        order.latest_delivery = status_for(invoice_id, order.latest_tracking)
 
 
 def attach_hs_rejections(db: Session, order: Detail) -> None:

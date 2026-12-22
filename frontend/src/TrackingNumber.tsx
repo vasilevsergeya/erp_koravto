@@ -18,7 +18,7 @@ function timestamp(title: string, value: string | null) {
   return Number.isFinite(time) ? title + " · " + dateTime.format(time) : "";
 }
 
-function DeliveryBadge({ data, tracking }: { data: Delivery; tracking: string }) {
+function DeliveryBadge({ data, tracking, statusOnly }: { data: Delivery; tracking: string; statusOnly: boolean }) {
   const { status, label, event_at, checked_at, unavailable } = useDelivery(data);
   const text = unavailable && !checked_at ? "Статус недоступен" : label;
   const details = [
@@ -30,7 +30,7 @@ function DeliveryBadge({ data, tracking }: { data: Delivery; tracking: string })
       : "Не удалось получить статус у перевозчика."),
   ].filter(Boolean).join("\n");
   // Only ERP-issued FedEx labels use 12 digits. Manual numbers have no delivery object.
-  if (unavailable && /^\d{12}$/.test(tracking)) {
+  if (!statusOnly && unavailable && /^\d{12}$/.test(tracking)) {
     return (
       <a className="delivery-badge" data-status={status} data-unavailable
         href={"https://www.fedex.com/fedextrack/?trknbr=" + encodeURIComponent(tracking)}
@@ -50,10 +50,12 @@ function DeliveryBadge({ data, tracking }: { data: Delivery; tracking: string })
   );
 }
 
-export function TrackingNumber({ value, delivery }: { value: string; delivery?: Delivery | null }) {
+export function TrackingNumber({ value, delivery, statusOnly = false }: {
+  value: string; delivery?: Delivery | null; statusOnly?: boolean;
+}) {
   if (!value) return <>—</>;
   return <>
     <span className="tracking-value">{value}</span>
-    {delivery && <> <DeliveryBadge data={delivery} tracking={value} /></>}
+    {delivery && <> <DeliveryBadge data={delivery} tracking={value} statusOnly={statusOnly} /></>}
   </>;
 }

@@ -31,6 +31,8 @@ type Order = PostalFee & {
   procurement?: PurchaseProgress | null;
   tracking: string;
   delivery?: Delivery | null;
+  latest_tracking: string;
+  latest_delivery?: Delivery | null;
   fedex_tracking: string;
   fedex_delivery?: Delivery | null;
   fedex_sync: string;
@@ -676,20 +678,12 @@ export function OnecOrders() {
                 <td>
                   {o.status ? <span className="oc-status">{o.status}</span> : "—"}
                   <PurchaseStatus data={o.procurement} compact />
-                  {o.fedex_tracking && <small className="oc-track">FedEx ·{" "}
-                    <TrackingNumber value={o.fedex_tracking} delivery={o.fedex_delivery} />
-                  </small>}
-                  {o.fedex_sync === "pending" && <small>FedEx ожидает записи в 1С</small>}
-                  {o.fedex_sync === "conflict" && <small className="oc-conflict">Сверить FedEx с 1С</small>}
-                  {(o.ems_tracking || (!o.fedex_tracking && o.tracking)) && (
+                  {(o.latest_tracking || o.tracking) && (
                     <small className="oc-track">
-                      {o.ems_tracking ? "EMS" : "Трек"} ·{" "}
-                      <TrackingNumber value={o.ems_tracking || o.tracking} delivery={o.ems_tracking ? o.ems_delivery : o.delivery} />
-                      {o.ems_tracking && <EmsFee fee={o} />}
+                      <TrackingNumber statusOnly value={o.latest_tracking || o.tracking}
+                        delivery={o.latest_tracking ? o.latest_delivery : o.delivery} />
                     </small>
                   )}
-                  {o.ems_sync === "pending" && <small>Ожидает записи в 1С</small>}
-                  {o.ems_sync === "conflict" && <small className="oc-conflict">Сверить с 1С</small>}
                 </td>
                 <td><ChevronRight size={15} aria-hidden /></td>
               </tr>
