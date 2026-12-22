@@ -414,6 +414,30 @@
 .pr td input[type="number"] {
   width: 77px;
 }
+.pr .pr-promise-hint {
+  margin: 4px 0 10px;
+}
+.pr td input.pr-promise {
+  width: 8em;
+  height: 30px;
+  font-variant-numeric: tabular-nums;
+}
+.pr td input.pr-promise[data-edited="true"] {
+  background: #e8faf6;
+  border-color: #168f96;
+}
+.pr td input.pr-promise[aria-invalid="true"] {
+  background: #fff3e6;
+  border-color: #ba5211;
+}
+.pr-promise-summary {
+  flex: 1 1 270px;
+}
+.pr .pr-link:disabled {
+  opacity: 0.55;
+  cursor: default;
+  text-decoration: none;
+}
 .pr tbody tr:last-child td {
   border-bottom: 0;
 }

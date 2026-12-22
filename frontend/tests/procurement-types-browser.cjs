@@ -32,6 +32,7 @@ async function run() {
   const lookups = [], supplierEdits = [];
   const extraOrders = [];
   const deletions = [];
+  const promises = [];
   const draftRow = {
     id: 9, version: 4, stage: "draft", supplier_id: 1, supplier: vendors[0].name,
     header: { buyer: "Test", phone: "000", vendor: vendors[0].name, brand: "TEST" },
@@ -97,6 +98,15 @@ async function run() {
         return send({ id, channel: id === "legacy" ? " #8888 " : "" });
       }
       if (p === "/api/procurement/requests/8") return deleted.has(8) ? send({ detail: "Not available" }, 404) : send(doc);
+      if (p === "/api/procurement/requests/8/promises" && request.method() === "POST") {
+        const body = request.postDataJSON();
+        promises.push(body);
+        if (doc.stage !== "sent" || doc.version !== body.version) return send({ detail: "Conflict" }, 409);
+        if (promises.length === 1) return send({ detail: "Ошибка сохранения ответа" }, 503);
+        for (const change of body.lines) Object.assign(doc.lines.find(l => l.id === change.id), change);
+        doc.version++;
+        return send({ id: 8 });
+      }
       if (p.startsWith("/api/procurement/requests/8/lines/")) {
         const id = Number(p.split("/").pop());
         const { version, ...body } = request.postDataJSON();
@@ -505,6 +515,7 @@ async function run() {
     await visible("↳ Заказ INV-009");
     await visible("↳ Заказ INV-010");
     assert.equal(await text("Ответ / приёмка").count(), 0);
+    assert.equal(await page.locator("input.pr-promise").count(), 0);
     const deleteFromCard = page.getByRole("button", { name: "Удалить заявку", exact: true });
     await deleteFromCard.click();
     await deletePrompt("ЗП-0008", "Vendor 5");
@@ -557,6 +568,26 @@ async function run() {
     await received.fill("1");
     await submit();
     assert.deepEqual(actions.at(-1), { id: 3, version: 4, promised: 4, refused: 2, received: 1 });
+
+    // A single order and its part share the same edit, bounded by receipts and saved refusals.
+    const footer = page.locator(".pr-foot");
+    const saveReply = footer.getByRole("button", { name: "Сохранить ответ" });
+    const single = page.locator("tbody").filter({ hasText: "PART-CCC" });
+    const singlePart = single.locator(".pr-group input.pr-promise");
+    const singleOrder = single.locator("tr:not(.pr-group) input.pr-promise");
+    for (const value of ["0", "9", "2.5"]) {
+      await singlePart.fill(value);
+      assert.ok(await saveReply.isDisabled());
+    }
+    await singlePart.fill("6");
+    assert.equal(await singleOrder.inputValue(), "6");
+    await singleOrder.fill("3");
+    assert.equal(await singlePart.inputValue(), "3");
+    assert.deepEqual(await single.locator("td:nth-child(4)").allTextContents(), ["7", "7"]);
+    await footer.getByRole("button", { name: "Сбросить" }).click();
+    assert.equal(await singleOrder.inputValue(), "4");
+    assert.deepEqual(await single.locator("td:nth-child(4)").allTextContents(), ["2", "2"]);
+
     await openAnswer("PART-CCC", "INV-008");
     await refused.fill("1");
     assert.ok(await save.isDisabled());
@@ -570,6 +601,40 @@ async function run() {
     assert.deepEqual(lookups.sort(), ["empty", "legacy", "unavailable"]);
     assert.equal(doc.stage, "sent");
     assert.equal(doc.lines[2].received, 1);
+
+    // A shared part has calculated totals. Untouched zeroes stay pending, an explicit zero refuses all.
+    const shared = page.locator("tbody").filter({ hasText: "PART-AAA" });
+    const summary = shared.locator(".pr-group");
+    const orderRow = number => shared.locator("tr").filter({ hasText: number });
+    assert.equal(await summary.locator("input").count(), 0);
+    const partial = orderRow("INV-009").locator("input.pr-promise");
+    const zero = orderRow("INV-010").locator("input.pr-promise");
+    await partial.fill("4");
+    assert.equal(await orderRow("INV-009").locator("td").nth(3).innerText(), "6");
+    assert.equal(await summary.locator("td").nth(2).innerText(), "8");
+    assert.equal(await summary.locator("td").nth(3).innerText(), "22");
+    await zero.press("Control+a");
+    await zero.press("0");
+    assert.equal(await orderRow("INV-010").locator("td").nth(3).innerText(), "10");
+    assert.equal(await summary.locator("td").nth(3).innerText(), "32");
+    assert.deepEqual(promises, []);
+    assert.equal(doc.version, 6);
+    const expectedReply = { version: 6, lines: [
+      { id: 4, promised: 4, refused: 6 },
+      { id: 5, promised: 0, refused: 10 },
+    ] };
+    await saveReply.click();
+    await page.getByText("Ошибка сохранения ответа").first().waitFor();
+    assert.deepEqual(promises, [expectedReply]);
+    assert.equal(await partial.inputValue(), "4");
+    assert.equal(doc.version, 6);
+    await saveReply.click();
+    await saveReply.waitFor({ state: "hidden" });
+    assert.deepEqual(promises, [expectedReply, expectedReply]);
+    assert.equal(doc.version, 7);
+    assert.equal(await summary.locator("td").nth(3).innerText(), "32");
+    assert.equal(doc.lines[2].received, 1);
+
     await deleteFromCard.click();
     await deletePrompt("ЗП-0008", "Vendor 5");
     const warning = (await modal.locator(".pr-delete-dialog > :not(:first-child)").allTextContents()).join(" ");
@@ -588,7 +653,7 @@ async function run() {
     assert.equal(await deleteFromCard.count(), 0);
     assert.deepEqual(deletions, [expectedDelete, expectedDelete, {
       method: "POST", path: "/api/procurement/requests/8/delete",
-      body: { version: 6, confirmed: true },
+      body: { version: 7, confirmed: true },
     }]);
     assert.deepEqual(errors, []);
     console.log("OK: period, 2x8 cards, channel and status, reorders and accepted orders, type search, filter, bulk pick, change, save, empty, legacy, no matches, refresh");

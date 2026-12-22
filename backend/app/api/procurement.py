@@ -104,6 +104,16 @@ class Answer(Version):
     received: Qty
 
 
+class PromiseLine(Form):
+    id: int = Field(strict=True, gt=0)
+    promised: Qty
+    refused: Qty
+
+
+class Promises(Version):
+    lines: list[PromiseLine] = Field(min_length=1, max_length=1000)
+
+
 def rows(db, sql, **params):
     return [dict(row) for row in db.execute(text(sql), params).mappings()]
 
@@ -719,6 +729,41 @@ def delete_request(key: int, body: DeleteRequest, db: DB, actor: User):
         dict(key=key),
     )
     return finish(db, key, actor, "delete", {"stage": doc["stage"], "version": body.version})
+
+
+@router.post("/requests/{key}/promises")
+def save_promises(key: int, body: Promises, db: DB, actor: User):
+    check_version(document(db, key, True), body.version, "sent")
+    if len({item.id for item in body.lines}) != len(body.lines):
+        raise HTTPException(422, "Строка заявки указана повторно.")
+    lines = {row["id"]: row for row in lines_for(db, key)}
+    invoices = set()
+    # Only explicitly edited lines receive a final answer. Untouched zeros are still pending.
+    for item in body.lines:
+        line = lines.get(item.id)
+        if line is None:
+            raise HTTPException(409, "Строка не найдена в заявке. Обновите документ.")
+        if (
+            item.promised + item.refused != line["asked"]
+            or item.promised < line["received"]
+            or item.refused < line["refused"]
+        ):
+            raise HTTPException(
+                422,
+                f"{line['part']} · заказ {line['number']}. Укажите от {line['received']} "
+                f"до {line['asked'] - line['refused']} шт. Остаток должен быть в отказе.",
+            )
+        invoices.add(line["invoice"])
+
+    for invoice in sorted(invoices):
+        invoice_lock(db, invoice)
+    db.execute(
+        text("""UPDATE supply_line SET promised=:promised,refused=:refused
+                WHERE request_id=:key AND id=:id"""),
+        [dict(key=key, **item.model_dump()) for item in body.lines],
+    )
+    db.execute(text("UPDATE supply_request SET version=version+1 WHERE id=:key"), dict(key=key))
+    return finish(db, key, actor, "promises", body.model_dump())
 
 
 @router.post("/requests/{key}/lines/{line_id}")

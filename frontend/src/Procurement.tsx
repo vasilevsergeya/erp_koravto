@@ -12,7 +12,7 @@ import {
   Truck,
   X,
 } from "lucide-react";
-import { api, downloadFile, type User } from "./api";
+import { api, ApiError, downloadFile, type User } from "./api";
 import { PurchaseStatus, type PurchaseProgress } from "./ProcurementProgress";
 import "./procurement.css";
 
@@ -1880,6 +1880,15 @@ function AnswerFields({ line, channel }: { line: Line; channel?: string }) {
   );
 }
 
+type PromiseDraft = { version: number; values: Map<number, string> };
+
+function previewPromise(line: Line, value: string) {
+  const promised = Number(value);
+  if (!/^\d+$/.test(value) || promised < line.received || promised > line.asked - line.refused)
+    return null;
+  return { ...line, promised, refused: line.asked - promised };
+}
+
 function DocumentView({
   doc,
   supplier,
@@ -1896,6 +1905,9 @@ function DocumentView({
   refresh: () => Promise<void>;
 }) {
   const [answer, setAnswer] = useState<(Line & { version: number })>();
+  const [changes, setChanges] = useState<PromiseDraft>();
+  const [saveError, setSaveError] = useState<unknown>();
+  const cache = useQueryClient();
   const channels = useInvoiceChannels(doc.lines);
   const { error, busy, run } = useAction();
   const path = root + "/requests/" + doc.id;
@@ -1903,12 +1915,97 @@ function DocumentView({
     sent = doc.stage === "sent";
   const updates = doc.status_updates ?? [];
   const retryable = updates.some((u) => ["pending", "failed"].includes(u.state));
+  const stale = changes && (changes.version !== doc.version ||
+    (saveError instanceof ApiError && saveError.status === 409));
+  const previews = new Map<number, Line | null>();
   const groups = new Map<string, Line[]>();
   for (const line of doc.lines) {
+    const value = changes?.values.get(line.id);
+    if (value !== undefined) previews.set(line.id, previewPromise(line, value));
     const k = groupKey(line);
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k)!.push(line);
   }
+  const pending = Array.from(previews.values()).filter((l): l is Line => l !== null);
+  const invalid = pending.length !== previews.size;
+  const extraRefused = sum(doc.lines, (l) => (previews.get(l.id)?.refused ?? l.refused) - l.refused);
+  useEffect(() => {
+    if (!changes) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [changes]);
+
+  const changePromise = (line: Line, value?: string) => {
+    if (busy || stale) return;
+    const values = new Map(changes?.values);
+    const proposed = value === undefined ? null : previewPromise(line, value);
+    if (value === undefined || (proposed?.promised === line.promised && proposed.refused === line.refused))
+      values.delete(line.id);
+    else values.set(line.id, value);
+    setChanges(values.size ? { version: changes?.version ?? doc.version, values } : undefined);
+    setSaveError(undefined);
+  };
+  const savePromises = () => {
+    if (!sent || !changes || stale || invalid || !pending.length) return;
+    void run(async () => {
+      setSaveError(undefined);
+      try {
+        await api(path + "/promises", "POST", {
+          version: changes.version,
+          lines: pending.map(({ id, promised, refused }) => ({ id, promised, refused })),
+        });
+      } catch (e) {
+        setSaveError(e);
+        return;
+      }
+      // Keep the accepted quantities visible even if the subsequent read fails.
+      cache.setQueryData<Doc>(["supply", "doc", doc.id], (current) =>
+        current?.version === changes.version ? {
+          ...current, version: current.version + 1,
+          lines: current.lines.map((l) => previews.get(l.id) ?? l),
+        } : current,
+      );
+      setChanges(undefined);
+      await refresh();
+    });
+  };
+  const quantity = (line: Line, group = false) => {
+    const max = line.asked - line.refused;
+    if (!sent || max === line.received) return line.promised;
+    const value = changes?.values.get(line.id);
+    const bad = previews.get(line.id) === null;
+    const label = `Обещано всего · ${line.part} · ${line.kind}`;
+    return (
+      <>
+        <input
+          type="number" inputMode="numeric" min={line.received} max={max} step={1}
+          className="pr-promise" aria-invalid={bad} data-line={line.id} data-edited={value !== undefined}
+          aria-label={group ? label : `${label} · заказ ${line.number}`}
+          title={`От ${line.received} до ${max} шт. Остаток попадёт в отказ.`}
+          value={value ?? line.promised}
+          disabled={busy || stale}
+          tabIndex={group ? -1 : 0}
+          onFocus={(e) => e.currentTarget.select()}
+          // Typing 0 over a pending 0 is an explicit refusal, focusing alone isn't.
+          onInput={(e) => changePromise(line, e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") changePromise(line);
+            if (e.key !== "Enter") return;
+            e.preventDefault();
+            if (bad) return;
+            const fields = e.currentTarget.closest("table")!.querySelectorAll<HTMLInputElement>(
+              "tr:not(.pr-group) input.pr-promise:enabled",
+            );
+            const index = Array.from(fields).findIndex((input) => input.dataset.line === String(line.id));
+            if (fields[index + 1]) fields[index + 1].focus();
+            else e.currentTarget.blur();
+          }}
+        />
+        {bad && !group && <small className="pr-warning">Целое от {line.received} до {max}</small>}
+      </>
+    );
+  };
   const state = totals(doc.lines);
   const post = (suffix: string, fields = {}) =>
     void run(async () => {
@@ -1936,7 +2033,10 @@ function DocumentView({
           size="sm"
           variant="default"
           leftSection={<ArrowLeft size={16} />}
-          onClick={back}
+          disabled={busy}
+          onClick={() => {
+            if (!changes || confirm("Выйти без сохранения ответа поставщика?")) back();
+          }}
         >
           К списку
         </Button>
@@ -1968,7 +2068,7 @@ function DocumentView({
             type="button"
             color="red"
             variant="subtle"
-            disabled={busy}
+            disabled={busy || !!changes}
             leftSection={<Trash2 size={16} />}
             onClick={() => remove({ ...doc, supplier: supplier?.name || doc.header.vendor })}
           >
@@ -1987,7 +2087,7 @@ function DocumentView({
             </div>
           ))}
           {retryable && (
-            <Button mt="xs" size="xs" variant="default" loading={busy} onClick={() => post("sync")}>
+            <Button mt="xs" size="xs" variant="default" loading={busy} disabled={!!changes} onClick={() => post("sync")}>
               Повторить синхронизацию с 1С
             </Button>
           )}
@@ -2018,6 +2118,12 @@ function DocumentView({
       </section>
       <div className="pr-card pr-scroll">
         <h3>Товары и распределение по заказам</h3>
+        {sent && (
+          <small className="pr-promise-hint">
+            Введите обещанное количество. Остаток попадёт в «Отказано» только в изменённых строках.
+            Если ответа по части товара ещё нет, используйте «Ответ / приёмка».
+          </small>
+        )}
         <table>
           <thead>
             <tr>
@@ -2034,7 +2140,8 @@ function DocumentView({
             </tr>
           </thead>
           {Array.from(groups.entries()).map(([k, lines]) => {
-            const t = totals(lines);
+            const t = totals(lines.map((l) => previews.get(l.id) ?? l));
+            const incomplete = lines.some((l) => previews.get(l.id) === null);
             return (
               <tbody key={k}>
                 <tr className="pr-group">
@@ -2043,8 +2150,8 @@ function DocumentView({
                     <small>{lines[0].name}</small>
                   </td>
                   <td>{t.asked}</td>
-                  <td>{t.promised}</td>
-                  <td>{t.refused}</td>
+                  <td>{lines.length === 1 ? quantity(lines[0], true) : incomplete ? "—" : t.promised}</td>
+                  <td>{incomplete ? "—" : t.refused}</td>
                   <td>{t.received}</td>
                   <td>{amount(lines)}</td>
                 </tr>
@@ -2055,13 +2162,20 @@ function DocumentView({
                       {channels[l.invoice] && ` (${channels[l.invoice]})`}
                     </td>
                     <td>{l.asked}</td>
-                    <td>{l.promised}</td>
-                    <td>{l.refused}</td>
+                    <td>{quantity(l)}</td>
+                    <td className={(previews.get(l.id)?.refused ?? 0) > l.refused ? "pr-warning" : undefined}>
+                      {previews.has(l.id) ? previews.get(l.id)?.refused ?? "—" : l.refused}
+                    </td>
                     <td>{l.received}</td>
                     <td>
-                      {sent && (
+                      {sent && previews.has(l.id) ? (
+                        <button className="pr-link" disabled={busy || stale} onClick={() => changePromise(l)}>
+                          Сбросить строку
+                        </button>
+                      ) : sent && (
                         <button
                           className="pr-link"
+                          disabled={busy || !!changes}
                           onClick={() => setAnswer({ ...l, version: doc.version })}
                         >
                           Ответ / приёмка
@@ -2086,6 +2200,29 @@ function DocumentView({
           </p>
         )}
       </div>
+      {changes && (
+        <div className="pr-foot">
+          <Notice error={saveError} />
+          <div className="pr-tools">
+            <div className="pr-promise-summary" aria-live="polite">
+              {stale ? <b className="pr-warning">Заявка изменилась. Сбросьте правки и проверьте новые данные.</b>
+                : invalid ? <b className="pr-warning">Проверьте выделенные количества.</b>
+                : <b>Изменено строк · {pending.length} · Обещано {sum(pending, (l) => l.promised)} шт.</b>}
+              {extraRefused > 0 && (
+                <small className="pr-warning">В отказ перейдёт {extraRefused} шт. После сохранения уменьшить отказ нельзя.</small>
+              )}
+            </div>
+            <Button variant="default" disabled={busy} onClick={() => {
+              setChanges(undefined);
+              setSaveError(undefined);
+              if (stale) void refresh();
+            }}>Сбросить</Button>
+            <Button color="teal" loading={busy} disabled={invalid || stale} onClick={savePromises}>
+              Сохранить ответ
+            </Button>
+          </div>
+        </div>
+      )}
       {draft && (
         <div className="pr-tools">
           <Button

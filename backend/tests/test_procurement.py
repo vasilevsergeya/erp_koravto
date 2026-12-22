@@ -13,6 +13,7 @@ from zipfile import ZipFile
 
 import httpx
 from fastapi import BackgroundTasks, HTTPException, Response
+from pydantic import ValidationError
 
 from app.api import procurement as p
 from app.core.db import SessionLocal
@@ -399,6 +400,77 @@ class SupplyTest(unittest.TestCase):
             with self.assertRaises(HTTPException):
                 p.pick_order(invoice, db, 1)
             read.assert_not_called()
+
+    def test_promises_require_explicit_integer_quantities_without_receipts(self):
+        answer = dict(id=1, promised=1, refused=0)
+        for lines in (
+            [], [dict(id=1, promised=1)], [dict(answer, received=0)], [dict(answer, promised=-1)],
+            [dict(answer, promised=0.5)], [dict(answer, refused=True)], [dict(answer, id=0)],
+        ):
+            with self.subTest(lines=lines), self.assertRaises(ValidationError):
+                p.Promises(version=1, lines=lines)
+
+    @unittest.skipUnless(os.getenv("SUPPLY_TEST_DB") == "1", "isolated test database required")
+    def test_promises_are_atomic_and_only_resolve_edited_orders(self):
+        actor = SimpleNamespace(id=uuid4())
+        invoices = sorted([uuid4() for _ in range(3)])
+        item = SimpleNamespace(part="PART", kind="A", kind_name="A", qty=4, received_qty=0)
+
+        def order(db, invoice):
+            return SimpleNamespace(id=invoice, number="001", status="Заказ принят", items=[item])
+
+        with (
+            SessionLocal() as db,
+            patch.object(p, "read_order", side_effect=order),
+            patch.object(p, "supplier_types", return_value=p.SupplierTypes({"A"})),
+            patch.object(p, "catalog"),
+            patch.object(p, "waiting_payload", return_value=None),
+        ):
+            vendor = p.save_supplier(p.Supplier(name=str(uuid4())), db)
+            draft = p.Draft(
+                supplier_id=vendor["id"], owner="Test", day=date.today(), due=date.today(),
+                header=dict(buyer="Test", vendor="Test", brand="A", phone="000"),
+                lines=[dict(invoice=i, part="PART", kind="A", asked=4) for i in invoices],
+            )
+            key = p.draft(draft, db, actor)["id"]
+            first, second, untouched = p.lines_for(db, key)
+            decline = dict(id=second["id"], promised=0, refused=4)
+            with self.assertRaises(HTTPException) as error:
+                p.save_promises(key, p.Promises(version=1, lines=[decline]), db, actor)
+            self.assertEqual(error.exception.status_code, 409)
+            db.rollback()
+            p.mark_sent(key, p.Version(version=1), db, actor, BackgroundTasks())
+            p.answer(key, first["id"], p.Answer(version=2, promised=2, received=1, refused=1), db, actor)
+            before = p.request_info(key, db)
+            answer = dict(id=first["id"], promised=3, refused=1)
+            for invalid, status in (
+                (decline, 422), (dict(answer, id=untouched["id"] + 1), 409),
+                (dict(answer, promised=0, refused=4), 422), (dict(answer, promised=4, refused=0), 422),
+                (dict(answer, promised=2), 422), (dict(answer, promised=4), 422),
+            ):
+                body = p.Promises(version=3, lines=[decline, invalid])
+                with self.subTest(invalid=invalid), self.assertRaises(HTTPException) as error:
+                    p.save_promises(key, body, db, actor)
+                self.assertEqual(error.exception.status_code, status)
+                self.assertEqual(p.request_info(key, db), before)
+                db.rollback()
+
+            body = p.Promises(version=3, lines=[decline, answer])
+            with patch.object(p, "invoice_lock", wraps=p.invoice_lock) as lock:
+                self.assertEqual(p.save_promises(key, body, db, actor), {"id": key})
+                self.assertEqual([c.args[1] for c in lock.call_args_list], invoices[:2])
+            with self.assertRaises(HTTPException) as stale:
+                p.save_promises(key, body, db, actor)
+            self.assertEqual(stale.exception.status_code, 409)
+            db.rollback()
+            saved = p.request_info(key, db)
+            self.assertEqual(saved["version"], 4)
+            self.assertEqual(saved["lines"], [
+                dict(first, promised=3, refused=1, received=1), dict(second, refused=4), untouched,
+            ])
+            events = p.rows(db, "SELECT actor,data FROM supply_event WHERE request_id=:key "
+                             "AND action='promises'", key=key)
+            self.assertEqual(events, [dict(actor=str(actor.id), data=body.model_dump())])
 
     @unittest.skipUnless(os.getenv("SUPPLY_TEST_DB") == "1", "isolated test database required")
     def test_workflow(self):
