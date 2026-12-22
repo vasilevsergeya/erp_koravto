@@ -199,14 +199,14 @@ export function InvoiceLines({ items, original, gross, carrier, changeItems, val
   const fitted = fitWeights(items, gross);
   return (
     <>
-      {valuation && <Alert color="blue" mb="sm" title="Стоимость товаров для инвойса">
-        <Radio.Group label={`Сумма строк в 1С · ${valuation.total} · валюта ${valuation.currency}`}
+      {valuation && <Alert className="shipment-valuation" role="group" color="blue" mb={6}>
+        <Radio.Group label={`Стоимость товаров в 1С · ${valuation.total} ${valuation.currency}`}
           value={mode ?? ""} onChange={(v) => {
             const selected = v as AmountMode;
             const cents = valuation[selected];
             if (cents) changeItems(items.map((item, i) => ({...item, cents: cents[i]})), selected);
           }}>
-          <Stack gap="xs" mt="xs">
+          <div className="shipment-choices">
             {valuation.convert ? <Radio value="convert"
               label={`Пересчитать из ${valuation.currency} в USD · ${sumUsd(valuation.convert)}`}
               description={`1 USD = ${valuation.per_usd} ${valuation.currency} · Frankfurter · ${rateDate(valuation.as_of)}`} />
@@ -214,15 +214,15 @@ export function InvoiceLines({ items, original, gross, carrier, changeItems, val
             {valuation.already_usd && <Radio value="already_usd"
               label={`Суммы уже в USD · ${sumUsd(valuation.already_usd)}`}
               description="Выберите, только если цены в накладной фактически указаны в долларах." />}
-          </Stack>
+          </div>
         </Radio.Group>
       </Alert>}
-      {!!items.length && <Stack gap={4} my="sm">
+      {!!items.length && <Stack className="shipment-weights" gap={3} my={6}>
         <Group gap="xs">
           <Text size="sm" fw={600} aria-live="polite">
             Товары · {net} г · Посылка · {gross} г
           </Text>
-          <Button size="xs" variant="light" type="button" disabled={!fitted || (!missing && net === gross)}
+          <Button size="xs" variant="light" color="teal.9" type="button" disabled={!fitted || (!missing && net === gross)}
             onClick={() => fitted && applyWeights(fitted)}>Подогнать под общий вес</Button>
           {modified && <Button size="xs" variant="subtle" color="gray" type="button"
             onClick={() => applyWeights(original.map(row => row.grams))}>Вернуть исходные веса</Button>}
@@ -257,14 +257,14 @@ export function InvoiceLines({ items, original, gross, carrier, changeItems, val
                     NS-PID {productIds[i].nspid} · S-PID {productIds[i].spid}
                   </Text>}
                 </td>
-                <td>
+                <td data-label="Название на английском">
                   <TextInput size="xs" aria-label={`Название позиции ${i+1}`}
                     value={row.description} maxLength={250} title={row.description}
                     {...descriptionProps(row.description)}
                     onChange={e => editLine(i, { description: e.currentTarget.value })} />
                 </td>
                 <td>{row.qty}</td>
-                <td>
+                <td data-label="Нетто, г">
                   <TextInput size="xs" aria-label={`Нетто строки ${i+1}, г`} inputMode="numeric"
                     description={original[i].grams !== row.grams && original[i].grams
                       ? `Было ${original[i].grams} г` : undefined}
@@ -274,7 +274,7 @@ export function InvoiceLines({ items, original, gross, carrier, changeItems, val
                       if (/^[0-9]{0,7}$/.test(v)) editLine(i, { grams: Number(v) });
                     }} />
                 </td>
-                <td>
+                <td data-label="HS-код">
                   {carrier === "EMS" ? <EmsHsField index={i} hs={row.hs} rejected={rejectedHs?.get(i)}
                     focus={focusHs === i} onFocused={onHsFocused}
                     error={!validHs(row.hs) && (row.hs ? "6–10 цифр" : "Укажите код")}
@@ -284,7 +284,7 @@ export function InvoiceLines({ items, original, gross, carrier, changeItems, val
                     error={!validHs(row.hs) && (row.hs ? "6–10 цифр" : "Укажите код")}
                     onChange={e => editLine(i, { hs: e.currentTarget.value.trim() })} />}
                 </td>
-                <td>{original[i].origin ? countryText(row.origin) : (
+                <td data-label="Страна">{original[i].origin ? countryText(row.origin) : (
                   <TextInput size="xs" aria-label={`Страна производства позиции ${i+1}`}
                     maxLength={2} placeholder="Код" value={row.origin}
                     description={countryName(row.origin)} error={!countryName(row.origin)}

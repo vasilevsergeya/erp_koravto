@@ -269,17 +269,13 @@ function OrderDetails({ order: o }: { order: Detail }) {
       client.setQueryData(["onec-order", o.id], data.order);
     },
   });
-  if (panel) return (
-    <>
-      <Button variant="subtle" mb="sm" size="xs" leftSection={<ArrowLeft size={15} />} onClick={() => setPanel(undefined)}>
-        К заказу
-      </Button>
-      {panel.carrier === "ems"
-        ? <Ems admin={false} invoiceId={o.id} editHs={panel.editHs} selectedService={panel.service}
-            historyOnly={!panel.service && !panel.editHs} />
-        : <Fedex id={o.id} service={panel.service} />}
-    </>
-  );
+  if (panel) {
+    const back = () => setPanel(undefined);
+    return panel.carrier === "ems"
+      ? <Ems admin={false} invoiceId={o.id} editHs={panel.editHs} selectedService={panel.service}
+          historyOnly={!panel.service && !panel.editHs} back={back} />
+      : <Fedex id={o.id} service={panel.service} back={back} />;
+  }
   const r = o.recipient;
   const extras = o.extra_received ?? [];
   const known = o.receipt_status === "ok";

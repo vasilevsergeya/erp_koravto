@@ -1,15 +1,16 @@
 import { useState } from "react";
 import {
-  Alert, Badge, Button, Checkbox, Group, Loader, Modal, NativeSelect, Radio, Stack, Text, TextInput,
+  Alert, Badge, Button, Checkbox, Group, Loader, NativeSelect, Radio, Stack, Text,
 } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileText, PackageCheck, RefreshCw } from "lucide-react";
+import { FileText, PackageCheck } from "lucide-react";
 import { api } from "./api";
 import {
-  AddressFields, checkGoods, countryText, InvoiceLines, shippingItems, usd, type Address, type Line, type Sender,
+  checkGoods, countryText, InvoiceLines, shippingItems, usd, type Address, type Line, type Sender,
   AmountSummary, CarrierWarning, useInvoiceShipping, type InvoiceTotals, type AmountMode, type Valuation,
 } from "./ShippingFields";
 import "./ems.css";
+import { ShipmentBar, ShipmentDialog, ShipmentForm, useShipmentHistory } from "./ShipmentForm";
 
 type Parcel = {
   country: string; recipient: Address; tax_id: string; items: Line[];
@@ -66,9 +67,18 @@ function Confirm({ order, parcel, service, previous, close, issue, amountMode }:
   const shipping = useInvoiceShipping(order.invoice_totals, amountMode, parcel.items);
   const mismatch = order.current_tracking !== (previous?.tracking || "");
   const needsEmail = duties === "DAP" && !parcel.recipient.email.trim();
-  return <Modal opened onClose={close} title={<b>{previous ? "Перевыпуск" : "Выпуск"} квитанции FedEx</b>}
-    size="lg" centered>
-    <Stack gap="md">
+  return <ShipmentDialog title={(previous ? "Перевыпуск" : "Выпуск") + " квитанции FedEx"} close={close}
+    submit={
+        <Button color="teal.8" disabled={!service || !duties || !invoice || !agreed || needsEmail || shipping.blocked}
+          onClick={() => issue({
+            service, duties, invoice, shipment_purpose: purpose,
+            parcel: { ...parcel, items: shippingItems(parcel.items) },
+            revision: order.revision, confirm: true, amount_mode: amountMode,
+            include_shipping: shipping.included,
+            confirm_mismatch: mismatch, reissue_of: previous?.id, confirm_reissue: !!previous,
+          })}>Получить трек FedEx</Button>
+    }>
+      <Text size="sm">Тариф · <b>{order.services[service]}</b></Text>
       <Text size="sm">Заказ {order.channel || order.number} · {parcel.recipient.name} · {countryText(parcel.country)}
         <br />1 место · {parcel.gross} г · {parcel.items.length} поз. · {usd(parcel.items.reduce((v, i) => v + i.cents, 0))}
         {order.packaging && <><br />Упаковка · {hasMeasurements(parcel)
@@ -79,17 +89,16 @@ function Confirm({ order, parcel, service, previous, close, issue, amountMode }:
       </Text>
       <AmountSummary info={order.valuation} mode={amountMode} />
       <CarrierWarning invoice={order} service="FedEx" />
-      <Text size="sm">Тариф · <b>{order.services[service]}</b></Text>
       <NativeSelect label="Цель отправления" value={purpose}
         description={purpose === "SAMPLE" ? "Если товар продан, выберите SOLD — Продажа." : undefined}
         onChange={e => setPurpose(e.currentTarget.value)}
         data={Object.entries(order.shipment_purposes).map(([value, title]) =>
           ({ value, label: `${value} — ${title}` }))} />
       <Radio.Group label="Кто оплачивает пошлины и налоги?" value={duties} onChange={setDuties}>
-        <Stack gap="xs" mt="xs">
+        <Group gap="md" mt={6}>
           <Radio value="DDP" label="DDP — отправитель" />
           <Radio value="DAP" label="DAP — получатель" />
-        </Stack>
+        </Group>
       </Radio.Group>
       {needsEmail && <Alert color="orange">Для DAP вернитесь к форме и укажите email получателя.</Alert>}
       <Radio.Group label="Как оформить коммерческий инвойс?" value={invoice} onChange={setInvoice}>
@@ -110,22 +119,10 @@ function Confirm({ order, parcel, service, previous, close, issue, amountMode }:
       <Checkbox checked={agreed} onChange={e => setAgreed(e.currentTarget.checked)}
         label={previous || mismatch ? "Подтверждаю выпуск нового трека и обновление заказа в ERP и 1С"
           : "Подтверждаю реальную регистрацию отправления в FedEx"} />
-      <Group justify="flex-end">
-        <Button variant="default" onClick={close}>Назад</Button>
-        <Button color="violet" disabled={!service || !duties || !invoice || !agreed || needsEmail || shipping.blocked}
-          onClick={() => issue({
-            service, duties, invoice, shipment_purpose: purpose,
-            parcel: { ...parcel, items: shippingItems(parcel.items) },
-            revision: order.revision, confirm: true, amount_mode: amountMode,
-            include_shipping: shipping.included,
-            confirm_mismatch: mismatch, reissue_of: previous?.id, confirm_reissue: !!previous,
-          })}>Получить трек FedEx</Button>
-      </Group>
-    </Stack>
-  </Modal>;
+  </ShipmentDialog>;
 }
 
-export function Fedex({ id, service }: { id: string; service?: string }) {
+export function Fedex({ id, service, back }: { id: string; service?: string; back: () => void }) {
   const queries = useQueryClient();
   const url = "/api/fedex/invoices/" + id;
   const [changes, setChanges] = useState<{ parcel: Parcel; amountMode?: AmountMode }>();
@@ -140,6 +137,10 @@ export function Fedex({ id, service }: { id: string; service?: string }) {
     } });
   const history = useQuery({ ...options, queryKey: ["fedex-documents", id],
     queryFn: () => api<Doc[]>(url + "/documents") });
+  const docs = history.data ?? [];
+  const previous = docs.find(d => d.state === "ready" || d.state === "saving");
+  const waiting = docs.some(d => ["requesting", "uncertain"].includes(d.state));
+  const view = useShipmentHistory(waiting || previous?.state === "saving" || previous?.onec_sync === "pending");
   const action = useMutation({
     mutationFn: ({ route, body }: { route: string; body?: object }) => api<Doc>(route, "POST", body),
     retry: false, gcTime: 0,
@@ -151,11 +152,9 @@ export function Fedex({ id, service }: { id: string; service?: string }) {
         void queries.invalidateQueries({ queryKey: ["onec-orders"] });
       }
       await Promise.all([history.refetch(), issued && order.refetch()]);
+      view.reveal();
     },
   });
-  const docs = history.data ?? [];
-  const previous = docs.find(d => d.state === "ready" || d.state === "saving");
-  const waiting = docs.some(d => ["requesting", "uncertain"].includes(d.state));
   const o = service ? order.data : undefined;
   const serviceName = o && service ? o.services[service] : undefined;
   const edits = revision === o?.revision ? changes : undefined;
@@ -168,19 +167,17 @@ export function Fedex({ id, service }: { id: string; service?: string }) {
     setRevision(o.revision);
     setChanges({ parcel: { ...p, ...patch }, amountMode });
   };
-  return <section className="ems-panel surface">
-    <Group justify="space-between">
-      <Group gap="xs"><Badge color="violet" size="lg">FedEx</Badge>
-        <b>{o && (o.channel || o.number)}</b>{serviceName && <span>{serviceName}</span>}</Group>
-      <Button variant="subtle" size="xs" disabled={busy} leftSection={<RefreshCw size={14} />}
-        onClick={() => { action.reset(); void history.refetch(); if (service) void order.refetch(); }}>Обновить</Button>
-    </Group>
+  return <section className="ems-panel shipment-panel">
+    <ShipmentBar service={serviceName || (service ? "FedEx" : "Документы FedEx")} back={back}
+      busy={busy} history={view} count={service ? docs.length : 0}
+      refresh={() => { action.reset(); void history.refetch(); if (service) void order.refetch(); }} />
     {busy && <Group my="sm" role="status"><Loader size="xs" />
       {action.isPending ? "Проверяем результат операции…" : "Загружаем данные…"}</Group>}
     {[order.error, history.error, action.error].map((e, i) => e &&
       <Alert role="alert" key={i} mt="sm" color="orange">{e.message}</Alert>)}
     {!service && history.isSuccess && !docs.length && <p>Документов пока нет.</p>}
-    {docs.length > 0 && <div className="ems-section">
+    {docs.length > 0 && <div className="ems-section shipment-documents" id={view.id}
+      hidden={!!service && !view.expanded}>
       <h3>Квитанции FedEx</h3>
       {docs.map(d => {
         const archived = d.state === "cancelled";
@@ -194,7 +191,7 @@ export function Fedex({ id, service }: { id: string; service?: string }) {
             <span>{d.service} · {d.duties} · {d.invoice === "ETD" ? "ETD" : "Manual Invoice"}</span>
           </Group>
           {printable && <Group gap="xs" mt="xs">
-            <Button component="a" size="xs" color={archived ? "gray" : "violet"} variant="light"
+            <Button component="a" size="xs" color={archived ? "gray" : "teal.9"} variant="light"
               target="_blank" rel="noopener" href={base + "/label.pdf"} leftSection={<FileText size={14} />}>
               {archived ? "Отменённая квитанция PDF" : "Квитанция PDF"}</Button>
             {d.has_invoice && <Button component="a" variant="default" size="xs" target="_blank"
@@ -218,43 +215,38 @@ export function Fedex({ id, service }: { id: string; service?: string }) {
     {waiting && <Alert color="orange" mt="sm">До сверки с FedEx новый выпуск заблокирован.</Alert>}
     {o && !serviceName && <Alert color="orange" mt="sm">Выбранный тариф FedEx недоступен. Вернитесь к заказу и повторите расчёт.</Alert>}
     {o && p && service && serviceName && <fieldset disabled={busy}>
-      <div className="ems-section">
-        <Group justify="space-between"><h3>Накладная № {o.number}</h3>
-          <span>Перевозчик в 1С · {o.carrier || "не указан"}</span></Group>
-        <p>Отправитель · {o.sender.name}, REG NO: {o.sender.registration} · {o.sender.phone}
-          {o.sender.email && <> · {o.sender.email}</>}
-          <br />{o.sender.postal} {o.sender.city} {o.sender.street}</p>
-        <h3>Получатель · {countryText(p.country)}</h3>
-        <div className="ems-grid">
-          <AddressFields value={p.recipient} regionLabel="Регион (Province code)"
-            change={recipient => update({ recipient: o.suggested && recipient.postal !== p.recipient.postal
-              && recipient.region === o.parcel.recipient.region ? { ...recipient, region: "" } : recipient })} />
-          <TextInput label="Налоговый номер" size="xs" value={p.tax_id}
-            onChange={e => update({tax_id: e.currentTarget.value})} />
-        </div>
-        {o.suggested && p.recipient.region === o.parcel.recipient.region && <small>
+      <ShipmentForm invoice={o} parcel={p} pendingCurrency={!!o.valuation && !edits?.amountMode}
+        tracking={previous?.tracking} sync={previous?.onec_sync}
+        update={patch => {
+          const recipient = patch.recipient;
+          if (recipient && o.suggested && recipient.postal !== p.recipient.postal
+            && recipient.region === o.parcel.recipient.region) {
+            update({ ...patch, recipient: { ...recipient, region: "" } });
+          } else update(patch);
+        }}
+        addressNote={o.suggested && p.recipient.region === o.parcel.recipient.region && <small>
           Регион подобран по индексу. Проверьте его перед отправкой.{" "}
           <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a> ·{" "}
           <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
           {p.country === "GB" && " · Contains Royal Mail data © Royal Mail copyright and database right 2022."}
         </small>}
-        <h3>Посылка</h3>
-        {o.packaging && <Alert color={partial ? "orange" : "blue"} mb="xs" title={o.packaging.name + " · из 1С"}>
-          {partial ? "Заполните все три размера своей упаковки или очистите поля для " + o.packaging.name + "."
+        packaging={o.packaging && <div className="shipment-packaging" role={partial ? "alert" : "note"}>
+          <b>{o.packaging.name} · из 1С</b>
+          <span>Внутренние размеры по справочнику FedEx · {o.packaging.sizes}</span>
+          <span>{partial ? "Заполните все три размера своей упаковки или очистите поля для " + o.packaging.name + "."
             : hasMeasurements(p) ? "В FedEx передадим вашу упаковку с указанными размерами."
-              : "В FedEx передадим тип упаковки. Размеры нужны только для своей упаковки."}
-          <Text size="xs" mt={4}>Внутренние размеры по справочнику FedEx · {o.packaging.sizes}</Text>
-        </Alert>}
-        <div className="ems-grid">
-          <TextInput label="Общий вес из 1С, г" size="xs" value={p.gross} readOnly />
-          {([["length", "Длина"], ["width", "Ширина"], ["height", "Высота"]] as const).map(([key, title]) =>
-            <TextInput key={key} type="number" min={1} size="xs" label={title + ", см"} value={p[key] || ""}
-              onChange={e => update({[key]: Number(e.currentTarget.value)})} />)}
-        </div>
-        <h3>Товары для FedEx и Commercial Invoice</h3>
-        {o.invoice_number && <Text size="sm">Инвойс <b>{o.invoice_number}</b> · {o.invoice_date} (Корея)</Text>}
+              : "Размеры нужны только для своей упаковки."}</span>
+        </div>}
+        actions={
+          <Button color="teal.8" leftSection={<PackageCheck size={16} />}
+            disabled={busy || partial || !history.isSuccess || !order.isSuccess || waiting || !!o.blocked.length ||
+              (!!o.valuation && !edits?.amountMode) ||
+              previous?.state === "saving" || previous?.onec_sync === "pending" || checkGoods(p.items, p.gross).itemsBlocked}
+            onClick={() => setConfirm(true)}>
+            {previous ? "Перевыпустить квитанцию FedEx" : "Оформить FedEx с трек-номером"}
+          </Button>
+        }>
         <InvoiceHint order={o} />
-        <p>Проверьте названия и HS-коды из каталога ERP. Заполните недостающие данные.</p>
         <InvoiceLines items={p.items} original={o.parcel.items} gross={p.gross} carrier="FedEx"
           productIds={o.product_ids}
           valuation={o.valuation} mode={edits?.amountMode}
@@ -263,14 +255,7 @@ export function Fedex({ id, service }: { id: string; service?: string }) {
         {o.blocked.length > 0 && <Alert color="orange" mb="sm">{o.blocked.join(" ")}</Alert>}
         {previous && (previous.state === "saving" || previous.onec_sync === "pending") &&
           <p>Перевыпуск будет доступен после сохранения PDF в S3 и завершения записи трека в 1С.</p>}
-        <Button color="violet" leftSection={<PackageCheck size={16} />}
-          disabled={busy || partial || !history.isSuccess || !order.isSuccess || waiting || !!o.blocked.length ||
-            (!!o.valuation && !edits?.amountMode) ||
-            previous?.state === "saving" || previous?.onec_sync === "pending" || checkGoods(p.items, p.gross).itemsBlocked}
-          onClick={() => setConfirm(true)}>
-          {previous ? "Перевыпустить квитанцию FedEx" : "Оформить FedEx с трек-номером"}
-        </Button>
-      </div>
+      </ShipmentForm>
       {confirm && <Confirm order={o} parcel={p} service={service} previous={previous} close={() => setConfirm(false)}
         amountMode={edits?.amountMode}
         issue={body => { setConfirm(false); action.mutate({route: url + "/documents", body}); }} />}

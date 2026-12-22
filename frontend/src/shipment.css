@@ -1,0 +1,218 @@
+.shipment-panel {
+  container: shipment / inline-size;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.shipment-panel:not(.surface) { padding: 0; }
+.shipment-bar, .shipment-meta, .shipment-goods, .shipment-actions, .shipment-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.shipment-bar {
+  scroll-margin-top: 70px;
+  margin-bottom: 8px;
+  gap: 8px;
+}
+.shipment-bar strong { font-size: 16px; }
+.shipment-tools { margin-left: auto; }
+.shipment-bar .shipment-refresh:not(:disabled) { color: #435568; }
+.shipment-bar .shipment-live, .shipment-tools [aria-expanded=true],
+.shipment-weights .mantine-Button-root[data-variant="light"]:not(:disabled) {
+  color: #056451;
+  background: #e4f5ef;
+}
+.shipment-weights .mantine-Button-root[data-variant="light"]:not(:disabled):hover { background: #d3eee4; }
+.shipment-bar .shipment-test { color: #903e09; background: #fff1df; }
+.shipment-actions .mantine-Button-root[data-variant="filled"]:not(:disabled),
+.shipment-confirm .mantine-Button-root[data-variant="filled"]:not(:disabled) {
+  background: #087564;
+  color: #fff;
+}
+.shipment-actions .mantine-Button-root[data-variant="filled"]:not(:disabled):hover,
+.shipment-confirm .mantine-Button-root[data-variant="filled"]:not(:disabled):hover { background: #065949; }
+.shipment-panel .shipment-documents { margin: 8px 0; padding: 10px 12px; }
+.shipment-documents .ems-doc:last-child { padding-bottom: 0; }
+.shipment-form { min-width: 0; }
+.shipment-meta {
+  padding: 8px 12px;
+  background: #f0f6f5;
+  color: #46615d;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.shipment-meta b { color: #1c423d; font-size: 13px; }
+.shipment-meta details { margin-left: auto; }
+.shipment-meta details[open] { flex-basis: 100%; }
+.shipment-meta summary, .shipment-summary button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  color: #086c5c;
+  cursor: pointer;
+}
+.shipment-meta summary::-webkit-details-marker { display: none; }
+.shipment-meta details[open] svg { transform: rotate(180deg); }
+.shipment-meta summary:hover, .shipment-summary button:hover { text-decoration: underline; }
+.shipment-form h3 {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin: 0;
+  font-size: 14px;
+  letter-spacing: normal;
+}
+.shipment-form h3 svg { color: #18776b; }
+.shipment-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(288px, 1fr);
+  gap: 14px;
+  margin: 10px 0;
+}
+.shipment-fields > section + section {
+  border-left: 1px solid #e2e9ec;
+  padding-left: 14px;
+}
+.shipment-address, .shipment-parcel {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 10px;
+  margin-top: 4px;
+}
+.shipment-parcel { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.shipment-form .mantine-TextInput-root, .shipment-panel .mantine-Group-root > * { min-width: 0; }
+.shipment-fields .mantine-InputWrapper-label { color: #475b70; }
+.shipment-form input[readonly] { background: #f4f6f8; color: #344c63; }
+.shipment-form p, .shipment-form small { margin: 4px 0; line-height: 1.4; font-size: 12px; }
+.shipment-goods {
+  border-top: 1px solid #dfe6ec;
+  justify-content: space-between;
+  padding: 8px 0 4px;
+}
+.shipment-goods span { font-size: 12px; color: #496079; }
+.shipment-form .mantine-Alert-root, .shipment-dialog .mantine-Alert-root { padding: 7px 10px; }
+.shipment-form .mantine-Alert-message, .shipment-dialog .mantine-Alert-message { font-size: 13px; }
+.shipment-form .mantine-Alert-title, .shipment-dialog .mantine-Alert-title { margin-bottom: 2px; }
+.shipment-form .mantine-Alert-root + .mantine-Alert-root { margin-top: 6px; }
+.shipment-packaging {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: #355570;
+  background: #edf5fb;
+  margin-bottom: 8px;
+}
+.shipment-packaging[role="alert"] { background: #fff4e6; }
+.shipment-valuation .mantine-InputWrapper-label { font-weight: 600; font-size: 13px; }
+.shipment-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  margin-top: 5px;
+  gap: 8px 16px;
+}
+.shipment-choices .mantine-Radio-label { font-size: 13px; }
+.shipment-form .ems-lines td { padding: 4px 6px; }
+.shipment-form .ems-lines th:nth-child(2) { width: auto; }
+.shipment-form .ems-lines th:first-child { width: 18%; }
+.shipment-form .ems-lines th:nth-child(6) { width: 144px; }
+.shipment-form .ems-lines td { scroll-margin-block: 84px; }
+.shipment-form .ems-lines input { scroll-margin-block: 90px; }
+.shipment-actions, .shipment-confirm {
+  background: #fff;
+  border-top: 1px solid #dce5eb;
+  margin-top: 8px;
+  padding: 10px 0 2px;
+}
+.shipment-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  justify-content: space-between;
+  padding-bottom: 10px;
+  box-shadow: 0 -6px 10px -8px #18394538;
+}
+.shipment-summary button {
+  padding: 0;
+  border: none;
+  background: none;
+  color: #99420c;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.shipment-summary span { color: #526680; }
+.shipment-actions .mantine-Button-root:disabled {
+  background: #e9eef2;
+  color: #526274;
+}
+.shipment-actions .mantine-Button-root, .shipment-confirm .mantine-Button-root {
+  max-width: 100%;
+  height: auto;
+  min-height: 36px;
+  padding: 6px 12px;
+}
+.shipment-actions .mantine-Button-label, .shipment-confirm .mantine-Button-label {
+  white-space: normal;
+  line-height: 1.3;
+}
+.shipment-dialog { overflow-wrap: anywhere; }
+@container shipment (max-width: 860px) {
+  .shipment-fields { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .shipment-fields > section + section { padding: 0; border: 0; }
+  .shipment-parcel { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .shipment-form .ems-lines { display: block; min-width: 0; }
+  .shipment-form .ems-lines thead { display: none; }
+  .shipment-form .ems-lines :is(tbody, tfoot) { display: grid; gap: 8px; }
+  .shipment-form .ems-lines tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(110px, 1.25fr) minmax(0, 1fr);
+    gap: 5px 8px;
+    padding: 8px;
+    border: 1px solid #dfe6ec;
+    border-radius: 8px;
+  }
+  .shipment-form .ems-lines td {
+    min-width: 0;
+    max-width: none;
+    padding: 0;
+    border: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .shipment-form .ems-lines tbody td:first-child { grid-column: 1 / 3; font-weight: 600; }
+  .shipment-form .ems-lines tbody td:nth-child(2) { grid-column: 1 / -1; }
+  .shipment-form .ems-lines tbody td:nth-child(3) { grid-area: 1 / 3; text-align: right; }
+  .shipment-form .ems-lines tbody td:nth-child(3)::after { content: " шт."; }
+  .shipment-form .ems-lines tbody td:last-child { grid-column: 1 / -1; font-weight: 600; }
+  .shipment-form .ems-lines td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 12px;
+    color: #486179;
+    margin-bottom: 2px;
+  }
+  .shipment-form .ems-lines tfoot tr { display: flex; flex-wrap: wrap; margin-top: 6px; }
+  .shipment-form .ems-lines tfoot td:nth-child(2)::after { content: " шт."; }
+  .shipment-form .ems-lines tfoot td:nth-child(3)::after { content: " г нетто"; }
+}
+@container shipment (max-width: 560px) {
+  .shipment-bar strong { flex: 1 1 auto; font-size: 14px; }
+  .shipment-tools .shipment-refresh { padding: 0 7px; }
+  .shipment-refresh .mantine-Button-label { display: none; }
+  .shipment-refresh .mantine-Button-section { margin: 0; }
+  .shipment-bar .shipment-tools { margin-left: 0; gap: 4px; }
+  .shipment-meta { gap: 4px 8px; }
+  .shipment-address, .shipment-parcel { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 8px; }
+  .shipment-address > :first-child, .shipment-address .ems-street { grid-column: 1 / -1; }
+  .shipment-actions { padding: 7px 0; }
+  .shipment-summary { font-size: 12px; gap: 3px 8px; }
+  .shipment-actions .mantine-Button-root { width: 100%; }
+}
+@media (max-width: 480px) {
+  .shipment-dialog .shipment-confirm { flex-direction: column-reverse; align-items: stretch; }
+}

@@ -240,7 +240,13 @@ async function run() {
     const table = page.locator(".oc-delivery");
     const rate = name => table.getByRole("radio", {name, exact: true});
     const calculate = async (choice = "EMS", carrier = choice) => {
-      await page.getByRole("button", {name: /^(Рассчитать доставку|Повторить расчёт)$/}).click();
+      // On return from a receipt, the previous quote can still be visible during the click.
+      const [response] = await Promise.all([
+        page.waitForResponse(r => r.url().endsWith("/delivery") && r.request().method() === "POST"),
+        page.getByRole("button", {name: /^(Рассчитать доставку|Повторить расчёт)$/}).click(),
+      ]);
+      await response.finished();
+      await button("Повторить расчёт").waitFor();
       if (!choice) {
         await button("Сформировать квитанцию").waitFor();
         assert.ok(await button("Сформировать квитанцию").isDisabled());
@@ -255,6 +261,60 @@ async function run() {
       await calculate();
       if (choice !== "EMS") await rate(choice).check();
       await button("Сформировать квитанцию " + carrier).click();
+    };
+    const checkShipmentLayout = async carrier => {
+      const form = page.locator(".shipment-form");
+      const issue = form.locator(".shipment-actions").getByRole("button", {
+        name: "Оформить " + carrier + " с трек-номером", exact: true,
+      });
+      await issue.waitFor();
+      const desktop = page.viewportSize();
+      for (const width of [desktop.width, 1024, 768, 390, 320]) {
+        await page.setViewportSize({ width, height: desktop.height });
+        const info = carrier + " at " + width;
+        assert.ok(await form.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "form overflow " + info);
+        assert.ok(await form.locator(".ems-scroll").evaluate(el => el.scrollWidth <= el.clientWidth + 1),
+          "items overflow " + info);
+        const box = await issue.boundingBox();
+        assert.ok(box && box.x >= 0 && box.x + box.width <= width + 1 &&
+          box.y >= 0 && box.y + box.height <= desktop.height + 1, "action outside viewport " + info);
+        assert.ok(await issue.locator(".mantine-Button-label").evaluate(el =>
+          el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1), "clipped action " + info);
+        if (process.env.PREVIEW_DIR && (width === desktop.width || width === 390)) {
+          await fs.mkdir(process.env.PREVIEW_DIR, { recursive: true });
+          await page.screenshot({path: path.join(process.env.PREVIEW_DIR, "shipment-" + carrier + "-" + width + ".png")});
+        }
+      }
+      await page.setViewportSize(desktop);
+      const sender = form.locator(".shipment-meta details");
+      assert.ok(!await sender.locator("p").isVisible());
+      await sender.locator("summary").click();
+      await sender.locator("p").waitFor();
+      await sender.locator("summary").click();
+      await form.getByRole("button", {name: "Выберите способ расчёта в USD"}).click();
+      assert.ok(await form.locator(".shipment-valuation :focus").count(), "currency shortcut " + carrier);
+    };
+    const checkConfirmation = async carrier => {
+      const dialog = page.locator(".shipment-dialog");
+      await dialog.waitFor();
+      const desktop = page.viewportSize();
+      for (const width of [desktop.width, 390]) {
+        await page.setViewportSize({ width, height: desktop.height });
+        assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1),
+          "dialog overflow " + carrier + " at " + width);
+        assert.equal(await dialog.locator(".shipment-confirm button").count(), 2);
+      }
+      await page.setViewportSize(desktop);
+    };
+    const checkHistory = async carrier => {
+      const docs = page.locator(".ems-doc:visible");
+      const toggle = page.getByRole("button", {name: /^Документы · /});
+      assert.equal(await docs.count(), 0, carrier + " history should start collapsed");
+      await toggle.click();
+      await docs.first().waitFor();
+      assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+      await toggle.click();
+      assert.equal(await docs.count(), 0, carrier + " history should close");
     };
     assert.equal(await page.locator(".oc-summary").getByRole("button", {name: /EMS|FedEx/}).count(), 0);
     assert.equal(await table.count(), 0);
@@ -309,6 +369,7 @@ async function run() {
     await page.getByText(/В 1С указан перевозчик «EMS Premium». Вы оформляете FedEx/).waitFor();
     await page.getByText(/Посылка легче на 30 г/).waitFor();
     assert.ok(await fedexRegister.isDisabled());
+    await checkShipmentLayout("FedEx");
     const fit = button("Подогнать под общий вес");
     const restore = button("Вернуть исходные веса");
     const firstWeight = page.getByLabel("Нетто строки 1, г", {exact: true});
@@ -323,6 +384,7 @@ async function run() {
       await page.getByLabel("HS-код позиции 1", {exact:true}).fill("012345");
       const control = i ? button("Перевыпустить квитанцию FedEx") : fedexRegister;
       assert.ok(await control.isDisabled());
+      if (i) await checkHistory("FedEx");
       await page.getByRole("radio", {name: i ? /Суммы уже в USD/ : /Пересчитать из RUB/}).check();
       await text("В документах будет «GASKET AND CAP AND SEAL»").waitFor();
       const description = page.getByLabel("Название позиции 1", {exact:true});
@@ -342,6 +404,8 @@ async function run() {
       }
       await firstWeight.fill("");
       assert.ok(await control.isDisabled());
+      await button("Заполните строку 1").click();
+      assert.ok(await firstWeight.evaluate(el => el === document.activeElement));
       await firstWeight.fill("111");
       await fit.click();
       assert.equal(await firstWeight.inputValue(), "120");
@@ -352,6 +416,7 @@ async function run() {
       await (i ? button("Перевыпустить квитанцию FedEx") : fedexRegister).click();
       const request = button("Получить трек FedEx");
       await page.getByRole("dialog", { name: /квитанции FedEx/ }).getByText(/Вы оформляете FedEx/).waitFor();
+      await checkConfirmation("FedEx");
       assert.ok(await request.isDisabled());
       assert.equal(await page.getByLabel("Услуга FedEx").count(), 0);
       assert.ok(await page.getByRole("radio", {name: /^DAP/}).isChecked());
@@ -425,6 +490,7 @@ async function run() {
     const code = page.getByLabel("HS-код позиции 5", {exact: true});
     assert.equal(await code.inputValue(), "");
     assert.ok(await register.isDisabled());
+    await checkShipmentLayout("EMS");
     await page.getByLabel("Страна производства позиции 5").fill("de");
     const netWeight = page.getByLabel("Нетто строки 5, г");
     const mismatch = text("Вес посылки отличается от веса товаров");
@@ -480,10 +546,11 @@ async function run() {
     assert.equal(await region.inputValue(), "Manual");
     await region.fill("NSW");
     await register.click();
-    const dialog = page.getByRole("dialog").filter({ hasText: "Параметры EMS" });
+    const dialog = page.getByRole("dialog", { name: /квитанции EMS/ });
     const radio = name => dialog.getByRole("radio", {name, exact:true});
     const exportFlag = dialog.getByRole("checkbox", { name: /수출면장건/ });
     await dialog.getByText(/요금후납/).waitFor();
+    await checkConfirmation("EMS");
     await dialog.getByText(/HS-коды по порядку строк .*012345/).waitFor();
     await dialog.getByText("Реальная заявка на забор посылки").waitFor();
     assert.ok(await radio("Sample 상품견본").isChecked());
@@ -535,7 +602,7 @@ async function run() {
     assert.equal(submissions[0].mode, "production");
     assert.equal(submissions[0].include_shipping, true);
     assert.equal(submissions[0].amount_mode, "already_usd");
-    const replace = button("Перевыпустить квитанцию");
+    const replace = page.getByRole("button", {name: /^Перевыпустить квитанцию EMS( Premium)?$/});
     assert.ok(await replace.isDisabled());
     assert.ok(submissions[0].confirm);
     assert.equal(submissions[0].parcel.category, "Merchandise");
@@ -550,6 +617,8 @@ async function run() {
     await button("К заказу").click();
     await openService("EMS Premium");
     await page.getByText(/В 1С указан перевозчик «FedEx». Вы оформляете EMS Premium/).waitFor();
+    await checkHistory("EMS");
+    await button("Перевыпустить квитанцию EMS Premium").waitFor();
     await replace.click();
     await dialog.getByText("Перевыпустить квитанцию с новым треком?").waitFor();
     await dialog.getByText(/Вы оформляете EMS Premium/).waitFor();

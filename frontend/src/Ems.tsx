@@ -3,7 +3,6 @@ import {
   Alert,
   Button,
   Checkbox,
-  Modal,
   Radio,
   Stack,
   Text,
@@ -21,10 +20,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { EmsFee, type PostalFee } from "./EmsFee";
 import {
-  AddressFields, checkGoods, countryName, countryText, InvoiceLines, shippingItems, usd,
+  checkGoods, countryText, InvoiceLines, shippingItems, usd,
   AmountSummary, CarrierWarning, useInvoiceShipping, type InvoiceTotals, type Address, type AmountMode, type Line, type Sender, type Valuation,
 } from "./ShippingFields";
 import "./ems.css";
+import { ExporterDetails, ShipmentBar, ShipmentDialog, ShipmentForm, useShipmentHistory } from "./ShipmentForm";
 
 type Options = {
   service: "31" | "32";
@@ -129,18 +129,6 @@ const labelButtons = {
 };
 type LabelFormat = keyof typeof labelButtons;
 
-function ExporterDetails({ sender }: { sender: Exporter }) {
-  const { name, registration, street, city, region, postal, phone, mobile, email } = sender;
-  const place = [postal, city, region?.toLowerCase() !== city?.toLowerCase() && region, street, "KR"];
-  return (
-    <p>
-      Отправитель · <b>{name}</b>{registration && <> · REG NO {registration}</>}<br />
-      {place.filter(Boolean).join(", ")}<br />
-      {[phone, mobile !== phone && mobile, email].filter(Boolean).join(" · ")}
-    </p>
-  );
-}
-
 function LabelFormatPicker({ value, onChange }: {
   value: LabelFormat;
   onChange: (format: LabelFormat) => void;
@@ -201,10 +189,17 @@ function ShippingDialog({ request, invoice, selectedService, close, submit }: {
   const invalid = standardExport && !/^[A-Z0-9]{14,15}$/.test(declaration);
   const demoExport = standardExport && dev && invoice?.demo;
   return (
-    <Modal opened onClose={close} centered size="md" zIndex={1200}
-      title={<Text fw={650}>Параметры EMS · {number}</Text>}
-      closeButtonProps={{ "aria-label": "Закрыть параметры EMS" }}>
-      <Stack gap="md">
+    <ShipmentDialog title={(previous ? "Перевыпуск" : live ? "Выпуск" : "Тест") + " квитанции " + emsName(service) + " · " + number} close={close}
+      submit={
+          <Button color="teal.8" disabled={invalid || demoExport || shipping.blocked || (needsConsent && !accepted)} onClick={() => submit({
+            service, category, export_required: required,
+            export_number: standardExport ? declaration : "",
+            export_split: standardExport && split,
+          }, format, shipping.included)}>
+            {needsConsent ? "Получить новый трек" : live ? "Зарегистрировать в Korea Post" : "Передать в тестовый API"}
+          </Button>
+      }>
+        {selectedService && <Text size="sm">Тариф · <b>{emsName(service)}</b></Text>}
         <Radio.Group label="Тип вложения" value={category}
           onChange={(v) => setCategory(v === "Merchandise" ? "Merchandise" : "Sample")}>
           <Group mt={8} gap="sm" justify="space-between">
@@ -212,7 +207,7 @@ function ShippingDialog({ request, invoice, selectedService, close, submit }: {
             <Radio value="Merchandise" label="Merchandise 상품" />
           </Group>
         </Radio.Group>
-        {selectedService ? <Text size="sm">Тариф · <b>{emsName(service)}</b></Text> :
+        {!selectedService &&
         <Radio.Group label="Сервис" value={service}
           onChange={(v) => setService(v === "32" ? "32" : "31")}>
           <Group mt={8} gap="xl">
@@ -287,18 +282,7 @@ function ShippingDialog({ request, invoice, selectedService, close, submit }: {
               ? "Подтверждаю новую заявку и замену указанного трека в 1С."
               : "Подтверждаю новую заявку и запись нового трека в 1С."
             : "Подтверждаю новую заявку. Прежняя заявка останется действующей."} />}
-        <Group justify="flex-end" gap="xs">
-          <Button variant="default" onClick={close}>Отмена</Button>
-          <Button disabled={invalid || demoExport || shipping.blocked || (needsConsent && !accepted)} onClick={() => submit({
-            service, category, export_required: required,
-            export_number: standardExport ? declaration : "",
-            export_split: standardExport && split,
-          }, format, shipping.included)}>
-            {needsConsent ? "Получить новый трек" : live ? "Зарегистрировать в Korea Post" : "Передать в тестовый API"}
-          </Button>
-        </Group>
-      </Stack>
-    </Modal>
+    </ShipmentDialog>
   );
 }
 
@@ -313,9 +297,9 @@ async function readInvoice(id: string) {
   };
 }
 
-export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly }: {
+export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, back }: {
   admin: boolean; invoiceId?: string; editHs?: { index: number; part: string };
-  selectedService?: Options["service"]; historyOnly?: boolean;
+  selectedService?: Options["service"]; historyOnly?: boolean; back?: () => void;
 }) {
   const [focusHs, setFocusHs] = useState(editHs);
   const queries = useQueryClient();
@@ -389,6 +373,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly }: 
   }, [invoiceId, historyOnly]);
   const open = async (id: string) => {
     setLabelFormat("a4");
+    view.setExpanded(undefined);
     setInvoice(undefined);
     setDocs([]);
     setInvoice(await readInvoice(id));
@@ -442,6 +427,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly }: 
   const registered = invoice && docs.find((d) => d.mode === "production" && d.printable && !d.replaced_by);
   const waiting = invoice && docs.some((d) => d.mode === "production" &&
     (d.state === "requesting" || d.state === "uncertain"));
+  const view = useShipmentHistory(!!waiting || registered?.state === "saving" || registered?.onec_sync === "pending");
   const mismatch = live && invoice && !invoice.blocked.length && !waiting &&
     registered?.onec_sync !== "pending" && tracksDiffer(invoice, registered);
   const update = (patch: Partial<Parcel>, amountMode = invoice?.amountMode) => {
@@ -492,8 +478,10 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly }: 
         ...(previous && { reissue_of: previous.id, confirm_reissue: true }) },
     ).catch(async (err) => {
       await recent(invoice.id).catch(() => undefined);
+      view.reveal();
       throw err;
     });
+    if (!d.rejected_hs) view.reveal();
     if (d.printable) setLabelFormat(format);
     if (d.mode === "production" && (d.tracking || d.rejected_hs)) refreshOrders(invoice.id);
     setInvoice({ ...invoice, parcel, issues: d.issues || [] });
@@ -512,7 +500,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly }: 
     if (d.mode === "production" && d.tracking) setInvoice(await readInvoice(invoice.id));
   };
   return (
-    <section className="ems-panel surface">
+    <section className={invoiceId ? "ems-panel shipment-panel" : "ems-panel shipment-panel surface"}>
       {request && invoice && (
         <ShippingDialog request={request} invoice={invoice} selectedService={selectedService}
           close={() => setRequest(undefined)}
@@ -521,24 +509,20 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly }: 
             void run(() => issue(request, options, format, includeShipping));
           }} />
       )}
-      <fieldset disabled={busy}>
-        <Group justify="space-between" mb="sm">
-          <Group gap="xs">
-            {cfg && (
-              <Badge color={live ? "teal" : "orange"} variant="light" size="lg">
-                {live ? "Рабочий режим" : "Тестовый режим"}
-              </Badge>
-            )}
-            {selectedService && <b>{emsName(selectedService)}</b>}
-            {cfg && !historyOnly && <span>{live
-              ? "Регистрация в Korea Post после подтверждения"
-              : "Без отправки посылки и вызова курьера"}</span>}
-          </Group>
+      <ShipmentBar service={historyOnly ? "Документы EMS" : emsName(selectedService ?? registered?.options?.service ?? p?.service ?? "31")}
+          test={cfg && !live} back={back} busy={busy} history={view} count={invoice ? docs.length : 0}
+          refresh={() => void run(async () => {
+            await recent(invoice?.id);
+            if (invoice && (waiting || registered || invoice.valuation)) {
+              const fresh = await readInvoice(invoice.id);
+              if (fresh.revision !== invoice.revision) setInvoice(fresh);
+            }
+          })}>
           {admin && cfg && (
             <Button
               size="xs"
               variant="subtle"
-              leftSection={<Settings size={15} />}
+              disabled={busy} leftSection={<Settings size={15} />}
               onClick={() => {
                 setConfigOpen(!configOpen);
                 setSecrets({});
@@ -551,7 +535,8 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly }: 
               {configOpen ? "Закрыть настройки" : "Настройки EMS"}
             </Button>
           )}
-        </Group>
+      </ShipmentBar>
+      <fieldset disabled={busy}>
         {cfg && configOpen && admin && (
           <form
             className="ems-section"
@@ -710,165 +695,6 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly }: 
             )}
           </div>
         )}
-        {invoice && p && (
-          <>
-            <div className="ems-section">
-              <Group justify="space-between">
-                <h3>
-                  {invoice.demo ? "Учебная накладная" : "Накладная"} №{" "}
-                  {invoice.number} {invoice.channel && " · " + invoice.channel}{" "}
-                  {invoice.date && " · " + invoice.date}
-                </h3>
-                <span>Перевозчик в 1С · {invoice.carrier || "не указан"}</span>
-              </Group>
-              <h3>Получатель</h3>
-              <div className="ems-grid">
-                <AddressFields
-                  value={p.recipient}
-                  regionLabel="Регион (Province code)"
-                  change={(recipient) => update({ recipient })}
-                />
-                <TextInput
-                  label="Страна получателя"
-                  size="xs"
-                  readOnly
-                  value={countryName(p.country)}
-                  placeholder="Укажите код страны"
-                />
-                <TextInput
-                  label="Код страны"
-                  size="xs"
-                  maxLength={2}
-                  value={p.country}
-                  onChange={(e) =>
-                    update({ country: e.currentTarget.value.toUpperCase() })
-                  }
-                />
-                <TextInput
-                  label="Налоговый номер"
-                  size="xs"
-                  value={p.tax_id}
-                  onChange={(e) => update({ tax_id: e.currentTarget.value })}
-                />
-              </div>
-              {pending && <small role="status">Ищем регион по индексу…</small>}
-              {invoice.region_source === "geonames" && (
-                <small>
-                  Регион определён по индексу. Проверьте его перед отправкой.{" "}
-                  <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a>
-                  {" · "}
-                  <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
-                  {p.country === "GB" && " · Contains Royal Mail data © Royal Mail copyright and database right 2022."}
-                </small>
-              )}
-              {invoice.region_source === "empty" && (
-                <small>Не удалось однозначно определить регион. Укажите его вручную.</small>
-              )}
-              <h3>Посылка</h3>
-              <div className="ems-grid">
-                {(
-                  [
-                    [
-                      "gross",
-                      invoice.demo ? "Общий вес, г" : "Общий вес из 1С, г",
-                    ],
-                    ["length", "Длина, см"],
-                    ["width", "Ширина, см"],
-                    ["height", "Высота, см"],
-                  ] as const
-                ).map(([key, title]) => (
-                  <TextInput
-                    key={key}
-                    type="number"
-                    min={1}
-                    size="xs"
-                    label={title}
-                    readOnly={key === "gross"}
-                    value={p[key] || ""}
-                    onChange={(e) =>
-                      update({ [key]: Number(e.currentTarget.value) })
-                    }
-                  />
-                ))}
-              </div>
-              <h3>Товары для EMS и Commercial Invoice</h3>
-              <p>
-                Бланк EMS содержит {items.length > 4 ? "первые 4 позиции" : "все позиции"} и ссылку на инвойс.
-                В инвойс и Korea Post передаются все строки накладной. Сверьте HS-коды из ERP и заполните пропуски.
-              </p>
-              <InvoiceLines items={items} original={invoice.originalItems} gross={p.gross}
-                valuation={invoice.valuation} mode={invoice.amountMode}
-                changeItems={(lines, mode) => update({items: lines}, mode)}
-                carrier="EMS" rejectedHs={byLine}
-                focusHs={!busy && focusHs && items[focusHs.index]?.part === focusHs.part ? focusHs.index : undefined}
-                onHsFocused={() => setFocusHs(undefined)} />
-              {rejectedHs.size > 0 && <Alert color="orange" title="Korea Post уже отклоняла заявки по этой накладной">
-                В ответах ERR-223 указаны HS-коды {Array.from(rejectedHs).join(", ")}.
-                {" "}Нажмите на HS-код в строке товара, чтобы увидеть варианты из{" "}
-                <a href="https://ems.epost.go.kr/front.EmsSearchHscode.postal?openGubun=Y" target="_blank" rel="noreferrer">справочника Korea Post</a>.
-              </Alert>}
-              {invoice.invoice_number && <p>Commercial Invoice · <b>{invoice.invoice_number}</b></p>}
-              <ExporterDetails sender={invoice.sender} />
-              {invoice.issues.length > 0 && (
-                <Alert color="orange" title="Проверьте данные для EMS">
-                  {invoice.issues.join(" · ")}
-                </Alert>
-              )}
-              {!!cfg?.missing.length && (
-                <p>
-                  Для регистрации заполните в настройках EMS следующие поля —{" "}
-                  {cfg.missing.join(", ")}.
-                </p>
-              )}
-              {invoice.demo && !live && <p>Для теста API оставьте вымышленные данные без правок.</p>}
-              <CarrierWarning invoice={invoice}
-                service={emsName(selectedService ?? registered?.options?.service ?? p.service)} />
-              {invoice.blocked.length > 0 && (
-                <Alert color="orange" title="Оформление недоступно">
-                  {invoice.blocked.join(" ")}
-                </Alert>
-              )}
-              {waiting && <Alert color="orange">
-                Заявка уже передана. До подтверждения результата новая регистрация заблокирована.
-              </Alert>}
-              {mismatch && <Alert color="orange">
-                {invoice.current_tracking
-                  ? <>В 1С указан трек <strong>{invoice.current_tracking}</strong>.
-                    {registered ? " В ERP другой основной трек." : " В ERP ещё нет квитанции EMS."}
-                    {" "}После подтверждения новый трек заменит прежний в 1С. Старый номер останется в истории ERP.</>
-                  : "В 1С нет трека. После подтверждения новая квитанция станет основной, а её трек запишется в 1С."}
-              </Alert>}
-              {registered && (
-                <Alert color="teal">
-                  Основной трек <strong>{registered.tracking}</strong><EmsFee fee={registered} />
-                  <Text size="sm">Для повторной печати откройте бланк из истории ниже.</Text>
-                </Alert>
-              )}
-              <Group mt="md">
-                {live && registered ? <Button
-                  variant="light" leftSection={<RefreshCw size={16} />}
-                  disabled={pending || itemsBlocked || !!cfg.missing.length || !!invoice.blocked.length || !!waiting ||
-                    registered.state !== "ready" || !["synced", "conflict"].includes(registered.onec_sync || "")}
-                  onClick={() => setRequest({ mode: "production", previous: registered })}
-                >
-                  Перевыпустить квитанцию
-                </Button> : !(live && invoice.demo) && <Button
-                  variant={live ? "filled" : "light"}
-                  color={live ? "teal" : undefined}
-                  leftSection={<PackageCheck size={16} />}
-                  disabled={
-                    pending || itemsBlocked || !cfg?.mode || !!cfg.missing.length || !!invoice.blocked.length ||
-                    !!waiting || (!live && !!invoice.current_tracking)
-                  }
-                  onClick={() => cfg && setRequest({ mode: cfg.mode })}
-                >
-                  {live ? "Оформить EMS с трек-номером" : "Тест EMS с трек-номером"}
-                </Button>}
-              </Group>
-              <small>При выпуске ERP сохранит бланк EMS и инвойс в одном PDF.</small>
-            </div>
-          </>
-        )}
         {busy && <p role="status">Обработка…</p>}
         {error && (
           <Alert color="red" role="alert">
@@ -880,26 +706,8 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly }: 
             {note}
           </Alert>
         )}
-        <div className="ems-section">
-          <Group justify="space-between">
-            <h3>
-              {invoiceId || invoice ? "История квитанций накладной" : "История квитанций EMS"}
-            </h3>
-            <Button
-              size="compact-xs"
-              variant="subtle"
-              leftSection={<RefreshCw size={13} />}
-              onClick={() => void run(async () => {
-                await recent(invoice?.id);
-                if (invoice && (waiting || registered || invoice.valuation)) {
-                  const fresh = await readInvoice(invoice.id);
-                  if (fresh.revision !== invoice.revision) setInvoice(fresh);
-                }
-              })}
-            >
-              Обновить
-            </Button>
-          </Group>
+        <div id={view.id} className="ems-section shipment-documents" hidden={!!invoice && (!docs.length || !view.expanded)}>
+          <h3>{invoiceId || invoice ? "Квитанции EMS" : "История квитанций EMS"}</h3>
           {docs.some(d => d.printable) && (
             <Stack gap={6} mb="sm">
               <LabelFormatPicker value={labelFormat} onChange={setLabelFormat} />
@@ -909,7 +717,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly }: 
           {!docs.length && <p>Документов пока нет.</p>}
           {docs.map((d) => (
             <div key={d.id} className="ems-doc">
-              <Group gap="sm">
+              <Group gap="xs">
                 {!invoiceId && !invoice && d.invoice_id ? (
                   <Button size="compact-xs" variant="light" onClick={() => void run(() => open(d.invoice_id!))}>
                     {[d.number, d.channel].filter(Boolean).join(" · ")}
@@ -999,6 +807,92 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly }: 
             <Button size="xs" variant="light" onClick={() => void run(more)}>Показать ещё</Button>
           )}
         </div>
+        {invoice && p && (
+          <ShipmentForm invoice={invoice} parcel={p} update={update} countryEditable
+            pendingCurrency={!!invoice.valuation && !invoice.amountMode}
+            sync={registered?.onec_sync} tracking={registered && <>{registered.tracking}<EmsFee fee={registered} /></>}
+            addressNote={<>
+              {pending && <small role="status">Ищем регион по индексу…</small>}
+              {invoice.region_source === "geonames" && (
+                <small>
+                  Регион определён по индексу. Проверьте его перед отправкой.{" "}
+                  <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a>
+                  {" · "}
+                  <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
+                  {p.country === "GB" && " · Contains Royal Mail data © Royal Mail copyright and database right 2022."}
+                </small>
+              )}
+              {invoice.region_source === "empty" && (
+                <small>Не удалось однозначно определить регион. Укажите его вручную.</small>
+              )}
+            </>}
+            actions={
+              live && registered ? <Button
+                  color="teal.8" leftSection={<RefreshCw size={16} />}
+                  disabled={pending || itemsBlocked || !!cfg.missing.length || !!invoice.blocked.length || !!waiting ||
+                    registered.state !== "ready" || !["synced", "conflict"].includes(registered.onec_sync || "")}
+                  onClick={() => setRequest({ mode: "production", previous: registered })}
+                >
+                  Перевыпустить квитанцию {emsName(selectedService ?? registered.options?.service ?? p.service)}
+                </Button> : !(live && invoice.demo) && <Button
+                  variant={live ? "filled" : "light"}
+                  color={live ? "teal.8" : undefined}
+                  leftSection={<PackageCheck size={16} />}
+                  disabled={
+                    pending || itemsBlocked || !cfg?.mode || !!cfg.missing.length || !!invoice.blocked.length ||
+                    !!waiting || (!live && !!invoice.current_tracking)
+                  }
+                  onClick={() => cfg && setRequest({ mode: cfg.mode })}
+                >
+                  {live ? "Оформить " + emsName(selectedService ?? p.service) + " с трек-номером" : "Тест EMS с трек-номером"}
+                </Button>
+            }>
+              <small>Бланк EMS содержит {items.length > 4 ? "первые 4 позиции" : "все позиции"} и ссылку на инвойс.
+                В инвойс и Korea Post попадут все строки накладной.</small>
+              <InvoiceLines items={items} original={invoice.originalItems} gross={p.gross}
+                valuation={invoice.valuation} mode={invoice.amountMode}
+                changeItems={(lines, mode) => update({items: lines}, mode)}
+                carrier="EMS" rejectedHs={byLine}
+                focusHs={!busy && focusHs && items[focusHs.index]?.part === focusHs.part ? focusHs.index : undefined}
+                onHsFocused={() => setFocusHs(undefined)} />
+              {rejectedHs.size > 0 && <Alert color="orange" title="Korea Post уже отклоняла заявки по этой накладной">
+                В ответах ERR-223 указаны HS-коды {Array.from(rejectedHs).join(", ")}.
+                {" "}Нажмите на HS-код в строке товара, чтобы увидеть варианты из{" "}
+                <a href="https://ems.epost.go.kr/front.EmsSearchHscode.postal?openGubun=Y" target="_blank" rel="noreferrer">справочника Korea Post</a>.
+              </Alert>}
+              {invoice.issues.length > 0 && (
+                <Alert color="orange" title="Проверьте данные для EMS">
+                  {invoice.issues.join(" · ")}
+                </Alert>
+              )}
+              {!!cfg?.missing.length && (
+                <p>
+                  Для регистрации заполните в настройках EMS следующие поля —{" "}
+                  {cfg.missing.join(", ")}.
+                </p>
+              )}
+              {invoice.demo && !live && <p>Для теста API оставьте вымышленные данные без правок.</p>}
+              <CarrierWarning invoice={invoice}
+                service={emsName(selectedService ?? registered?.options?.service ?? p.service)} />
+              {invoice.blocked.length > 0 && (
+                <Alert color="orange" title="Оформление недоступно">
+                  {invoice.blocked.join(" ")}
+                </Alert>
+              )}
+              {waiting && <Alert color="orange">
+                Заявка уже передана. До подтверждения результата новая регистрация заблокирована.
+              </Alert>}
+              {mismatch && <Alert color="orange">
+                {invoice.current_tracking
+                  ? <>В 1С указан трек <strong>{invoice.current_tracking}</strong>.
+                    {registered ? " В ERP другой основной трек." : " В ERP ещё нет квитанции EMS."}
+                    {" "}После подтверждения новый трек заменит прежний в 1С. Старый номер останется в истории ERP.</>
+                  : "В 1С нет трека. После подтверждения новая квитанция станет основной, а её трек запишется в 1С."}
+              </Alert>}
+              {registered && (registered.state !== "ready" || !["synced", "conflict"].includes(registered.onec_sync || "")) &&
+                <p>Перевыпуск доступен после сохранения PDF и записи трека в 1С. Проверьте раздел «Документы».</p>}
+          </ShipmentForm>
+        )}
       </fieldset>
     </section>
   );
