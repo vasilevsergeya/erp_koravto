@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   ActionIcon, Alert, Button, Drawer, Group, Loader, NativeSelect, Pagination, Select, TextInput,
 } from "@mantine/core";
@@ -147,6 +147,7 @@ const time = (s: string) => s.slice(11, 16);
 
 type Rate = {
   name: string;
+  service: string | null;
   amount: string | null;
   currency: "USD" | "KRW" | null;
   usd: string | null;
@@ -166,7 +167,11 @@ function RatePrice({ rate }: { rate: Rate }) {
   );
 }
 
-function EstimateTable({ estimate }: { estimate: Estimate }) {
+function EstimateTable({ estimate, onIssue }: { estimate: Estimate; onIssue: (service: string) => void }) {
+  const group = useId();
+  const [selected, setSelected] = useState<Rate>();
+  const service = selected?.service;
+  const carrier = service === "31" ? "EMS" : service === "32" ? "EMS Premium" : "FedEx";
   if (estimate.missing.length) return (
     <Alert color="orange" role="alert" mt="sm" title="Недостаточно данных в 1С">
       Заполните в накладной следующие поля и повторите расчёт — {estimate.missing.join(", ")}.
@@ -181,8 +186,16 @@ function EstimateTable({ estimate }: { estimate: Estimate }) {
         </tr></thead>
         <tbody>
           {estimate.options.map((rate, index) => (
-            <tr key={index}>
-              <td><b>{rate.name}</b></td>
+            <tr key={index} className={selected === rate ? "oc-rate-selected" : undefined}>
+              <td>
+                <label className="oc-rate">
+                  <input type="radio" name={group} value={rate.service ?? ""}
+                    disabled={!!rate.error || !rate.service || !rate.amount}
+                    checked={selected === rate} onChange={() => setSelected(rate)} />
+                  <b>{rate.name}</b>
+                </label>
+                {!rate.error && !rate.service && <small>Только расчёт, выпуск недоступен</small>}
+              </td>
               {rate.error ? <td colSpan={2} className="oc-issue">{rate.error}</td> : <>
                 <RatePrice rate={rate} />
                 <td title={rate.calculated_date ? "Расчётная дата по максимальному сроку" : undefined}>
@@ -193,6 +206,12 @@ function EstimateTable({ estimate }: { estimate: Estimate }) {
           ))}
         </tbody>
       </table>
+      <div className="oc-issue-action">
+        <Button size="sm" variant="default" leftSection={<PackageCheck size={17} />}
+          disabled={!service} onClick={() => service && onIssue(service)}>
+          {service ? "Сформировать квитанцию " + carrier : "Сформировать квитанцию"}
+        </Button>
+      </div>
       <p>Одна посылка по данным 1С. Тарифы FedEx по договору, EMS по калькулятору Korea Post.
         Без наценки и пошлин. Даты ориентировочные.
         {estimate.options.some(rate => rate.calculated_date) &&
@@ -214,9 +233,12 @@ function OrderLinks({ links = [] }: { links: Order["linked_dialogs"] }) {
 }
 
 type HsTarget = { index: number; part: string };
-function OrderDetails({ order: o, onEms, onFedex }: {
-  order: Detail; onEms: (target?: HsTarget) => void; onFedex: () => void;
-}) {
+type ShippingPanel =
+  | { carrier: "fedex"; service?: string }
+  | { carrier: "ems"; service?: "31" | "32"; editHs?: HsTarget };
+
+function OrderDetails({ order: o }: { order: Detail }) {
+  const [panel, setPanel] = useState<ShippingPanel>();
   const client = useQueryClient();
   const quote = useMutation({
     mutationFn: () => api<Estimate>(endpoint + "/" + o.id + "/delivery", "POST"),
@@ -225,6 +247,17 @@ function OrderDetails({ order: o, onEms, onFedex }: {
       client.setQueryData(["onec-order", o.id], data.order);
     },
   });
+  if (panel) return (
+    <>
+      <Button variant="subtle" mb="sm" size="xs" leftSection={<ArrowLeft size={15} />} onClick={() => setPanel(undefined)}>
+        К заказу
+      </Button>
+      {panel.carrier === "ems"
+        ? <Ems admin={false} invoiceId={o.id} editHs={panel.editHs} selectedService={panel.service}
+            historyOnly={!panel.service && !panel.editHs} />
+        : <Fedex id={o.id} service={panel.service} />}
+    </>
+  );
   const r = o.recipient;
   const extras = o.extra_received ?? [];
   const known = o.receipt_status === "ok";
@@ -245,18 +278,14 @@ function OrderDetails({ order: o, onEms, onFedex }: {
           loading={quote.isPending} onClick={() => quote.mutate()}>
           {quote.isSuccess || quote.isError ? "Повторить расчёт" : "Рассчитать доставку"}
         </Button>
-        <Button size="sm" variant="default" leftSection={<PackageCheck size={17} />} onClick={onFedex}>
-          {o.fedex_tracking ? "Квитанция FedEx" : "Сформировать FedEx"}
-        </Button>
-        <Button size="sm" variant="default" leftSection={<PackageCheck size={17} />} onClick={() => onEms()}>
-          {o.ems_tracking ? "Квитанция EMS" : "Сформировать EMS"}
-        </Button>
       </div>
       {quote.isPending && <div role="status" className="oc-calculating">
         <Loader size="xs" /> Обновляем заказ из 1С и запрашиваем тарифы FedEx, EMS и EMS Premium…
       </div>}
       {quote.isError && <Alert role="alert" color="orange" mt="sm">{quote.error.message}</Alert>}
-      {quote.data && <EstimateTable estimate={quote.data} />}
+      {quote.data && <EstimateTable key={quote.submittedAt} estimate={quote.data}
+        onIssue={service => setPanel(service === "31" || service === "32"
+          ? { carrier: "ems", service } : { carrier: "fedex", service })} />}
       <div className="oc-sections">
         <section>
           <h3>Накладная 1С</h3>
@@ -285,14 +314,18 @@ function OrderDetails({ order: o, onEms, onFedex }: {
           <dl>
             <dt>Перевозчик</dt><dd>{display(o.carrier)}</dd>
             {o.fedex_tracking && <>
-              <dt>Трек FedEx</dt><dd>{o.fedex_tracking}</dd>
+              <dt>Трек FedEx</dt><dd>{o.fedex_tracking}
+                <button className="oc-docs" onClick={() => setPanel({ carrier: "fedex" })}>Документы FedEx</button>
+              </dd>
               <dt>Запись FedEx в 1С</dt><dd>{o.fedex_sync === "synced" ? "Подтверждена"
                 : o.fedex_sync === "conflict" ? "Требуется сверка" : "Ожидает подтверждения"}</dd>
               {!o.ems_tracking && o.tracking && o.tracking !== o.fedex_tracking &&
                 <><dt>Трек в 1С</dt><dd>{o.tracking}</dd></>}
             </>}
             {(!o.fedex_tracking || o.ems_tracking) && <><dt>{o.fedex_tracking ? "Трек EMS" : "Трек-номер"}</dt><dd>{display(o.ems_tracking || o.tracking)}
-              {o.ems_tracking && <EmsFee fee={o} />}</dd></>}
+              {o.ems_tracking && <><EmsFee fee={o} />
+                <button className="oc-docs" onClick={() => setPanel({ carrier: "ems" })}>Документы EMS</button>
+              </>}</dd></>}
             {o.ems_tracking && o.tracking && o.tracking !== o.ems_tracking &&
               <><dt>Трек в 1С</dt><dd>{o.tracking}</dd></>}
             {o.ems_tracking && o.ems_sync && <><dt>Запись в 1С</dt>
@@ -333,7 +366,7 @@ function OrderDetails({ order: o, onEms, onFedex }: {
                 <td>{display(item.description)}</td>
                 <td>{display(item.hs)}<small>{item.origin}</small>
                   {item.ems_rejected_hs && <button type="button" className="oc-hs-edit"
-                    onClick={() => onEms({index, part: item.part.trim()})}>
+                    onClick={() => setPanel({ carrier: "ems", editHs: { index, part: item.part.trim() } })}>
                     EMS отклонила {item.ems_rejected_hs} · Изменить
                   </button>}
                 </td>
@@ -379,31 +412,18 @@ function OrderDetails({ order: o, onEms, onFedex }: {
 }
 
 function OrderCard({ id }: { id: string }) {
-  const [carrier, setCarrier] = useState<"ems" | "fedex">();
-  const [editHs, setEditHs] = useState<HsTarget>();
   const detail = useQuery({
     queryKey: ["onec-order", id],
     queryFn: () => api<Detail>(endpoint + "/" + id),
     retry: false, gcTime: 0, refetchOnWindowFocus: false,
   });
-  if (carrier) return (
-    <>
-      <Button variant="subtle" mb="sm" size="xs" leftSection={<ArrowLeft size={15} />} onClick={() => setCarrier(undefined)}>
-        К заказу
-      </Button>
-      {carrier === "ems" ? <Ems key={id} admin={false} invoiceId={id} editHs={editHs} /> : <Fedex key={id} id={id} />}
-    </>
-  );
   if (detail.isError) return (
     <Alert color="red">{detail.error.message}
       <Button display="block" mt="sm" size="xs" onClick={() => void detail.refetch()}>Повторить</Button>
     </Alert>
   );
   if (!detail.data) return <div className="oc-empty"><Loader size="sm" /> Загружаем заказ из 1С…</div>;
-  return <OrderDetails order={detail.data} onEms={target => {
-    setEditHs(target);
-    setCarrier("ems");
-  }} onFedex={() => setCarrier("fedex")} />;
+  return <OrderDetails key={id} order={detail.data} />;
 }
 
 

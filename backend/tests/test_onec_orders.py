@@ -368,9 +368,11 @@ def test_quote_rereads_header_after_missing_values_and_sends_only_totals(client)
     order["country"] = ""
     path = f"{url}/{order['id']}/delivery"
     rates = [
-        {"name": "FedEx", "error": "No city"},
-        {"name": "EMS", "amount": "25000", "currency": "KRW", "days_min": 2, "days_max": 4},
-        {"name": "EMS Premium", "amount": "35000", "currency": "KRW", "days_max": 2},
+        {"name": "FedEx", "service": "INTERNATIONAL_ECONOMY", "error": "No city"},
+        {"name": "EMS", "service": "31", "amount": "25000", "currency": "KRW", "days_min": 2, "days_max": 4},
+        {"name": "EMS Premium", "service": "32", "amount": "35000", "currency": "KRW", "days_max": 2},
+        {"name": "FedEx Priority", "service": "FEDEX_INTERNATIONAL_PRIORITY", "amount": "35", "currency": "USD"},
+        {"name": "FedEx Other", "service": "UNSUPPORTED", "amount": "32", "currency": "USD"},
     ]
     with patch.object(orders, "fetch", return_value=order) as read, patch(
         "app.shop.orders.provider", return_value=rates
@@ -386,6 +388,9 @@ def test_quote_rereads_header_after_missing_values_and_sends_only_totals(client)
         assert response.status_code == 200
         assert response.json()["missing"] == []
         assert [x["name"] for x in response.json()["options"]] == [x["name"] for x in rates]
+        assert [x["service"] for x in response.json()["options"]] == [
+            None, "31", "32", "FEDEX_INTERNATIONAL_PRIORITY", None,
+        ]
         assert response.json()["order"]["shipping"] == "0.41"
         assert read.call_count == 2 and read.call_args.args[1] == {"id": order["id"]}
         provider.assert_called_once_with("order-rates", {

@@ -22,10 +22,10 @@ const invoice = {
   shipping: "12", refunded: "0", discount: "0", extra: "0",
 };
 const options = [
-  { name: "FedEx International Economy", amount: "54000", currency: "KRW", usd: "40.10", delivery_date: "2026-02-01" },
-  { name: "FedEx International Priority", amount: "80", currency: "USD" },
-  { name: "EMS", amount: "20000", currency: "KRW", days_min: 4, days_max: 7, delivery_date: "2026-02-05", calculated_date: true },
-  { name: "EMS Premium", error: "Приём приостановлен" },
+  { name: "FedEx International Economy", service: "INTERNATIONAL_ECONOMY", amount: "54000", currency: "KRW", usd: "40.10", delivery_date: "2026-02-01" },
+  { name: "FedEx International Priority", service: "FEDEX_INTERNATIONAL_PRIORITY", amount: "80", currency: "USD" },
+  { name: "EMS", service: "31", amount: "20000", currency: "KRW", days_min: 4, days_max: 7, delivery_date: "2026-02-05", calculated_date: true },
+  { name: "EMS Premium", service: null, error: "Приём приостановлен" },
 ];
 
 (async () => {
@@ -63,7 +63,7 @@ const options = [
           if (++quotes === 1) return send({ order: invoice, options: [], missing: ["вес посылки, кг"] });
           return send({ order: { ...invoice, weight_kg: "1.25" }, missing: [], options });
         }
-        if (p.startsWith("/api/ems/") || p.startsWith("/api/onec-orders/")) errors.push(p);
+        if (p.startsWith("/api/ems/") || p.startsWith("/api/fedex/") || p.startsWith("/api/onec-orders/")) errors.push(p);
         if (p === "/api/conversations") return send([new URL(req.url()).searchParams.get("medium") === "email" ? emailDialog : dialog]);
         if (p.endsWith("/position")) return send({ position: 0 });
         if (p === "/api/conversations/chat-1") return send(dialog);
@@ -106,6 +106,7 @@ const options = [
         el => getComputedStyle(el).backgroundColor), "rgb(237, 249, 243)");
       await button("Рассчитать доставку").click();
       await page.getByText(/Заполните .*вес посылки/).waitFor();
+      assert.equal(await page.locator(".oc-delivery").count(), 0);
       await button("Повторить расчёт").click();
       const table = page.locator(".oc-delivery");
       await table.waitFor();
@@ -116,6 +117,14 @@ const options = [
       assert.equal(await table.locator("tbody tr").first().locator("td.oc-num b").innerText(), "40,10 USD");
       assert.ok((await table.locator("td.oc-num small").first().innerText()).includes("₩"));
       assert.ok(!text.includes("дн."));
+      const option = name => table.getByRole("radio", {name, exact: true});
+      assert.equal(await table.getByRole("radio").count(), 4);
+      assert.ok(await option("EMS Premium").isDisabled());
+      await option("FedEx International Priority").check();
+      await button("Сформировать квитанцию FedEx").waitFor();
+      await option("EMS").check();
+      assert.ok(!await option("FedEx International Priority").isChecked());
+      await button("Сформировать квитанцию EMS").waitFor();
       assert.ok(await table.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "rates overflow");
       await page.locator(".oc-detail dd").getByText("1,25", { exact: true }).waitFor();
       await button("К диалогу").click();

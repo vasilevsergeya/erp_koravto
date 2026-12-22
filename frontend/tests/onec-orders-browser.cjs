@@ -23,6 +23,17 @@ rows[26].linked_dialogs = [mail, {...mail, id: "mail-2", label: "Second mailbox"
 rows[27].linked_dialogs = [chat];
 rows[56].tracking = "EG123450067KR";
 rows[57].tracking = "000987654321";
+const services = {
+  FEDEX_INTERNATIONAL_PRIORITY: "FedEx International Priority",
+  INTERNATIONAL_ECONOMY: "FedEx International Economy",
+};
+const rates = [
+  { service: "FEDEX_INTERNATIONAL_PRIORITY", name: "FedEx Priority®", amount: "46", currency: "USD" },
+  { service: "INTERNATIONAL_ECONOMY", name: "FedEx Economy®", amount: "40", currency: "USD" },
+  { service: "31", name: "EMS", amount: "40000", currency: "KRW", usd: "30" },
+  { service: "32", name: "EMS Premium", amount: "50000", currency: "KRW", usd: "37.50" },
+  { service: null, name: "FedEx Other", amount: "48", currency: "USD" },
+];
 
 async function run() {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
@@ -68,14 +79,20 @@ async function run() {
         return send({ total: filtered.length, orders: filtered.slice(start, start + size), filters });
       }
       if (p.startsWith("/api/onec-orders/")) {
-        detailReads++;
-        const row = rows.find(r => p.endsWith(r.id));
+        const orderId = p.split("/")[3];
+        const row = rows.find(r => r.id === orderId);
         const orderItems = documents[0]?.rejected_hs
           ? lines.map((row, i) => ({...item, part: row.part, ems_rejected_hs: i === 4 ? documents[0].rejected_hs : ""}))
           : [item];
-        return send({ ...row, recipient, items: orderItems, posted: true, carrier: "EMS",
+        const order = { ...row, recipient, items: orderItems, posted: true, carrier: "EMS",
           weight_kg: "1.5", length: "20", width: "14", height: "12", shipping: "23.45",
-          refunded: "0", discount: "0", extra: "0", comment: "Test note" });
+          refunded: "0", discount: "0", extra: "0", comment: "Test note" };
+        if (p.endsWith("/delivery")) {
+          if (route.request().method() !== "POST" || row !== rows[25]) errors.push("wrong quote");
+          return send({ order, missing: [], options: rates });
+        }
+        detailReads++;
+        return send(order);
       }
       if (p.startsWith("/api/fedex/")) {
         const sample = rows[25];
@@ -85,9 +102,10 @@ async function run() {
           fedexRequests.push(body);
           if (fedexDocs[0]) fedexDocs[0].state = "cancelled";
           const n = fedexRequests.length;
-          fedexDocs.unshift({id: "fed-" + n, state: "ready", service: "FedEx International Economy",
+          fedexDocs.unshift({id: "fed-" + n, state: "ready", service: services[body.service],
             tracking: String(100000000000 + n), invoice: body.invoice, duties: body.duties,
             created: new Date().toISOString(), has_invoice: true, onec_sync: "synced"});
+          sample.fedex_tracking = fedexDocs[0].tracking;
           return send(fedexDocs[0]);
         }
         if (p.endsWith("/documents")) return send(fedexDocs);
@@ -97,7 +115,7 @@ async function run() {
           current_tracking: fedexDocs[0]?.tracking || "",
           valuation: nonDollar([1000]),
           invoice_totals: {convert: {shipping: 5, total: 15}, already_usd: {shipping: 500, total: 1500}},
-          services: {INTERNATIONAL_ECONOMY: "FedEx International Economy"}, revision: "sample",
+          services, revision: "sample",
           shipment_purposes: {SAMPLE: "Образец", SOLD: "Продажа", NOT_SOLD: "Без продажи",
             GIFT: "Подарок", REPAIR_AND_RETURN: "Ремонт и возврат", PERSONAL_EFFECTS: "Личные вещи"},
           invoice_number: "KRV26120300001234", invoice_date: "2026-12-03",
@@ -218,8 +236,31 @@ async function run() {
     assert.equal(await page.locator(".oc-received").innerText(), "—");
     assert.equal(await page.locator(".oc-complete").count(), 0);
     assert.equal(emsCalls.length, 0);
-    for (const name of ["Сформировать FedEx", "Сформировать EMS"]) {
-      const control = button(name);
+    const table = page.locator(".oc-delivery");
+    const rate = name => table.getByRole("radio", {name, exact: true});
+    const calculate = async () => {
+      await page.getByRole("button", {name: /^(Рассчитать доставку|Повторить расчёт)$/}).click();
+      await button("Сформировать квитанцию").waitFor();
+      assert.ok(await button("Сформировать квитанцию").isDisabled());
+      assert.equal(await table.getByRole("radio", {checked: true}).count(), 0);
+    };
+    const openService = async (choice, carrier = choice) => {
+      await calculate();
+      await rate(choice).check();
+      await button("Сформировать квитанцию " + carrier).click();
+    };
+    assert.equal(await page.locator(".oc-summary").getByRole("button", {name: /EMS|FedEx/}).count(), 0);
+    assert.equal(await table.count(), 0);
+    await calculate();
+    assert.equal(await table.getByRole("radio").count(), rates.length);
+    assert.ok(await rate("FedEx Other").isDisabled());
+    await rate("EMS Premium").check();
+    await button("Сформировать квитанцию EMS Premium").waitFor();
+    await calculate(); // A second quote must discard the previous selection.
+    for (const [choice, name] of [["EMS", "EMS"], ["EMS Premium", "EMS Premium"], [rates[0].name, "FedEx"]]) {
+      await rate(choice).check();
+      assert.equal(await table.getByRole("radio", {checked: true}).count(), 1);
+      const control = button("Сформировать квитанцию " + name);
       for (const hover of [false, true]) {
         if (hover) await control.hover();
         const ratios = await control.evaluate(el => {
@@ -237,7 +278,10 @@ async function run() {
         assert.ok(ratios.every(ratio => ratio >= 4.5), name + " contrast " + ratios);
       }
     }
-    await button("Сформировать FedEx").click();
+    await rate(rates[1].name).check();
+    assert.equal(emsCalls.length, 0);
+    assert.equal(fedexRequests.length, 0);
+    await button("Сформировать квитанцию FedEx").click();
     const fedexRegister = button("Оформить FedEx с трек-номером");
     await fedexRegister.waitFor();
     await page.getByText("FedEx Pak · из 1С", {exact: true}).waitFor();
@@ -252,6 +296,10 @@ async function run() {
     await page.getByText(/M-PID PART-1_MOBS/).waitFor();
     await page.getByText(/NS-PID PART-1 · S-PID NO/).waitFor();
     for (const [i, duties, mode] of [[0,"DDP","ETD"], [1,"DAP","MANUAL"]]) {
+      if (i) {
+        await button("К заказу").click();
+        await openService(rates[0].name, "FedEx");
+      }
       await page.getByLabel("HS-код позиции 1", {exact:true}).fill("012345");
       const control = i ? button("Перевыпустить квитанцию FedEx") : fedexRegister;
       assert.ok(await control.isDisabled());
@@ -285,12 +333,13 @@ async function run() {
       const request = button("Получить трек FedEx");
       await page.getByRole("dialog", { name: /квитанции FedEx/ }).getByText(/Вы оформляете FedEx/).waitFor();
       assert.ok(await request.isDisabled());
-      await page.getByLabel("Услуга FedEx").selectOption("INTERNATIONAL_ECONOMY");
+      assert.equal(await page.getByLabel("Услуга FedEx").count(), 0);
+      assert.ok(await page.getByRole("radio", {name: /^DAP/}).isChecked());
       const purpose = page.getByLabel("Цель отправления");
       assert.equal(await purpose.inputValue(), "SAMPLE");
       assert.equal(await purpose.locator("option").count(), 6);
       if (!i) await purpose.selectOption({label: "SOLD — Продажа"});
-      await page.getByRole("radio", {name: new RegExp(duties)}).check();
+      if (duties === "DDP") await page.getByRole("radio", {name: /^DDP/}).check();
       const etd = page.getByRole("radio", {name: /^ETD/});
       const manual = page.getByRole("radio", {name: /^Manual Invoice/});
       if (i) {
@@ -315,6 +364,7 @@ async function run() {
       await page.locator('a[href="/api/fedex/documents/fed-' + (i+1) + '/label.pdf"]').waitFor();
       await page.locator('a[href="/api/fedex/documents/fed-' + (i+1) + '/invoice.pdf"]').waitFor();
       const sent = fedexRequests[i];
+      assert.equal(sent.service, i ? "FEDEX_INTERNATIONAL_PRIORITY" : "INTERNATIONAL_ECONOMY");
       assert.equal(sent.parcel.length, i ? 10 : 0);
       assert.equal(sent.packaging, undefined);
       assert.equal(sent.parcel.gross, 120);
@@ -336,7 +386,11 @@ async function run() {
     await text("Отменённая квитанция PDF").waitFor();
     assert.equal(lookups.length, 0);
     await button("К заказу").click();
-    await button("Сформировать EMS").click();
+    await button("Документы FedEx").click();
+    await text("Отменённая квитанция PDF").waitFor();
+    assert.equal(await button("Перевыпустить квитанцию FedEx").count(), 0);
+    await button("К заказу").click();
+    await openService("EMS");
     await page.getByText(/Бланк EMS содержит первые 4 позиции/).waitFor();
     assert.equal(await page.locator(".ems-lines tbody tr").count(), 15);
     assert.equal(await page.getByLabel("HS-код позиции 15").inputValue(), "842123");
@@ -413,15 +467,15 @@ async function run() {
     await dialog.getByText(/HS-коды по порядку строк .*012345/).waitFor();
     await dialog.getByText("Реальная заявка на забор посылки").waitFor();
     assert.ok(await radio("Sample 상품견본").isChecked());
-    assert.ok(await radio("EMS").isChecked());
+    assert.equal(await radio("EMS").count(), 0);
+    assert.equal(await radio("EMS Premium").count(), 0);
     const printer = "Label Printer · 4 × 6″";
     const smallLabel = "EMS Small Label";
     assert.ok(await radio("A4").isChecked());
     await radio(smallLabel).check();
     await dialog.getByText(/Длинный бланк с перфорацией/).waitFor();
     assert.equal(await exportFlag.isChecked(), false);
-    await radio("EMS Premium").check();
-    await dialog.getByText(/Вы оформляете EMS Premium/).waitFor();
+    await dialog.getByText(/Вы оформляете EMS\./).waitFor();
     assert.ok(await button("Зарегистрировать в Korea Post").isEnabled());
     await dialog.getByText("Отмена").click();
     assert.equal(submissions.length, 0);
@@ -435,10 +489,7 @@ async function run() {
     assert.equal(await dialog.getByText("155.01 USD", {exact: true}).count(), 2);
     await radio("Merchandise 상품").check();
     await exportFlag.check();
-    await radio("EMS Premium").check();
     const submit = dialog.getByText("Зарегистрировать в Korea Post", { exact: true });
-    assert.ok(await submit.isEnabled());
-    await radio("EMS").check();
     assert.ok(await submit.isDisabled());
     await dialog.getByRole("textbox").fill("AAA00000000001");
     assert.equal(submissions.length, 0);
@@ -476,8 +527,15 @@ async function run() {
     await button("Повторить запись трека в 1С").click();
     await text("Трек в 1С").waitFor();
     assert.equal(emsCalls.filter(p=>p.endsWith("/documents")).length, 1);
+    await button("К заказу").click();
+    await openService("EMS Premium");
+    await page.getByText(/В 1С указан перевозчик «FedEx». Вы оформляете EMS Premium/).waitFor();
     await replace.click();
     await dialog.getByText("Перевыпустить квитанцию с новым треком?").waitFor();
+    await dialog.getByText(/Вы оформляете EMS Premium/).waitFor();
+    assert.equal(await radio("EMS").count(), 0);
+    assert.equal(await radio("EMS Premium").count(), 0);
+    assert.equal(await dialog.getByLabel("Номер экспортной декларации").count(), 0);
     const issueAgain = button("Получить новый трек");
     const accept = dialog.getByRole("checkbox", { name: /Подтверждаю новую заявку/ });
     assert.ok(await issueAgain.isDisabled());
@@ -496,6 +554,8 @@ async function run() {
     await text("Предыдущая · без отмены").waitFor();
     assert.equal(submissions.length, 3);
     assert.equal(submissions[2].include_shipping, false);
+    assert.equal(submissions[2].parcel.service, "32");
+    assert.equal(submissions[2].parcel.export_number, "");
     assert.ok(submissions[2].confirm_reissue && submissions[2].reissue_of === "first");
     assert.equal(await text("Бланк EMS · A4").count(), 2);
     assert.equal(await text("PDF с инвойсом").count(), 2);
@@ -515,7 +575,7 @@ async function run() {
     await button("К заказу").click();
     await page.locator(".oc-detail dd").filter({hasText:/EG000000002KR.*\$37.50/}).waitFor();
     await text("Подтверждена").waitFor();
-    await button("Квитанция EMS").waitFor();
+    assert.equal(await page.locator(".oc-summary").getByRole("button", {name: /EMS|FedEx/}).count(), 0);
     await button("Закрыть заказ").click();
     await text("26–50 из 60").waitFor();
     await page.locator(".oc-register .oc-track").filter({hasText:/EG000000002KR.*\$37.50/}).waitFor();
@@ -523,7 +583,11 @@ async function run() {
     const external = "000000000123";
     rows[25].tracking = external;
     await page.locator(".oc-register .oc-track").filter({hasText:"EG000000002KR"}).click();
-    await button("Квитанция EMS").click();
+    await button("Документы EMS").click();
+    await pdfLink("PDF с инвойсом").first().waitFor();
+    assert.equal(await replace.count(), 0);
+    await button("К заказу").click();
+    await openService("EMS");
     await page.getByText(/В ERP другой основной трек/).waitFor();
     await replace.click();
     await dialog.getByText(external, {exact:true}).waitFor();
@@ -533,7 +597,7 @@ async function run() {
     await button("К заказу").click();
     assert.equal(submissions.length, 3);
     documents.length = 0;
-    await button("Квитанция EMS").click();
+    await openService("EMS");
     await page.getByText(/В ERP ещё нет квитанции EMS/).waitFor();
     simulateRejection = true;
     await register.click();
@@ -676,7 +740,7 @@ async function run() {
     await text("TEST-PART").waitFor();
     assert.equal(await page.locator(".oc-detail").evaluate(el => el.scrollWidth - el.clientWidth), 0);
     assert.deepEqual(errors, []);
-    console.log("OK: navigation, pages, search, details, FedEx issue and reissue, EMS registration, tracking and 1C retry, retry, desktop and mobile");
+    console.log("OK: navigation, pages, search, details, rate selection, FedEx DAP/DDP, EMS and Premium, reissue, tracking and 1C retry, desktop and mobile");
   } catch (e) {
     console.error(errors, (await page.locator("body").innerText()).slice(0, 400));
     throw e;

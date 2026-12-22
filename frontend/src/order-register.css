@@ -62,12 +62,12 @@
 .oc-summary { background: #eff8f6; border: 1px solid #d5ebe7; border-radius: 10px; padding: 14px 16px; }
 .oc-summary > div:first-child { flex: 1 1 190px; min-width: 0; overflow-wrap: anywhere; }
 .oc-summary strong { display: block; font-size: 18px; font-weight: 650; }
-.oc-summary > .mantine-Button-root {
+:is(.oc-summary, .oc-issue-action) > .mantine-Button-root:not(:disabled) {
   color: #233750;
   background-color: #fff;
   border-color: #b6c4cf;
 }
-.oc-summary > .mantine-Button-root:not(:disabled):hover {
+:is(.oc-summary, .oc-issue-action) > .mantine-Button-root:not(:disabled):hover {
   background-color: #edf2f7;
   border-color: #8498ab;
 }
@@ -129,6 +129,12 @@
 .oc-delivery td:first-child { width: 45%; }
 .oc-delivery td:last-child, .oc-delivery th:last-child { padding-left: 32px; }
 .oc-delivery td.oc-issue { padding-left: 12px; color: #92410d; }
+.oc-rate { display: flex; align-items: center; gap: 9px; cursor: pointer; }
+.oc-rate input { width: 16px; height: 16px; margin: 0; flex: none; accent-color: #087867; cursor: inherit; }
+.oc-rate:has(:disabled) { color: #617386; cursor: default; }
+.oc-rate-selected { background: #eaf7f4; }
+.oc-issue-action { display: flex; justify-content: flex-end; padding: 12px 16px; border-top: 1px solid #e8edf1; }
+.oc-docs { display: block; padding: 0; border: 0; background: none; font: inherit; color: #067462; cursor: pointer; text-decoration: underline; }
 .oc-delivery p { margin: 0; background: #f7f9fb; padding: 9px 16px; font-size: 12px; color: #53667b; }
 .oc-match {
   cursor: pointer; display: flex; flex-wrap: wrap; justify-content: space-between;
@@ -137,6 +143,10 @@
 }
 .oc-match:hover, .oc-match:focus-visible { background: #eff8f6; }
 @media (max-width: 550px) {
+  .oc-issue-action { padding: 10px 6px; }
+  .oc-issue-action .mantine-Button-root { width: 100%; height: auto; min-height: 36px; padding: 6px; }
+  .oc-issue-action .mantine-Button-label { white-space: normal; text-align: center; }
+  .oc-rate { gap: 5px; }
   .oc-delivery .oc-table :is(th,td):nth-child(n) { padding: 8px 6px; font-size: 12px; white-space: normal; }
   .oc-delivery .oc-table td:first-child { width: 38%; }
   .oc-delivery .oc-table .oc-num { min-width: 87px; }

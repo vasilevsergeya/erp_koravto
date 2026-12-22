@@ -43,6 +43,7 @@ class OrderRates(unittest.TestCase):
         post.side_effect = [b"<xsync/>", sheet()]
         row = rates.ems(dict(PARCEL, cm=["30", "30", "25"]), False)[0]
         self.assertEqual(row["amount"], "28500")
+        self.assertEqual(row["service"], "31")
         self.assertEqual((row["days_min"], row["days_max"]), (0, 4))
         payload = post.call_args.args[1]
         self.assertEqual(payload["weight"], "4000")
@@ -73,6 +74,7 @@ class OrderRates(unittest.TestCase):
         self.assertIn("город", a["error"])
         self.assertIn("error", b)
         self.assertEqual(c["usd"], "28.50")
+        self.assertEqual(c["service"], "32")
 
     @patch("shipping._token", return_value="test")
     @patch.object(rates.requests, "post")
@@ -81,14 +83,16 @@ class OrderRates(unittest.TestCase):
                "environment": "test", "account_number": "test", "pickup_type": "TEST"}
         post.return_value.status_code = 200
         post.return_value.json.return_value = {"output": {"rateReplyDetails": [
-            {"serviceType": name, "serviceName": name, "ratedShipmentDetails": [
+            {"serviceType": name, "serviceName": "Special rate", "ratedShipmentDetails": [
                 {"rateType": "ACCOUNT", "totalNetCharge": 45000, "currency": "KRW"},
                 {"rateType": "PREFERRED_CURRENCY", "totalNetCharge": 40, "currency": "USD"},
             ], "commit": {"dateDetail": {"dayFormat": "2026-03-05"}}}
-            for name in ["ECONOMY", "PRIORITY"]
+            for name in ["INTERNATIONAL_ECONOMY", "FEDEX_INTERNATIONAL_PRIORITY"]
         ]}}
         rows = rates.fedex(PARCEL, cfg, CFG["partner"])
         self.assertEqual(len(rows), 2)
+        self.assertEqual({row["service"] for row in rows},
+                         {"INTERNATIONAL_ECONOMY", "FEDEX_INTERNATIONAL_PRIORITY"})
         self.assertEqual(rows[0]["delivery_date"], "2026-03-05")
         self.assertEqual(Decimal(rows[0]["usd"]), 40)
         self.assertEqual(Decimal(rows[0]["amount"]), 45000)

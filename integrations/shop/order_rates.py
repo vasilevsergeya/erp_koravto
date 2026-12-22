@@ -90,7 +90,9 @@ def ems(parcel, premium):
     price = re.match(r"^([0-9,]+)\s*won\b", cells.get("Total Price", ""), re.I)
     if not price or (total := int(price[1].replace(",", ""))) <= 0:
         return issue(name, "Korea Post не вернула стоимость для этой посылки.")
-    option = {"name": name, "amount": str(total), "currency": "KRW"}
+    # Registration uses 31/32, distinct from the calculator's 01/02.
+    option = {"name": name, "service": "32" if premium else "31",
+              "amount": str(total), "currency": "KRW"}
     days = re.match(r"^(?:(\d+)\s*[-~]\s*)?(\d+)\s*days?\b",
                     cells.get("Expected delivery days", ""), re.I)
     if days and 0 < int(days[2]) and int(days[1] or 0) <= int(days[2]):
@@ -201,6 +203,7 @@ def fedex(parcel, cfg, partner):
     return [
         {"name": o["service_name"] if "fedex" in o["service_name"].lower()
          else "FedEx " + o["service_name"],
+         "service": o["service_code"],
          "amount": won.get(o["service_code"], o["source_amount"]),
          "currency": "KRW" if o["service_code"] in won else o["source_currency"],
          "usd": o["amount"] if o["source_currency"] == "USD" else None,

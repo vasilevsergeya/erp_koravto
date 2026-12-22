@@ -172,9 +172,12 @@ function tracksDiffer(invoice: Invoice, previous?: Doc) {
   return (invoice.current_tracking || "") !== (previous?.tracking || "");
 }
 
-function ShippingDialog({ request, invoice, close, submit }: {
+const emsName = (service: Options["service"]) => service === "32" ? "EMS Premium" : "EMS";
+
+function ShippingDialog({ request, invoice, selectedService, close, submit }: {
   request: Request;
   invoice: Invoice;
+  selectedService?: Options["service"];
   close: () => void;
   submit: (values: Options, format: LabelFormat, includeShipping: boolean) => void;
 }) {
@@ -188,7 +191,8 @@ function ShippingDialog({ request, invoice, close, submit }: {
   const [format, setFormat] = useState<LabelFormat>("a4");
   const source = previous?.options ?? invoice.parcel;
   const number = invoice.number;
-  const [service, setService] = useState(source?.service ?? "31");
+  const [manualService, setService] = useState(source?.service ?? "31");
+  const service = selectedService ?? manualService;
   const [category, setCategory] = useState(source?.category ?? "Sample");
   const [required, setRequired] = useState(source?.export_required ?? false);
   const [declaration, setDeclaration] = useState(source?.export_number ?? "");
@@ -208,15 +212,16 @@ function ShippingDialog({ request, invoice, close, submit }: {
             <Radio value="Merchandise" label="Merchandise 상품" />
           </Group>
         </Radio.Group>
+        {selectedService ? <Text size="sm">Тариф · <b>{emsName(service)}</b></Text> :
         <Radio.Group label="Сервис" value={service}
           onChange={(v) => setService(v === "32" ? "32" : "31")}>
           <Group mt={8} gap="xl">
             <Radio value="31" label="EMS" />
             <Radio value="32" label="EMS Premium" />
           </Group>
-        </Radio.Group>
+        </Radio.Group>}
         <LabelFormatPicker value={format} onChange={setFormat} />
-        <CarrierWarning invoice={invoice} service={service === "32" ? "EMS Premium" : "EMS"} />
+        <CarrierWarning invoice={invoice} service={emsName(service)} />
         <Text size="sm">
           В комплекте бланк EMS и Commercial Invoice. В инвойс и заявку Korea Post попадут
           все позиции ({invoice.parcel.items.length}) на сумму {usd(invoice.parcel.items.reduce((v, i) => v + i.cents, 0))}.
@@ -308,8 +313,9 @@ async function readInvoice(id: string) {
   };
 }
 
-export function Ems({ admin, invoiceId, editHs }: {
+export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly }: {
   admin: boolean; invoiceId?: string; editHs?: { index: number; part: string };
+  selectedService?: Options["service"]; historyOnly?: boolean;
 }) {
   const [focusHs, setFocusHs] = useState(editHs);
   const queries = useQueryClient();
@@ -374,13 +380,13 @@ export function Ems({ admin, invoiceId, editHs }: {
             setOffset(d.length === 20 ? 20 : null);
           }
         }).catch(report),
-      invoiceId && readInvoice(invoiceId)
+      invoiceId && !historyOnly && readInvoice(invoiceId)
         .then((v) => { if (mounted) setInvoice(v); }).catch(report),
     ]).finally(() => { if (mounted) setBusy(false); });
     return () => {
       mounted = false;
     };
-  }, [invoiceId]);
+  }, [invoiceId, historyOnly]);
   const open = async (id: string) => {
     setLabelFormat("a4");
     setInvoice(undefined);
@@ -464,7 +470,7 @@ export function Ems({ admin, invoiceId, editHs }: {
   };
   const syncTrack = async (doc: Doc) => {
     const result = await api<Doc>(endpoint + "/documents/" + doc.id + "/sync-tracking", "POST");
-    if (invoice) refreshOrders(invoice.id);
+    if (invoice || invoiceId) refreshOrders(invoice?.id ?? invoiceId!);
     else void queries.invalidateQueries({ queryKey: ["onec-orders"] });
     await recent(invoice?.id);
     if (invoice && result.onec_sync === "synced") setInvoice(await readInvoice(invoice.id));
@@ -508,7 +514,7 @@ export function Ems({ admin, invoiceId, editHs }: {
   return (
     <section className="ems-panel surface">
       {request && invoice && (
-        <ShippingDialog request={request} invoice={invoice}
+        <ShippingDialog request={request} invoice={invoice} selectedService={selectedService}
           close={() => setRequest(undefined)}
           submit={(options, format, includeShipping) => {
             setRequest(undefined);
@@ -523,7 +529,8 @@ export function Ems({ admin, invoiceId, editHs }: {
                 {live ? "Рабочий режим" : "Тестовый режим"}
               </Badge>
             )}
-            {cfg && <span>{live
+            {selectedService && <b>{emsName(selectedService)}</b>}
+            {cfg && !historyOnly && <span>{live
               ? "Регистрация в Korea Post после подтверждения"
               : "Без отправки посылки и вызова курьера"}</span>}
           </Group>
@@ -815,7 +822,7 @@ export function Ems({ admin, invoiceId, editHs }: {
               )}
               {invoice.demo && !live && <p>Для теста API оставьте вымышленные данные без правок.</p>}
               <CarrierWarning invoice={invoice}
-                service={(registered?.options?.service ?? p.service) === "32" ? "EMS Premium" : "EMS"} />
+                service={emsName(selectedService ?? registered?.options?.service ?? p.service)} />
               {invoice.blocked.length > 0 && (
                 <Alert color="orange" title="Оформление недоступно">
                   {invoice.blocked.join(" ")}

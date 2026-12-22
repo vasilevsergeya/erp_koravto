@@ -52,14 +52,14 @@ function InvoiceHint({ order }: { order: Order }) {
   </Alert>;
 }
 
-function Confirm({ order, parcel, previous, close, issue, amountMode }: {
+function Confirm({ order, parcel, service, previous, close, issue, amountMode }: {
+  service: string;
   amountMode?: AmountMode;
   order: Order; parcel: Parcel; previous?: Doc; close: () => void;
   issue: (params: object) => void;
 }) {
-  const [service, setService] = useState("");
   const [purpose, setPurpose] = useState("SAMPLE");
-  const [duties, setDuties] = useState("");
+  const [duties, setDuties] = useState("DAP");
   const [invoiceChoice, setInvoice] = useState("");
   const invoice = order.manual_invoice ? "MANUAL" : invoiceChoice;
   const [agreed, setAgreed] = useState(false);
@@ -79,9 +79,7 @@ function Confirm({ order, parcel, previous, close, issue, amountMode }: {
       </Text>
       <AmountSummary info={order.valuation} mode={amountMode} />
       <CarrierWarning invoice={order} service="FedEx" />
-      <NativeSelect label="Услуга FedEx" value={service} onChange={e => setService(e.currentTarget.value)}
-        data={[{ value: "", label: "Выберите услугу" },
-          ...Object.entries(order.services).map(([value, label]) => ({ value, label }))]} />
+      <Text size="sm">Тариф · <b>{order.services[service]}</b></Text>
       <NativeSelect label="Цель отправления" value={purpose}
         description={purpose === "SAMPLE" ? "Если товар продан, выберите SOLD — Продажа." : undefined}
         onChange={e => setPurpose(e.currentTarget.value)}
@@ -127,14 +125,14 @@ function Confirm({ order, parcel, previous, close, issue, amountMode }: {
   </Modal>;
 }
 
-export function Fedex({ id }: { id: string }) {
+export function Fedex({ id, service }: { id: string; service?: string }) {
   const queries = useQueryClient();
   const url = "/api/fedex/invoices/" + id;
   const [changes, setChanges] = useState<{ parcel: Parcel; amountMode?: AmountMode }>();
   const [confirm, setConfirm] = useState(false);
   const [revision, setRevision] = useState("");
   const options = { retry: false, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false };
-  const order = useQuery({ ...options, queryKey: ["fedex-invoice", id],
+  const order = useQuery({ ...options, queryKey: ["fedex-invoice", id], enabled: !!service,
     queryFn: async () => {
       const o = await api<Order>(url);
       if (o.id !== id) throw new Error("Проверьте номер накладной.");
@@ -158,7 +156,8 @@ export function Fedex({ id }: { id: string }) {
   const docs = history.data ?? [];
   const previous = docs.find(d => d.state === "ready" || d.state === "saving");
   const waiting = docs.some(d => ["requesting", "uncertain"].includes(d.state));
-  const o = order.data;
+  const o = service ? order.data : undefined;
+  const serviceName = o && service ? o.services[service] : undefined;
   const edits = revision === o?.revision ? changes : undefined;
   const p = edits?.parcel ?? o?.parcel;
   const partial = !!(o?.packaging && p && hasMeasurements(p) && !(p.length && p.width && p.height));
@@ -172,14 +171,15 @@ export function Fedex({ id }: { id: string }) {
   return <section className="ems-panel surface">
     <Group justify="space-between">
       <Group gap="xs"><Badge color="violet" size="lg">FedEx</Badge>
-        <b>{o && (o.channel || o.number)}</b></Group>
+        <b>{o && (o.channel || o.number)}</b>{serviceName && <span>{serviceName}</span>}</Group>
       <Button variant="subtle" size="xs" disabled={busy} leftSection={<RefreshCw size={14} />}
-        onClick={() => { action.reset(); void history.refetch(); void order.refetch(); }}>Обновить</Button>
+        onClick={() => { action.reset(); void history.refetch(); if (service) void order.refetch(); }}>Обновить</Button>
     </Group>
     {busy && <Group my="sm" role="status"><Loader size="xs" />
       {action.isPending ? "Проверяем результат операции…" : "Загружаем данные…"}</Group>}
     {[order.error, history.error, action.error].map((e, i) => e &&
       <Alert role="alert" key={i} mt="sm" color="orange">{e.message}</Alert>)}
+    {!service && history.isSuccess && !docs.length && <p>Документов пока нет.</p>}
     {docs.length > 0 && <div className="ems-section">
       <h3>Квитанции FedEx</h3>
       {docs.map(d => {
@@ -216,7 +216,8 @@ export function Fedex({ id }: { id: string }) {
       })}
     </div>}
     {waiting && <Alert color="orange" mt="sm">До сверки с FedEx новый выпуск заблокирован.</Alert>}
-    {o && p && <fieldset disabled={busy}>
+    {o && !serviceName && <Alert color="orange" mt="sm">Выбранный тариф FedEx недоступен. Вернитесь к заказу и повторите расчёт.</Alert>}
+    {o && p && service && serviceName && <fieldset disabled={busy}>
       <div className="ems-section">
         <Group justify="space-between"><h3>Накладная № {o.number}</h3>
           <span>Перевозчик в 1С · {o.carrier || "не указан"}</span></Group>
@@ -269,7 +270,7 @@ export function Fedex({ id }: { id: string }) {
           {previous ? "Перевыпустить квитанцию FedEx" : "Оформить FedEx с трек-номером"}
         </Button>
       </div>
-      {confirm && <Confirm order={o} parcel={p} previous={previous} close={() => setConfirm(false)}
+      {confirm && <Confirm order={o} parcel={p} service={service} previous={previous} close={() => setConfirm(false)}
         amountMode={edits?.amountMode}
         issue={body => { setConfirm(false); action.mutate({route: url + "/documents", body}); }} />}
     </fieldset>}

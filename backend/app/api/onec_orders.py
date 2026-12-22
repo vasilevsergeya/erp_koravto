@@ -21,6 +21,7 @@ from app.ems.money import amounts
 from app.ems.tracking import confirmed_track
 from app.fedex.model import FedexDocument
 from app.fedex.packaging import FedexPackaging, standard_packaging
+from app.fedex.shipment import SERVICES as FEDEX_SERVICES
 from app.integrations.onec import OneCError, customer_endpoint
 from app.models import EmsDocument
 from app.services.onec_customers import connection_settings
@@ -364,6 +365,7 @@ def detail(order_id: UUID, db: DB) -> Detail:
 
 class DeliveryOption(BaseModel):
     name: str
+    service: str | None = None
     amount: Decimal | None = Field(default=None, gt=0)
     currency: Literal["KRW", "USD"] | None = None
     usd: Decimal | None = Field(default=None, gt=0)
@@ -445,6 +447,11 @@ def delivery(order_id: UUID, db: DB) -> DeliveryEstimate:
         rates = provider("order-rates", parcel)
         result.options = [DeliveryOption.model_validate(option) for option in rates]
         for rate in result.options:
+            # Keep quote-only rates visible without offering an unsupported shipment.
+            if rate.error or not rate.amount or (
+                rate.service not in FEDEX_SERVICES and rate.service not in ("31", "32")
+            ):
+                rate.service = None
             set_delivery_date(rate, dispatch)
         if not result.options:
             raise ValueError
