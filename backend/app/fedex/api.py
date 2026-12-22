@@ -34,6 +34,7 @@ from app.fedex.shipment import (
 )
 from app.fedex.tracking import sync
 from app.models import AuditEvent, uid
+from app.services.delivery import DeliveryLookup, current_delivery
 from app.services.storage import s3_client
 from app.shop.orders import provider
 
@@ -82,10 +83,11 @@ def invoice(ident: UUID, db: DB, user=Depends(writer)):
     if suggestion:
         info["parcel"]["recipient"]["region"] = suggestion
     return dict(info, id=ident, services=SERVICES, suggested=bool(suggestion),
+                current_delivery=current_delivery(db, ident, info["current_tracking"]),
                 manual_invoice=manual_invoice_requirements(p.country))
 
 
-def describe(doc):
+def describe(doc, lookup=None):
     # Keep the original refusal for support and translate earlier refusals too.
     warning = doc.warning
     if doc.state == "rejected" and warning == REJECTION_PREFIX + WEIGHT_REJECTION:
@@ -96,6 +98,8 @@ def describe(doc):
         )
     return dict(
         id=doc.id, created=doc.created_at, state=doc.state, tracking=doc.tracking,
+        delivery=lookup.get(doc.invoice_id, doc.tracking, issued=doc.id)
+        if lookup and doc.state in ("ready", "saving", "cancelled") else None,
         service=SERVICES.get(doc.service, doc.service), duties=doc.duties, invoice=doc.invoice,
         previous_id=doc.previous_id, onec_sync=doc.onec_sync, warning=warning,
         reference=order_reference(doc.id), has_invoice=doc.has_invoice,
@@ -104,9 +108,15 @@ def describe(doc):
 
 @router.get("/invoices/{ident}/documents")
 def history(ident: UUID, db: DB, user=Depends(writer)):
-    return [describe(doc) for doc in db.scalars(select(Doc).where(
+    docs = list(db.scalars(select(Doc).where(
         Doc.invoice_id == str(ident)
-    ).order_by(Doc.created_at.desc(), Doc.id.desc()))]
+    ).order_by(Doc.created_at.desc(), Doc.id.desc())))
+    lookup = DeliveryLookup(db, (doc.tracking for doc in docs))
+    return [describe(doc, lookup) for doc in docs]
+
+
+def describe_saved(db, doc):
+    return describe(doc, DeliveryLookup(db, [doc.tracking]))
 
 
 def archive(db, ident):
@@ -253,7 +263,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         db.add(AuditEvent(user_id=actor, action="fedex.cancel_local", target=previous_id))
     db.commit()
     sync(db, doc, actor)
-    return describe(archive(db, doc_id))
+    return describe_saved(db, archive(db, doc_id))
 
 
 @router.post("/documents/{ident}/save")
@@ -261,7 +271,7 @@ def retry_storage(ident: UUID, db: DB, user=Depends(writer)):
     doc = db.get(Doc, str(ident))
     if not doc or doc.state not in ("ready", "saving"):
         raise HTTPException(409, "Документ недоступен.")
-    return describe(archive(db, doc.id))
+    return describe_saved(db, archive(db, doc.id))
 
 
 @router.post("/documents/{ident}/sync-tracking")
@@ -269,7 +279,7 @@ def retry_tracking(ident: UUID, db: DB, user=Depends(writer)):
     doc = db.get(Doc, str(ident))
     if not doc or doc.state not in ("ready", "saving") or doc.onec_sync != "pending":
         raise HTTPException(409, "Повторная запись недоступна. Сверьте трек в 1С.")
-    return describe(sync(db, doc, user.id))
+    return describe_saved(db, sync(db, doc, user.id))
 
 
 @router.get("/documents/{ident}/{kind}.pdf")

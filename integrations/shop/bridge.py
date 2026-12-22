@@ -215,6 +215,90 @@ def order_usd_rate():
     return {"usd_per_krw": str(partner["exchange_rate"])}
 
 
+def _track_results(groups, numbers):
+    """Keep only status codes and times. Never pass recipient data or signatures."""
+    events = {}
+    seen = set()
+    for group in groups:
+        if not isinstance(group, dict) or group.get("trackingNumber") not in numbers:
+            continue
+        number = group["trackingNumber"]
+        rows = group.get("trackResults")
+        # A reused number may match more than one shipment. Do not guess which one.
+        if number in seen or not isinstance(rows, list) or len(rows) != 1:
+            seen.add(number)
+            events.pop(number, None)
+            continue
+        seen.add(number)
+        row = rows[0]
+        if not isinstance(row, dict):
+            continue
+        info = row.get("trackingNumberInfo")
+        if not isinstance(info, dict) or info.get("trackingNumber") != number:
+            continue
+        error = row.get("error")
+        if error:
+            if isinstance(error, dict) and error.get("code") == "TRACKING.TRACKINGNUMBER.NOTFOUND":
+                events[number] = None
+            continue
+        detail = row.get("latestStatusDetail") or {}
+        scans = row.get("scanEvents") or []
+        if not isinstance(detail, dict) or not isinstance(scans, list):
+            continue
+        events[number] = {
+            "code": detail.get("code"), "derived": detail.get("derivedCode"),
+            "scans": [
+                [s.get("eventType"), s.get("date")] for s in scans if isinstance(s, dict)
+            ],
+        }
+    return events
+
+
+@app.post("/fedex-track")
+def fedex_track(data: dict):
+    """Read-only Basic Integrated Visibility. Credentials stay in this service."""
+    import requests
+    import shipping
+
+    numbers = data.get("tracking")
+    if (not isinstance(numbers, list) or not 1 <= len(numbers) <= 30
+            or any(not isinstance(n, str) or not re.fullmatch(r"[0-9]{12}", n) for n in numbers)
+            or len(set(numbers)) != len(numbers)):
+        raise HTTPException(422, "Invalid tracking batch")
+    # Basic Integrated Visibility is a separate FedEx project. Never retry
+    # with credentials used to quote or book shipments.
+    cfg = settings().get("fedex_tracking")
+    if not isinstance(cfg, dict) or not all(
+        isinstance(cfg.get(k), str) and cfg[k].strip()
+        for k in ("environment", "client_id", "client_secret")
+    ):
+        raise HTTPException(503, "Production tracking unavailable")
+    if shipping._base_url(cfg).rstrip("/") != "https://apis.fedex.com":
+        raise HTTPException(503, "Production tracking unavailable")
+    try:
+        token = shipping._token(cfg)
+    except Exception:
+        raise HTTPException(503, "Tracking authentication unavailable") from None
+    try:
+        response = requests.post(
+            "https://apis.fedex.com/track/v1/trackingnumbers",
+            headers={"Authorization": "Bearer " + token, "X-locale": "en_US"},
+            json={
+                "trackingInfo": [{"trackingNumberInfo": {"trackingNumber": n}} for n in numbers],
+                "includeDetailedScans": True,
+            },
+            timeout=(4, 18), allow_redirects=False,
+        )
+        if response.status_code != 200:
+            raise HTTPException(502, "Tracking unavailable")
+        groups = response.json()["output"]["completeTrackResults"]
+        if not isinstance(groups, list):
+            raise ValueError
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        raise HTTPException(502, "Tracking unavailable") from None
+    return _track_results(groups, numbers)
+
+
 @app.post("/fedex-ship")
 def fedex_ship(data: dict):
     """Private, synchronous, one-package Ship API. Never replay a Create call."""

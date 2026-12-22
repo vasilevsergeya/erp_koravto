@@ -38,6 +38,7 @@ from app.ems.parcel import (
 )
 from app.ems.tracking import check_replacement, confirmed_track, sync_tracking
 from app.models import AuditEvent, EmsDocument, uid
+from app.services.delivery import DeliveryLookup, current_delivery
 from app.services.storage import s3_client
 
 router = APIRouter(prefix="/api/ems")
@@ -123,13 +124,18 @@ def hs_directory(heading: str, user=Depends(writer)):
         raise HTTPException(503, "Справочник Korea Post временно недоступен.") from None
 
 
-def describe(record):
+def describe(record, db=None):
+    delivery = None
+    if db is not None and record.mode == "production" and record.state in ("ready", "saving"):
+        track = confirmed_track(record.receipt)
+        delivery = DeliveryLookup(db, [track]).get(record.invoice_id, track, issued=record.id)
     return {
         "id": record.id,
         "mode": record.mode,
         "state": record.state,
         "created": record.created_at,
         "tracking": record.receipt.get("tracking", ""),
+        "delivery": delivery,
         "reservation": record.receipt.get("reservation") or record.receipt.get("receipt", ""),
         "previous_id": record.receipt.get("previous_id", ""),
         "replaced_by": record.receipt.get("replaced_by", ""),
@@ -168,6 +174,13 @@ def recent(db: DB, user=Depends(writer), invoice_id: UUID | None = None, offset:
             rejected_lines=hs_codes.rejected_lines(saved, rejected_hs(r)),
             line_count=len(saved["parcel"]["items"]) if saved.get("itemized") else None,
         ))
+    lookup = DeliveryLookup(db, (
+        number for doc in documents for number in (doc["tracking"], doc["previous_tracking"])
+    ))
+    for doc in documents:
+        if doc["mode"] == "production" and doc["printable"]:
+            doc["delivery"] = lookup.get(doc["invoice_id"], doc["tracking"], issued=doc["id"])
+            doc["previous_delivery"] = lookup.get(doc["invoice_id"], doc["previous_tracking"])
     return documents
 
 
@@ -313,6 +326,7 @@ def invoice(ident: UUID, db: DB, user=Depends(writer)):
         result,
         id=ident,
         region_source=origin,
+        current_delivery=current_delivery(db, ident, result.get("current_tracking", "")),
         revision=revision,
         issues=errors(result["parcel"], result["sender"], pending_amounts="valuation" in result),
     )
@@ -406,7 +420,7 @@ def save(db, record):
     except (ValueError, BotoCoreError, ClientError, OSError):
         record.error = "Не удалось подтвердить запись в S3. Проверьте доступ к pdf_ems/."
     db.commit()
-    return describe(record)
+    return describe(record, db)
 
 
 @router.post("/invoices/{ident}/documents")
@@ -517,9 +531,9 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         if old is None:
             raise HTTPException(409, "Обновите список документов и проверьте результат заявки.")
         if production:
-            return dict(describe(old), existing=True)
+            return dict(describe(old, db), existing=True)
         if old.state != "rejected":
-            return dict(describe(old), issues=validation)
+            return dict(describe(old, db), issues=validation)
         old.state = "requesting"
         old.error = ""
         record_id = old.id
@@ -555,7 +569,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
                 else "Korea Post отклонила заявку. Код " + str(exc)
             )[:100]
             db.commit()
-            return describe(record)
+            return describe(record, db)
         except Exception as exc:
             record = db.get(EmsDocument, record_id)
             record.state = "uncertain"
@@ -565,7 +579,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
                 else "Ответ EMS не подтверждён. Сверьте заявку с Korea Post. Повтор отключён."
             )
             db.commit()
-            return describe(record)
+            return describe(record, db)
         record = db.get(EmsDocument, record_id)
         if production:
             if previous_id:
@@ -592,7 +606,7 @@ def retry_tracking(ident: UUID, db: DB, user=Depends(writer)):
         or record.receipt.get("onec_sync") not in ("pending", "synced")
     ):
         raise HTTPException(409, "Запись трека недоступна. Сверьте накладную в 1С.")
-    return describe(sync_tracking(db, record, user.id))
+    return describe(sync_tracking(db, record, user.id), db)
 
 
 @router.post("/documents/{ident}/regenerate")
@@ -659,7 +673,7 @@ def retry_storage(ident: UUID, db: DB, user=Depends(writer)):
     if not record or record.state not in ("ready", "saving"):
         raise HTTPException(409, "Документ пока недоступен.")
     if record.state == "ready":
-        return describe(record)
+        return describe(record, db)
     db.add(AuditEvent(user_id=user.id, action="ems.retry_storage", target=record.id))
     return save(db, record)
 

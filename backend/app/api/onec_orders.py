@@ -24,6 +24,7 @@ from app.fedex.packaging import FedexPackaging, standard_packaging
 from app.fedex.shipment import SERVICES as FEDEX_SERVICES
 from app.integrations.onec import OneCError, customer_endpoint
 from app.models import EmsDocument
+from app.services.delivery import DeliveryLookup
 from app.services.onec_customers import connection_settings
 from app.services.order_dialogs import order_dialogs, register_dialogs
 from app.services.procurement_progress import Progress, SupplyItem, attach_progress
@@ -61,6 +62,9 @@ class Summary(BaseModel):
     supply_items: list[SupplyItem] | None = Field(default=None, exclude=True)
     procurement: Progress | None = None
     tracking: str = ""
+    delivery: dict | None = None
+    fedex_delivery: dict | None = None
+    ems_delivery: dict | None = None
     fedex_tracking: str = ""
     fedex_sync: str = ""
     ems_tracking: str = ""
@@ -167,11 +171,15 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
         row.ems_tracking = ""
         row.ems_sync = ""
         row.fee_krw = row.fee_usd = ""
-    fedex = select(FedexDocument.invoice_id, FedexDocument.tracking, FedexDocument.onec_sync).where(
+    issued = {}
+    fedex = select(
+        FedexDocument.invoice_id, FedexDocument.tracking, FedexDocument.onec_sync, FedexDocument.id,
+    ).where(
         FedexDocument.invoice_id.in_(by_id.keys()),
         FedexDocument.state.in_(("saving", "ready")),
     )
-    for invoice_id, track, status in db.execute(fedex):
+    for invoice_id, track, status, document_id in db.execute(fedex):
+        issued[invoice_id, track] = document_id
         row = by_id[invoice_id]
         row.fedex_tracking = track
         row.fedex_sync = status
@@ -179,16 +187,17 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
             row.fedex_sync = "conflict"
         if not row.tracking.strip():
             row.tracking = track
-    stmt = select(EmsDocument.invoice_id, EmsDocument.receipt).where(
+    stmt = select(EmsDocument.invoice_id, EmsDocument.receipt, EmsDocument.id).where(
         EmsDocument.invoice_id.in_(by_id.keys()),
         EmsDocument.mode == "production",
         EmsDocument.state.in_(("saving", "ready")),
     ).order_by(EmsDocument.created_at.desc())
-    for invoice_id, receipt in db.execute(stmt):
+    for invoice_id, receipt, document_id in db.execute(stmt):
         track = confirmed_track(receipt)
         if not track or receipt.get("replaced_by") or by_id[invoice_id].ems_tracking:
             continue
         order = by_id[invoice_id]
+        issued[invoice_id, track] = document_id
         order.ems_tracking = track
         order.ems_sync = receipt.get("onec_sync", "")
         fees = amounts(receipt)
@@ -201,6 +210,19 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
             and order.ems_sync == "pending"
         ):
             order.ems_sync = "conflict"
+
+    lookup = DeliveryLookup(db, (
+        number for r in rows for number in (r.tracking, r.fedex_tracking, r.ems_tracking)
+    ))
+
+    def status_for(ident, track):
+        return lookup.get(ident, track, issued=issued.get((ident, track)))
+
+    for order in rows:
+        invoice_id = str(order.id)
+        order.fedex_delivery = status_for(invoice_id, order.fedex_tracking)
+        order.ems_delivery = status_for(invoice_id, order.ems_tracking)
+        order.delivery = status_for(invoice_id, order.tracking)
 
 
 def attach_hs_rejections(db: Session, order: Detail) -> None:

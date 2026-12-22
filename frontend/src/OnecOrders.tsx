@@ -10,6 +10,7 @@ import type { DialogOrder } from "./OneCCustomerDetails";
 import { Fedex, type FedexPackaging } from "./Fedex";
 import { Ems } from "./Ems";
 import { EmsFee, type PostalFee } from "./EmsFee";
+import { TrackingNumber, type Delivery } from "./TrackingNumber";
 import { PurchaseStatus, type PurchaseProgress } from "./ProcurementProgress";
 import "./order-register.css";
 
@@ -29,9 +30,12 @@ type Order = PostalFee & {
   status: string;
   procurement?: PurchaseProgress | null;
   tracking: string;
+  delivery?: Delivery | null;
   fedex_tracking: string;
+  fedex_delivery?: Delivery | null;
   fedex_sync: string;
   ems_tracking: string;
+  ems_delivery?: Delivery | null;
   ems_sync: string;
   linked_dialogs?: Conversation["linked_dialogs"];
 };
@@ -332,20 +336,19 @@ function OrderDetails({ order: o }: { order: Detail }) {
           <dl>
             <dt>Перевозчик</dt><dd>{display(o.carrier)}</dd>
             {o.fedex_tracking && <>
-              <dt>Трек FedEx</dt><dd>{o.fedex_tracking}
+              <dt>Трек FedEx</dt><dd><TrackingNumber value={o.fedex_tracking} delivery={o.fedex_delivery} />
                 <button className="oc-docs" onClick={() => setPanel({ carrier: "fedex" })}>Документы FedEx</button>
               </dd>
               <dt>Запись FedEx в 1С</dt><dd>{o.fedex_sync === "synced" ? "Подтверждена"
                 : o.fedex_sync === "conflict" ? "Требуется сверка" : "Ожидает подтверждения"}</dd>
-              {!o.ems_tracking && o.tracking && o.tracking !== o.fedex_tracking &&
-                <><dt>Трек в 1С</dt><dd>{o.tracking}</dd></>}
             </>}
-            {(!o.fedex_tracking || o.ems_tracking) && <><dt>{o.fedex_tracking ? "Трек EMS" : "Трек-номер"}</dt><dd>{display(o.ems_tracking || o.tracking)}
+            {(!o.fedex_tracking || o.ems_tracking) && <><dt>{o.fedex_tracking ? "Трек EMS" : "Трек-номер"}</dt><dd>
+              <TrackingNumber value={o.ems_tracking || o.tracking} delivery={o.ems_tracking ? o.ems_delivery : o.delivery} />
               {o.ems_tracking && <><EmsFee fee={o} />
                 <button className="oc-docs" onClick={() => setPanel({ carrier: "ems" })}>Документы EMS</button>
               </>}</dd></>}
-            {o.ems_tracking && o.tracking && o.tracking !== o.ems_tracking &&
-              <><dt>Трек в 1С</dt><dd>{o.tracking}</dd></>}
+            {(o.ems_tracking || o.fedex_tracking) && o.tracking && o.tracking !== (o.ems_tracking || o.fedex_tracking) &&
+              <><dt>Трек в 1С</dt><dd><TrackingNumber value={o.tracking} delivery={o.delivery} /></dd></>}
             {o.ems_tracking && o.ems_sync && <><dt>Запись в 1С</dt>
               <dd>{o.ems_sync === "synced" ? "Подтверждена" : o.ems_sync === "conflict"
                 ? "Требуется сверка" : "Ожидает подтверждения"}</dd></>}
@@ -673,12 +676,15 @@ export function OnecOrders() {
                 <td>
                   {o.status ? <span className="oc-status">{o.status}</span> : "—"}
                   <PurchaseStatus data={o.procurement} compact />
-                  {o.fedex_tracking && <small className="oc-track">FedEx · <span>{o.fedex_tracking}</span></small>}
+                  {o.fedex_tracking && <small className="oc-track">FedEx ·{" "}
+                    <TrackingNumber value={o.fedex_tracking} delivery={o.fedex_delivery} />
+                  </small>}
                   {o.fedex_sync === "pending" && <small>FedEx ожидает записи в 1С</small>}
                   {o.fedex_sync === "conflict" && <small className="oc-conflict">Сверить FedEx с 1С</small>}
                   {(o.ems_tracking || (!o.fedex_tracking && o.tracking)) && (
                     <small className="oc-track">
-                      {o.ems_tracking ? "EMS" : "Трек"} · <span>{o.ems_tracking || o.tracking}</span>
+                      {o.ems_tracking ? "EMS" : "Трек"} ·{" "}
+                      <TrackingNumber value={o.ems_tracking || o.tracking} delivery={o.ems_tracking ? o.ems_delivery : o.delivery} />
                       {o.ems_tracking && <EmsFee fee={o} />}
                     </small>
                   )}

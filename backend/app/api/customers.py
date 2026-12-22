@@ -44,6 +44,7 @@ from app.services.customers import (
     structure_lock,
     touch,
 )
+from app.services.delivery import attach_customers
 from app.services.onec_customers import (
     confirmed_emails,
     connection_settings,
@@ -253,6 +254,7 @@ def detail(db, customer):
             ],
         }
     )
+    attach_customers(db, [chat["onec"] for chat in result["conversations"]])
     return result
 
 

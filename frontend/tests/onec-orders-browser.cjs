@@ -23,6 +23,10 @@ rows[26].linked_dialogs = [mail, {...mail, id: "mail-2", label: "Second mailbox"
 rows[27].linked_dialogs = [chat];
 rows[56].tracking = "EG123450067KR";
 rows[57].tracking = "000987654321";
+const inTransit = { status: "in_transit", label: "В пути", checked_at: "2026-01-16T12:00:00Z",
+  event_at: "2026-01-16T11:30:00Z", unavailable: false };
+const delivered = { ...inTransit, status: "delivered", label: "Доставлено" };
+const pending = { status: "pending", label: "Ждём статус", checked_at: null, event_at: null, unavailable: false };
 const services = {
   FEDEX_INTERNATIONAL_PRIORITY: "FedEx International Priority",
   INTERNATIONAL_ECONOMY: "FedEx International Economy",
@@ -40,6 +44,9 @@ async function run() {
   const page = await browser.newPage({ viewport: { width: 1366, height: 850 } });
   page.setDefaultTimeout(7500);
   const errors = [], emsCalls = [], documents = [], submissions = [];
+  const statusReads = [];
+  const emsId = "00000000-0000-4000-8000-000000000001";
+  const fedexId = "00000000-0000-4000-8000-000000000002";
   const lines = Array.from({length: 15}, (_, n) => ({
     part: "PART-" + (n + 1), qty: n ? 1 : 2, cents: 1000, description: "Filter " + (n + 1),
     hs: n === 4 ? "" : "842123", origin: n === 4 ? "" : "KR", grams: n === 4 ? 0 : n ? 75 : 150,
@@ -56,10 +63,16 @@ async function run() {
   let failed = false, lastParams;
   page.on("pageerror", e => errors.push(e.message));
   try {
+    await page.clock.install();
     await page.addInitScript(() => { window.WebSocket = class { addEventListener() {} close() {} }; });
     await page.route("**/*", async route => {
       const url = new URL(route.request().url()), p = url.pathname, q = url.searchParams;
       const send = (json, status = 200) => route.fulfill({ json, status });
+      if (p === "/api/shipment-statuses") {
+        statusReads.push(route.request().postDataJSON().ids);
+        if (statusReads.length === 2) return send({}, 503);
+        return send({ [emsId]: { ...(statusReads.length === 1 ? inTransit : delivered), document_id: emsId } });
+      }
       if (p === "/orders") return route.fulfill({ path: "dist/index.html", contentType: "text/html" });
       if (p.startsWith("/assets/")) return route.fulfill({ path: path.join("dist/assets", path.basename(p)) });
       if (["/api/auth/me", "/api/auth/refresh"].includes(p)) return send({ id: "test", role: "manager", csrf_token: "mock", display_name: "Tester", email: "test@example.test" });
@@ -104,9 +117,11 @@ async function run() {
           if (fedexDocs[0]) fedexDocs[0].state = "cancelled";
           const n = fedexRequests.length;
           fedexDocs.unshift({id: "fed-" + n, state: "ready", service: services[body.service],
+            delivery: n === 1 ? delivered : { ...pending, unavailable: true },
             tracking: String(100000000000 + n), invoice: body.invoice, duties: body.duties,
             created: new Date().toISOString(), has_invoice: true, onec_sync: "synced"});
           sample.fedex_tracking = fedexDocs[0].tracking;
+          sample.fedex_delivery = fedexDocs[0].delivery;
           return send(fedexDocs[0]);
         }
         if (p.endsWith("/documents")) return send(fedexDocs);
@@ -173,10 +188,12 @@ async function run() {
             documents[0].replaced_by = "second";
           }
           const tracking = replacement ? "EG000000002KR" : "EG000000001KR";
+          const delivery = replacement ? pending : inTransit;
+          const previous_delivery = documents.find(doc => doc.tracking === previous_tracking)?.delivery;
           const fees = replacement ? {fee_krw:"50000", fee_usd:"37.50"} : {fee_krw:"40000", fee_usd:"30.00"};
-          Object.assign(rows[25], { tracking, ems_tracking: tracking, ems_sync: replacement ? "synced" : "pending", ...fees });
+          Object.assign(rows[25], { tracking, ems_tracking: tracking, ems_delivery: delivery, ems_sync: replacement ? "synced" : "pending", ...fees });
           documents.unshift({ id: replacement ? "second" : "first", mode: body.mode, options: body.parcel, state: "ready",
-            tracking, previous_tracking, ...fees, onec_sync: rows[25].ems_sync,
+            tracking, delivery, previous_tracking, previous_delivery, ...fees, onec_sync: rows[25].ems_sync,
             number: rows[25].number, printable: true, created: new Date().toISOString() });
           return send(documents[0]);
         }
@@ -448,6 +465,9 @@ async function run() {
       await request.click();
       await page.locator('a[href="/api/fedex/documents/fed-' + (i+1) + '/label.pdf"]').waitFor();
       await page.locator('a[href="/api/fedex/documents/fed-' + (i+1) + '/invoice.pdf"]').waitFor();
+      const expected = i ? "Проверить в FedEx" : "Доставлено";
+      assert.equal((await page.locator(".ems-doc .delivery-badge").first().innerText()).trim(), expected);
+      assert.equal((await page.locator(".shipment-summary .delivery-badge").innerText()).trim(), expected);
       const sent = fedexRequests[i];
       assert.equal(sent.service, i ? "FEDEX_INTERNATIONAL_PRIORITY" : "INTERNATIONAL_ECONOMY");
       assert.equal(sent.parcel.length, i ? 10 : 0);
@@ -621,6 +641,7 @@ async function run() {
     await button("Перевыпустить квитанцию EMS Premium").waitFor();
     await replace.click();
     await dialog.getByText("Перевыпустить квитанцию с новым треком?").waitFor();
+    assert.equal(await dialog.locator(".delivery-badge").innerText(), "В пути");
     await dialog.getByText(/Вы оформляете EMS Premium/).waitFor();
     assert.equal(await radio("EMS").count(), 0);
     assert.equal(await radio("EMS Premium").count(), 0);
@@ -659,15 +680,30 @@ async function run() {
     assert.equal(submissions.length, 3);
     assert.equal(await text("Трек в 1С").count(), 1);
     const history = page.locator(".ems-doc");
+    assert.deepEqual(await history.first().locator(".delivery-badge").allTextContents(), ["Ждём статус", "В пути"]);
     assert.match(await history.first().innerText(), /EG000000002KR.*\$37.50.*50\s000 ₩/);
     assert.match(await history.last().innerText(), /EG000000001KR.*\$30.00.*40\s000 ₩/);
     await button("К заказу").click();
     await page.locator(".oc-detail dd").filter({hasText:/EG000000002KR.*\$37.50/}).waitFor();
+    assert.deepEqual((await page.locator(".oc-detail .delivery-badge").allTextContents()).map(s => s.trim()),
+      ["Проверить в FedEx", "Ждём статус"]);
     await text("Подтверждена").waitFor();
     assert.equal(await page.locator(".oc-summary").getByRole("button", {name: /EMS|FedEx/}).count(), 0);
     await button("Закрыть заказ").click();
     await text("26–50 из 60").waitFor();
     await page.locator(".oc-register .oc-track").filter({hasText:/EG000000002KR.*\$37.50/}).waitFor();
+    const tracks = rowFor(25).locator(".oc-track");
+    assert.deepEqual((await tracks.locator(".delivery-badge").allTextContents()).map(s => s.trim()),
+      ["Проверить в FedEx", "Ждём статус"]);
+    const fedexLink = tracks.getByRole("link", { name: /Проверить в FedEx/ });
+    assert.equal(await fedexLink.getAttribute("href"), "https://www.fedex.com/fedextrack/?trknbr=100000000002");
+    assert.equal(await fedexLink.getAttribute("target"), "_blank");
+    assert.match(await fedexLink.getAttribute("rel"), /noreferrer/);
+    await fedexLink.evaluate(link => {
+      link.addEventListener("click", event => event.preventDefault(), { once: true });
+      link.click();
+    });
+    assert.equal(await page.locator(".oc-detail:visible").count(), 0, "carrier link must not open the order");
     // Both the existing receipt and a first issue with a legacy track require consent.
     const external = "000000000123";
     rows[25].tracking = external;
@@ -788,6 +824,7 @@ async function run() {
       await search.press("Enter");
       await text("1–1 из 1").waitFor();
       await rowFor(i).locator(".oc-track").getByText(rows[i].tracking, {exact: true}).waitFor();
+      assert.equal(await rowFor(i).locator(".delivery-badge").count(), 0, "external tracking number");
       assert.equal(lastParams.get("q"), term);
       assert.equal(lastParams.get("page"), "1");
     }
@@ -825,9 +862,34 @@ async function run() {
     assert.equal(lastParams.get("project"), "Channel 0");
     assert.equal(lastParams.get("sort"), "amount");
     assert.equal(detailReads, before);
+    Object.assign(rows[0], {
+      ems_tracking: "EG000000003KR", ems_delivery: { ...pending, document_id: emsId },
+      fedex_tracking: "100000000003", fedex_delivery: { ...delivered, document_id: fedexId },
+    });
+    await button("Обновить").click();
+    const listed = rowFor(0).locator(".oc-track .delivery-badge").last();
+    await rowFor(0).getByText("Ждём статус", { exact: true }).waitFor();
     await text("Test buyer 0").click();
     await text("TEST-PART").waitFor();
     assert.equal(await page.locator(".oc-detail").evaluate(el => el.scrollWidth - el.clientWidth), 0);
+    const shown = page.locator(".oc-detail .delivery-badge").last();
+    const onecReads = detailReads;
+    assert.equal(await shown.innerText(), "Ждём статус");
+    assert.deepEqual(statusReads, []);
+    await page.clock.fastForward(76_000);
+    await page.locator('.oc-detail [data-status="in_transit"]').waitFor();
+    assert.equal(await listed.innerText(), "В пути");
+    assert.deepEqual(statusReads, [[emsId]]);
+    const failure = page.waitForResponse(r => r.url().endsWith("/shipment-statuses") && r.status() === 503);
+    await page.clock.fastForward(301_000);
+    await failure;
+    assert.equal(await shown.innerText(), "В пути");
+    await page.clock.fastForward(301_000);
+    await page.locator('.oc-detail [data-status="delivered"]').nth(1).waitFor();
+    assert.equal(await listed.innerText(), "Доставлено");
+    await page.clock.fastForward(301_000);
+    assert.deepEqual(statusReads, [[emsId], [emsId], [emsId]]);
+    assert.equal(detailReads, onecReads);
     assert.deepEqual(errors, []);
     console.log("OK: navigation, pages, search, details, rate selection, FedEx DAP/DDP, EMS and Premium, reissue, tracking and 1C retry, desktop and mobile");
   } catch (e) {

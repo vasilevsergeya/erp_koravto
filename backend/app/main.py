@@ -35,6 +35,7 @@ from app.api import (
     sales_report,
     sales_script,
     settings,
+    shipment_statuses,
     shopify_checkouts,
     tasks,
     team_admin,
@@ -50,6 +51,7 @@ from app.ems.tracking import retry_loop
 from app.fedex import api as fedex
 from app.fedex.tracking import retry_loop as fedex_retry_loop
 from app.models import LoginSession, User, now
+from app.services.delivery_poll import delivery_loop
 from app.shop import api as shop
 
 log = logging.getLogger("crm")
@@ -61,13 +63,16 @@ async def lifespan(app):
     alerts = asyncio.create_task(proxies.alert_loop())
     tracking = asyncio.create_task(retry_loop())
     fedex_tracking = asyncio.create_task(fedex_retry_loop())
+    delivery = [asyncio.create_task(delivery_loop(name)) for name in ("ems", "fedex")]
     try:
         yield
     finally:
         alerts.cancel()
         tracking.cancel()
         fedex_tracking.cancel()
-        await asyncio.gather(alerts, tracking, fedex_tracking, return_exceptions=True)
+        for task in delivery:
+            task.cancel()
+        await asyncio.gather(alerts, tracking, fedex_tracking, *delivery, return_exceptions=True)
         engine.dispose()
 
 
@@ -93,6 +98,7 @@ for router in (
     inbox.router,
     korean_parts_checkouts.router,
     mail.router,
+    shipment_statuses.router,
     shopify_checkouts.router,
     message_actions.router,
     tasks.router,

@@ -1,0 +1,43 @@
+.tracking-value {
+  user-select: all;
+  font-variant-numeric: tabular-nums;
+}
+.delivery-badge[data-status] {
+  display: inline-block;
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #e8f2fd;
+  color: #234f7c;
+  font: 600 11px/1.35 var(--mantine-font-family);
+  overflow-wrap: anywhere;
+  white-space: normal;
+  cursor: help;
+  user-select: none;
+}
+.delivery-badge:is([data-status="pending"], [data-status="unknown"], [data-status="created"], [data-status="cancelled"]) {
+  background: #edf1f5;
+  color: #42586c;
+}
+.delivery-badge[data-status="delivered"] {
+  background: #dcf5e8;
+  color: #086546;
+}
+.delivery-badge:is([data-status="exception"], [data-status="returned"], [data-unavailable]) {
+  background: #fff0dc;
+  color: #8e3d07;
+}
+.delivery-badge svg {
+  vertical-align: -2px;
+}
+.delivery-badge svg:first-child {
+  margin-right: 3px;
+}
+a.delivery-badge[data-status] {
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+a.delivery-badge:hover, a.delivery-badge:focus-visible {
+  background: #ffe4c1;
+}

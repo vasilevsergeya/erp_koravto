@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import i18n from "./i18n";
+import { TrackingNumber, type Delivery } from "./TrackingNumber";
 import "./onec-orders.css";
 
 export type OneCOrder = {
@@ -12,6 +13,7 @@ export type OneCOrder = {
   sales_channel_number?: string;
   amount: number;
   shipping_number: string;
+  delivery?: Delivery | null;
   project: string;
 };
 
@@ -390,7 +392,7 @@ function OrderRow({
               <div>
                 <dt>{t("shippingNumber")}</dt>
                 <dd className="onec-tracking-number" dir="auto">
-                  {order.shipping_number || "—"}
+                  <TrackingNumber value={order.shipping_number} delivery={order.delivery} />
                 </dd>
               </div>
             </dl>

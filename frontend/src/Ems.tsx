@@ -19,6 +19,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { EmsFee, type PostalFee } from "./EmsFee";
+import { TrackingNumber, type Delivery } from "./TrackingNumber";
 import {
   checkGoods, countryText, InvoiceLines, shippingItems, usd,
   AmountSummary, CarrierWarning, useInvoiceShipping, type InvoiceTotals, type Address, type AmountMode, type Line, type Sender, type Valuation,
@@ -66,6 +67,7 @@ type Invoice = {
   demo: boolean;
   blocked: string[];
   current_tracking?: string;
+  current_delivery?: Delivery | null;
   issues: string[];
   revision: string;
   region_source?: "onec" | "geonames" | "empty" | "manual" | "pending";
@@ -84,6 +86,7 @@ type Doc = PostalFee & {
   reservation?: string;
   previous_id?: string;
   previous_tracking?: string;
+  previous_delivery?: Delivery | null;
   replaced_by?: string;
   country?: string;
   invoice_id?: string;
@@ -98,6 +101,7 @@ type Doc = PostalFee & {
   created: string;
   state: string;
   tracking: string;
+  delivery?: Delivery | null;
   mode: string;
   error: string;
   rejected_hs?: string | null;
@@ -259,15 +263,15 @@ function ShippingDialog({ request, invoice, selectedService, close, submit }: {
               Korea Post получит данные отправителя, получателя и товаров.
             </Text>
             {mismatch ? <Text size="sm" mt="xs" fw={600}>
-              {previous && <>Основной трек ERP · {previous.tracking}. </>}
+              {previous && <>Основной трек ERP · <TrackingNumber value={previous.tracking} delivery={previous.delivery} />. </>}
               {invoice.current_tracking
-                ? <>Новый трек заменит <strong>{invoice.current_tracking}</strong> в 1С. Прежний номер сохранится в истории ERP. </>
+                ? <>Новый трек заменит <strong><TrackingNumber value={invoice.current_tracking} delivery={invoice.current_delivery} /></strong> в 1С. Прежний номер сохранится в истории ERP. </>
                 : <>В 1С трек не указан. Новый номер будет записан в накладную. </>}
               Korea Post получит новую заявку на забор. Новый трек станет основным в ERP.
               Предыдущие отправления не отменятся.
             </Text> : previous && <Text size="sm" mt="xs" fw={600}>
               Korea Post получит ещё одну заявку на забор. Новый трек станет основным в ERP
-              и заменит {previous.tracking} в 1С. Старая заявка не отменится.
+              и заменит <TrackingNumber value={previous.tracking} delivery={previous.delivery} /> в 1С. Старая заявка не отменится.
             </Text>}
           </Alert>
         ) : (
@@ -733,7 +737,9 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
                   {d.options.export_required && " · 수출면장건"}
                 </span>}
                 {d.reservation && <span>№ {d.reservation}</span>}
-                {d.tracking && <span><strong>{d.tracking}</strong><EmsFee fee={d} /></span>}
+                {d.tracking && <span>
+                  <strong><TrackingNumber value={d.tracking} delivery={d.delivery} /></strong><EmsFee fee={d} />
+                </span>}
                 {d.mode === "production" && d.printable && (
                   d.replaced_by ? <Badge color="gray">Предыдущая · без отмены</Badge> :
                   <Badge color="blue">Основная</Badge>
@@ -792,7 +798,9 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
                   </Button>
                 )}
               </Group>
-              {d.previous_tracking && <p>Трек в 1С до оформления · <strong>{d.previous_tracking}</strong></p>}
+              {d.previous_tracking && <p>Трек в 1С до оформления ·{" "}
+                <strong><TrackingNumber value={d.previous_tracking} delivery={d.previous_delivery} /></strong>
+              </p>}
               {!d.replaced_by && d.onec_sync === "pending" && (
                 <p role="status">Трек в ERP. Запись в 1С ожидает подтверждения и повторится автоматически.</p>
               )}
@@ -810,7 +818,9 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
         {invoice && p && (
           <ShipmentForm invoice={invoice} parcel={p} update={update} countryEditable
             pendingCurrency={!!invoice.valuation && !invoice.amountMode}
-            sync={registered?.onec_sync} tracking={registered && <>{registered.tracking}<EmsFee fee={registered} /></>}
+            sync={registered?.onec_sync} tracking={registered && <>
+              <TrackingNumber value={registered.tracking} delivery={registered.delivery} /><EmsFee fee={registered} />
+            </>}
             addressNote={<>
               {pending && <small role="status">Ищем регион по индексу…</small>}
               {invoice.region_source === "geonames" && (
@@ -884,7 +894,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
               </Alert>}
               {mismatch && <Alert color="orange">
                 {invoice.current_tracking
-                  ? <>В 1С указан трек <strong>{invoice.current_tracking}</strong>.
+                  ? <>В 1С указан трек <strong><TrackingNumber value={invoice.current_tracking} delivery={invoice.current_delivery} /></strong>.
                     {registered ? " В ERP другой основной трек." : " В ERP ещё нет квитанции EMS."}
                     {" "}После подтверждения новый трек заменит прежний в 1С. Старый номер останется в истории ERP.</>
                   : "В 1С нет трека. После подтверждения новая квитанция станет основной, а её трек запишется в 1С."}

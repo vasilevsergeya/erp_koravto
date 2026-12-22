@@ -25,6 +25,7 @@ from app.ems.tracking import write_tracking
 from app.fedex import api, shipment, tracking
 from app.fedex.model import FedexDocument
 from app.models import AuditEvent, User
+from app.services.delivery import ShipmentStatus
 
 TRACK = "123456789012"
 NEXT = "123456789013"
@@ -64,7 +65,7 @@ class Storage:
 @pytest.fixture
 def case(monkeypatch):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
-    for table in (User, AuditEvent, FedexDocument):
+    for table in (User, AuditEvent, FedexDocument, ShipmentStatus):
         table.__table__.create(engine)
     session = sessionmaker(bind=engine, expire_on_commit=False)
 
@@ -356,7 +357,16 @@ def test_reissue_only_after_confirmation(case):
     assert case.provider.call_count == 3 and all(c.args[0] == "fedex-ship" for c in case.provider.call_args_list)
     assert [c.args[1]["shipment"]["customsClearanceDetail"]["commercialInvoice"]["shipmentPurpose"]
             for c in case.provider.call_args_list] == ["SAMPLE", "SOLD", "SOLD"]
-    assert [r["state"] for r in case.client.get(case.url).json()] == ["ready", "rejected", "cancelled"]
+    with case.session.begin() as db:
+        doc = db.get(FedexDocument, a["id"])
+        db.add(ShipmentStatus(document_id=doc.id, tracking=TRACK, invoice_id=doc.invoice_id,
+                              status="in_transit"))
+    history = case.client.get(case.url).json()
+    assert [r["state"] for r in history] == ["ready", "rejected", "cancelled"]
+    assert history[0]["delivery"]["status"] == "pending"
+    assert history[0]["delivery"]["document_id"] == b["id"]
+    assert history[1]["delivery"] is None
+    assert history[2]["delivery"]["status"] == "in_transit"
     assert pdf(case, a).content == LABEL and "CANCELLED" in pdf(case, a).headers["content-disposition"]
     assert len(case.storage.items) == 4
 

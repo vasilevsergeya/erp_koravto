@@ -4,9 +4,13 @@ const { chromium } = require("playwright");
 const path = require("node:path");
 
 const numbers = { number: "WEB-1", number_1c: "INV-1", project: "Test", sales_channel_number: "WEB-1" };
+const tracking = "EG000000009KR";
+const delivery = { status: "in_transit", label: "В пути", event_at: "2026-01-21T11:30:00Z",
+  checked_at: "2026-01-21T12:00:00Z", unavailable: true };
 const account = { name: "Test", realizations: ["WEB-1"],
-  orders: [{ ...numbers, date: "2026-01-20", amount: 10, shipping_number: "" }] };
+  orders: [{ ...numbers, date: "2026-01-20", amount: 10, shipping_number: tracking, delivery }] };
 const invoice = {
+  tracking, delivery,
   id: "00000000-0000-4000-8000-000000000001", number: "INV-1", channel: "WEB-1",
   client: "Test", date: "2026-01-20T09:00:00", amount: "10", country: "US", project: "Test",
   recipient: { city: "Test" }, receipt_status: "ok",
@@ -92,9 +96,16 @@ const options = [
       assert.ok(await summary.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.clientHeight <= 34));
       await toggle.click();
       await page.locator(".onec-order-fields").first().getByText("INV-1").waitFor();
+      const track = page.locator(".onec-tracking-number").first();
+      assert.equal(await track.locator(".tracking-value").innerText(), tracking);
+      const badge = track.locator(".delivery-badge");
+      assert.equal(await badge.innerText(), "В пути");
+      assert.match(await badge.getAttribute("title"), /Событие.*Проверено.*Не удалось обновить/s);
+      assert.ok(await track.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
       await toggle.click();
       await button("Открыть заказ WEB-1").click();
       await button("Рассчитать доставку").waitFor();
+      assert.equal(await page.locator(".oc-detail .delivery-badge").innerText(), "В пути");
       assert.equal(quotes, 0);
       await button("Диалог в WhatsApp").waitFor();
       await button("Диалог в почте").waitFor();

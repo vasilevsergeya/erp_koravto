@@ -272,7 +272,10 @@ def test_order_tracking_by_uuid_and_storage_failure(client):
 
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     EmsDocument.__table__.create(engine)
+    from app.services.delivery import ShipmentStatus
+
     FedexDocument.__table__.create(engine)
+    ShipmentStatus.__table__.create(engine)
     session = sessionmaker(bind=engine, expire_on_commit=False)
 
     def get_session():
@@ -306,6 +309,11 @@ def test_order_tracking_by_uuid_and_storage_failure(client):
         data = client.get(url).json()["orders"]
         assert [o["tracking"] for o in data] == ["EG000000001KR", "UP000000001KR", ""]
         assert data[0]["ems_sync"] == "pending" and data[2]["ems_sync"] == ""
+        assert data[0]["delivery"] == data[0]["ems_delivery"]
+        assert data[0]["delivery"]["status"] == "pending" and data[2]["delivery"] is None
+        with session.begin() as db:
+            db.add(ShipmentStatus(document_id=data[0]["delivery"]["document_id"],
+                                  invoice_id=a["id"], tracking="EG000000001KR", status="delivered"))
         assert data[0]["fee_krw"] == "40000" and data[0]["fee_usd"] == "30.00"
         assert data[2]["fee_krw"] == data[2]["fee_usd"] == ""
         assert fetch.call_count == 1
@@ -315,6 +323,7 @@ def test_order_tracking_by_uuid_and_storage_failure(client):
         fetch.return_value["tracking"] = "previous"
         d = client.get(url + "/" + a["id"]).json()
         assert d["tracking"] == "previous" and d["ems_sync"] == "conflict"
+        assert d["delivery"] is None and d["ems_delivery"]["status"] == "delivered"
         assert d["ems_tracking"] == "EG000000001KR"
         with session() as db:
             for status, track in [("cancelled", "111111111111"), ("ready", "222222222222")]:

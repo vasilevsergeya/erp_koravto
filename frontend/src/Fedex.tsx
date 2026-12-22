@@ -5,6 +5,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileText, PackageCheck } from "lucide-react";
 import { api } from "./api";
+import { TrackingNumber, type Delivery } from "./TrackingNumber";
 import {
   checkGoods, countryText, InvoiceLines, shippingItems, usd, type Address, type Line, type Sender,
   AmountSummary, CarrierWarning, useInvoiceShipping, type InvoiceTotals, type AmountMode, type Valuation,
@@ -29,10 +30,12 @@ type Order = {
   carrier_mismatch: boolean;
   sender: Sender & { registration: string }; parcel: Parcel; suggested: boolean; blocked: string[];
   services: Record<string, string>; current_tracking: string;
+  current_delivery?: Delivery | null;
   shipment_purposes: Record<string, string>;
 };
 type Doc = {
   id: string; tracking: string; state: string; created: string; has_invoice: boolean;
+  delivery?: Delivery | null;
   service: string; duties: string; invoice: string; warning: string; onec_sync: string; reference: string;
 };
 const path = "/api/fedex/documents/";
@@ -112,9 +115,11 @@ function Confirm({ order, parcel, service, previous, close, issue, amountMode }:
       {shipping.control}
       <Text size="sm" c="dimmed">Доставку оплачивает отправитель. Сведения о товарах и HS-коды будут
         переданы FedEx при любом варианте инвойса.</Text>
-      {previous && <Alert color="orange">У квитанции {previous.tracking} появится пометка «Отменено»
+      {previous && <Alert color="orange">У квитанции <TrackingNumber value={previous.tracking} delivery={previous.delivery} /> появится пометка «Отменено»
         только в ERP. У FedEx прежняя отправка останется действующей.</Alert>}
-      {mismatch && <Alert color="orange">Трек в 1С ({order.current_tracking || "не заполнен"}) отличается от истории ERP.
+      {mismatch && <Alert color="orange">Трек в 1С ({order.current_tracking
+        ? <TrackingNumber value={order.current_tracking} delivery={order.current_delivery} />
+        : "не заполнен"}) отличается от истории ERP.
         Проверьте накладную перед заменой. Прежняя отправка не отменится у перевозчика.</Alert>}
       <Checkbox checked={agreed} onChange={e => setAgreed(e.currentTarget.checked)}
         label={previous || mismatch ? "Подтверждаю выпуск нового трека и обновление заказа в ERP и 1С"
@@ -186,7 +191,7 @@ export function Fedex({ id, service, back }: { id: string; service?: string; bac
         return <div key={d.id} className="ems-doc">
           <Group gap="xs">
             <Badge color={archived ? "gray" : d.state === "ready" ? "teal" : "orange"}>{state[d.state]}</Badge>
-            <b>{d.tracking || d.reference}</b>
+            <b>{d.tracking ? <TrackingNumber value={d.tracking} delivery={d.delivery} /> : d.reference}</b>
             <span>{new Date(d.created).toLocaleString("ru-RU")}</span>
             <span>{d.service} · {d.duties} · {d.invoice === "ETD" ? "ETD" : "Manual Invoice"}</span>
           </Group>
@@ -216,7 +221,8 @@ export function Fedex({ id, service, back }: { id: string; service?: string; bac
     {o && !serviceName && <Alert color="orange" mt="sm">Выбранный тариф FedEx недоступен. Вернитесь к заказу и повторите расчёт.</Alert>}
     {o && p && service && serviceName && <fieldset disabled={busy}>
       <ShipmentForm invoice={o} parcel={p} pendingCurrency={!!o.valuation && !edits?.amountMode}
-        tracking={previous?.tracking} sync={previous?.onec_sync}
+        tracking={previous?.tracking && <TrackingNumber value={previous.tracking} delivery={previous.delivery} />}
+        sync={previous?.onec_sync}
         update={patch => {
           const recipient = patch.recipient;
           if (recipient && o.suggested && recipient.postal !== p.recipient.postal

@@ -45,6 +45,7 @@ from app.services.customers import (
     parse_customer_number,
     structure_lock,
 )
+from app.services.delivery import customer_delivery
 from app.services.dialog_languages import (
     client_language,
     incoming_enabled,
@@ -56,9 +57,9 @@ from app.services.mail_dialogs import channel_links, connected_channel
 from app.services.message_content import rich_content
 from app.services.onec_customers import connection_settings, customer_snapshot, refresh_customer
 from app.services.outbox import emit, error_text
-from app.services.translation_values import EditCheck, changed, confirm_edits
 from app.services.reply_templates import has_unfilled
 from app.services.storage import MAX_FILE_SIZE, read_file, save_file
+from app.services.translation_values import EditCheck, changed, confirm_edits
 
 router = APIRouter(prefix="/api", tags=["inbox"])
 
@@ -498,7 +499,7 @@ async def customer_from_onec(conversation_id: str, user=Depends(current_user)):
     result = await refresh_customer(conversation_id)
     if result is None:
         raise HTTPException(404, "Диалог не найден")
-    return result
+    return await run_in_threadpool(customer_delivery, result)
 
 
 @router.post("/conversations/{conversation_id}/customer/refresh")
@@ -506,7 +507,7 @@ async def refresh_customer_from_onec(conversation_id: str, user=Depends(writer))
     result = await refresh_customer(conversation_id, force=True)
     if result is None:
         raise HTTPException(404, "Диалог не найден")
-    return result
+    return await run_in_threadpool(customer_delivery, result)
 
 
 @router.get("/conversations/{conversation_id}/images")

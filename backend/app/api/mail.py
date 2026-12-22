@@ -19,6 +19,7 @@ from app.core.settings import direct_secret
 from app.integrations.gmail import THREAD_ID, GmailError, GmailMailbox, bearer, belongs_to, describe
 from app.integrations.gmail_imap import imap_credentials
 from app.integrations.onec import OneCAdapter, OneCError
+from app.services.delivery import customer_delivery
 from app.services.mail_matches import match_page, page_signer, remember_email_lookup
 from app.services.onec_customers import connection_settings
 
@@ -167,7 +168,7 @@ async def customer(
     except OneCError:
         raise HTTPException(502, "Не удалось получить данные клиента из 1С.") from None
     await remember_email_lookup(fingerprint, email, clients)
-    return {"status": "ok", "clients": clients}
+    return await asyncio.to_thread(customer_delivery, {"status": "ok", "clients": clients})
 
 
 @router.get("/status")

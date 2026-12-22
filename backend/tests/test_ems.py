@@ -25,6 +25,7 @@ from app.ems import api, invoices, koreapost, money, tracking
 from app.ems.documents import render
 from app.ems.parcel import ShippingOptions, errors, fields, shipping_description
 from app.models import AuditEvent, EmsDocument, Setting, User
+from app.services.delivery import ShipmentStatus
 
 
 @pytest.fixture
@@ -488,7 +489,7 @@ def test_api_duplicate_storage_and_auth():
     engine = create_engine(
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
     )
-    for table in (User, Setting, AuditEvent, EmsDocument):
+    for table in (User, Setting, AuditEvent, EmsDocument, ShipmentStatus):
         table.__table__.create(engine)
     session = sessionmaker(bind=engine, expire_on_commit=False)
 
@@ -896,7 +897,7 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
     engine = create_engine(
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
     )
-    for table in (User, Setting, AuditEvent, EmsDocument):
+    for table in (User, Setting, AuditEvent, EmsDocument, ShipmentStatus):
         table.__table__.create(engine)
     session = sessionmaker(bind=engine, expire_on_commit=False)
 
@@ -1061,7 +1062,7 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
 @pytest.mark.parametrize("old", ["000000000123", "OTHER-ABC", "EG000000005KR"])
 def test_confirm_different_tracking_before_first_issue_and_reissue(monkeypatch, old):
     engine = create_engine("sqlite://")
-    for table in (User, Setting, AuditEvent, EmsDocument):
+    for table in (User, Setting, AuditEvent, EmsDocument, ShipmentStatus):
         table.__table__.create(engine)
     session = sessionmaker(bind=engine, expire_on_commit=False)
     monkeypatch.setenv("EMS_PRODUCTION", "1")
@@ -1125,7 +1126,13 @@ def test_confirm_different_tracking_before_first_issue_and_reissue(monkeypatch, 
         second = api.issue(ident, replacement, db, user)
         assert second["onec_sync"] == "synced" and send.call_count == 2
         assert sync.call_args.args[-1] == "LEGACY-2" and sync.call_args.kwargs == {"mismatch": True}
+        db.add(ShipmentStatus(document_id=doc["id"], invoice_id=str(ident),
+                              tracking=doc["tracking"], status="accepted"))
+        db.commit()
         history = api.recent(db, invoice_id=ident)
+        assert history[1]["delivery"]["status"] == "accepted"
+        assert history[0]["delivery"]["document_id"] == second["id"]
+        assert history[0]["previous_delivery"] is None
         assert [row["previous_tracking"] for row in history] == ["LEGACY-2", old]
         assert history[1]["replaced_by"] == second["id"]
         assert len(s3.items) == 2
@@ -1158,7 +1165,7 @@ def test_carrier_warnings(carrier, ems, fedex):
 @pytest.mark.parametrize("service,track", [("31", "EG000000019KR"), ("32", "UP000000019KR")])
 def test_issue_ems_with_another_carrier_then_sync_after_upgrade(monkeypatch, service, track):
     engine = create_engine("sqlite://")
-    for table in (User, Setting, AuditEvent, EmsDocument):
+    for table in (User, Setting, AuditEvent, EmsDocument, ShipmentStatus):
         table.__table__.create(engine)
     monkeypatch.setenv("EMS_PRODUCTION", "1")
     sender, parcel = api.example()
