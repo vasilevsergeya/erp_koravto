@@ -94,6 +94,10 @@ class Version(Form):
     version: int
 
 
+class DeleteRequest(Version):
+    confirmed: Literal[True]
+
+
 class Answer(Version):
     promised: Qty
     refused: Qty
@@ -537,7 +541,11 @@ def validate(db, source, selections, supplier, exclude):
 def document(db, key, lock=False):
     # Header and lines must belong to the same revision, including during export.
     return one(
-        db, "SELECT * FROM supply_request WHERE id=:id" + (" FOR UPDATE" if lock else " FOR SHARE"), id=key
+        db,
+        """SELECT r.* FROM supply_request r WHERE r.id=:id
+           AND NOT EXISTS (SELECT 1 FROM supply_event e WHERE e.request_id=r.id AND e.action='delete')"""
+        + (" FOR UPDATE" if lock else " FOR SHARE"),
+        id=key,
     )
 
 
@@ -566,7 +574,8 @@ def requests(db: DB, supplier_id: int = 0, q: str = "", page: int = 1, stage: st
                 sum(l.asked*l.price) AS amount,count(*) filter (where l.price is null) AS unpriced
             FROM supply_request r JOIN supply_supplier s ON s.id=r.supplier_id
             JOIN supply_line l ON l.request_id=r.id
-            WHERE (:stage='' OR r.stage=:stage) AND (:sid=0 OR r.supplier_id=:sid)
+            WHERE NOT EXISTS (SELECT 1 FROM supply_event e WHERE e.request_id=r.id AND e.action='delete')
+              AND (:stage='' OR r.stage=:stage) AND (:sid=0 OR r.supplier_id=:sid)
               AND (:q='' OR strpos(lower(concat_ws(' ',r.id,s.name,r.owner)),lower(:q))>0
                 OR EXISTS (SELECT 1 FROM supply_line t WHERE t.request_id=r.id AND
                     strpos(lower(concat_ws(' ',t.number,t.part,t.name)),lower(:q))>0))
@@ -681,6 +690,21 @@ def cancel(key: int, body: Version, db: DB, actor: User):
         dict(key=key),
     )
     return finish(db, key, actor, "cancel", {})
+
+
+@router.post("/requests/{key}/delete")
+def delete_request(key: int, body: DeleteRequest, db: DB, actor: User):
+    doc = document(db, key, True)
+    check_version(doc, body.version)
+    if doc["stage"] not in ("draft", "cancelled"):
+        raise HTTPException(409, "Отправленную заявку удалить нельзя.")
+    # Cancellation releases allocations. The event also hides the document
+    # from the directory and direct reads without erasing the audit trail.
+    db.execute(
+        text("UPDATE supply_request SET stage='cancelled',version=version+1 WHERE id=:key"),
+        dict(key=key),
+    )
+    return finish(db, key, actor, "delete", {"stage": doc["stage"], "version": body.version})
 
 
 @router.post("/requests/{key}/lines/{line_id}")

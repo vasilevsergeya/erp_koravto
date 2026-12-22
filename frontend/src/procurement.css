@@ -623,3 +623,23 @@
   font-weight: 600;
   white-space: nowrap;
 }
+.pr .pr-pick-items :is(th, td):not(:first-child) {
+  width: 120px;
+  white-space: nowrap;
+  text-align: center;
+}
+.pr .pr-pick-items input[type="number"] {
+  text-align: center;
+}
+@media (max-width: 640px) {
+  .pr .pr-pick-items :is(th, td):not(:first-child) {
+    width: 1%;
+    padding-inline: 5px;
+  }
+  .pr .pr-pick-items .pr-part {
+    min-width: 0;
+  }
+  .pr .pr-pick-items input[type="number"] {
+    width: 64px;
+  }
+}

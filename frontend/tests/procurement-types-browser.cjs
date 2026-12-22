@@ -31,6 +31,14 @@ async function run() {
   const errors = [], picks = [], saves = [], searches = [], actions = [];
   const lookups = [], supplierEdits = [];
   const extraOrders = [];
+  const deletions = [];
+  const draftRow = {
+    id: 9, version: 4, stage: "draft", supplier_id: 1, supplier: vendors[0].name,
+    header: { buyer: "Test", phone: "000", vendor: vendors[0].name, brand: "TEST" },
+    day: "2026-01-02", due: "2026-01-04", owner: "Test", orders: 1, total: 1,
+    asked: 3, promised: 0, refused: 0, received: 0, amount: 300, unpriced: 0,
+  };
+  let deleted = false;
   let releaseError;
   const pendingOrder = new Promise(resolve => { releaseError = resolve; });
   let doc;
@@ -56,8 +64,14 @@ async function run() {
         supplier.version++;
         return send({ id: supplier.id });
       }
+      if (/^\/api\/procurement\/requests\/\d+\/delete$/.test(p)) {
+        deletions.push({ method: request.method(), path: p, body: request.postDataJSON() });
+        if (deletions.length === 1) return send({ detail: "Не удалось удалить тестовую заявку" }, 409);
+        deleted = true;
+        return send({ id: draftRow.id });
+      }
       if (p === "/api/procurement/requests") {
-        if (request.method() === "GET") return send([]);
+        if (request.method() === "GET") return send(deleted ? [] : [draftRow]);
         saves.push(request.postDataJSON());
         if (saves.length === 1) return send({ detail: "Проверка сохранения" }, 409);
         const line = { ...item(a), id: 1, asked: 10, promised: 0, refused: 0, received: 0 };
@@ -144,7 +158,7 @@ async function run() {
         const order = { ...invoice, id, number: "00НФ-100000", client: "Test buyer 0" };
         const line = { ...item(a), invoice: id, number: order.number };
         return send({ ...order, excluded_count: 0, lines: [
-          { ...item(mobs), invoice: id, number: order.number, part: "SHARED", mobs_brands: ["Hyundai", "Kia"], reserved: 1, free: 2 },
+          { ...item(mobs), invoice: id, number: order.number, part: "SHARED", mobs_brands: ["Hyundai", "Kia"], qty: 7, reserved: 4, free: 2 },
           { ...line, part: "REORDER", declined: [2] },
           { ...line, part: "DECLINED", declined: [1] },
           { ...line, part: "RESERVED", reserved: 3, free: 0 },
@@ -202,6 +216,35 @@ async function run() {
     await hyundai.check();
     await saveBrands(["Hyundai"]);
     await types.getByText("MOBS (Hyundai)").waitFor();
+
+    const deletePrompt = async (label, vendor) => {
+      await modal.getByText("Вы уверены?", { exact: true }).waitFor();
+      const message = await modal.innerText();
+      assert.ok(message.includes(label) && message.includes(vendor), message);
+      await modal.getByRole("button", { name: "Отмена", exact: true }).waitFor();
+      await modal.getByRole("button", { name: "Удалить", exact: true }).waitFor();
+    };
+    const confirmDelete = modal.getByRole("button", { name: "Удалить", exact: true });
+    const deleteFromList = page.getByRole("button", { name: "Удалить заявку ЗП-0009", exact: true });
+    const draftLink = page.locator("tbody .pr-link").filter({ hasText: "ЗП-0009" });
+    const expectedDelete = {
+      method: "POST", path: "/api/procurement/requests/9/delete",
+      body: { version: draftRow.version, confirmed: true },
+    };
+    await deleteFromList.click();
+    await deletePrompt("ЗП-0009", "Vendor 1");
+    assert.deepEqual(deletions, []);
+    await confirmDelete.click();
+    await modal.getByText("Не удалось удалить тестовую заявку").waitFor();
+    assert.deepEqual(deletions, [expectedDelete]);
+    assert.ok(await draftLink.isVisible());
+    await confirmDelete.click();
+    await modal.waitFor({ state: "hidden" });
+    await page.getByText(/Заявок пока нет/).waitFor();
+    assert.equal(await draftLink.count(), 0);
+    assert.equal(await deleteFromList.count(), 0);
+    assert.deepEqual(deletions, [expectedDelete, expectedDelete]);
+
     await text("Новая заявка").click();
     await visible("Типы товаров · AAA, CCC, MOBS (Hyundai)");
     const filter = page.getByLabel("Статус заказа в подборе");
@@ -293,6 +336,19 @@ async function run() {
     await visible("PART-AAA");
     await regular.click();
     await visible("SHARED");
+    const pickTables = page.locator("section.pr-card table");
+    assert.equal(await pickTables.count(), 2);
+    for (const table of await pickTables.all()) {
+      assert.deepEqual(await table.locator("thead th").allTextContents(), ["Деталь", "В заказе", "В заявку"]);
+      for (const row of await table.locator("tbody tr").all()) {
+        const cells = row.locator(":scope > td");
+        assert.equal(await cells.count(), 3);
+        const part = await cells.nth(0).locator(".pr-part b").innerText();
+        assert.equal(await cells.nth(0).getByRole("checkbox").count(), 1);
+        assert.equal(await cells.nth(1).innerText(), part === "SHARED" ? "7" : "4", part);
+        assert.equal(await cells.nth(2).getByRole("spinbutton", { name: "В заявку " + part, exact: true }).count(), 1);
+      }
+    }
     assert.equal(await brands("PART-Hyundai").innerText(), "Hyundai");
     assert.equal(await brands("SHARED").innerText(), "Hyundai / Kia");
     assert.equal(await brands("PART-AAA").count(), 0);
@@ -439,8 +495,14 @@ async function run() {
     await visible("↳ Заказ INV-009");
     await visible("↳ Заказ INV-010");
     assert.equal(await text("Ответ / приёмка").count(), 0);
+    await page.getByRole("button", { name: "Удалить заявку", exact: true }).click();
+    await deletePrompt("ЗП-0008", "Vendor 5");
+    await modal.getByRole("button", { name: "Отмена", exact: true }).click();
+    await modal.waitFor({ state: "hidden" });
+    assert.deepEqual(deletions, [expectedDelete, expectedDelete]);
     await text("Отметить отправку").click();
     await page.getByText(/Нет связи с 1С/).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Удалить заявку", exact: true }).count(), 0);
     await text("Повторить синхронизацию с 1С").click();
     await page.getByText(/Переход в «Ждём товары» подтверждён/).waitFor();
     assert.deepEqual(actions, ["sent", "sync"]);
@@ -495,6 +557,7 @@ async function run() {
     await submit();
     assert.deepEqual(actions.at(-1), { id: 3, version: 5, promised: 1, refused: 9, received: 1 });
     assert.deepEqual(lookups.sort(), ["empty", "legacy", "unavailable"]);
+    assert.deepEqual(deletions, [expectedDelete, expectedDelete]);
     assert.deepEqual(errors, []);
     console.log("OK: period, 2x8 cards, channel and status, reorders and accepted orders, type search, filter, bulk pick, change, save, empty, legacy, no matches, refresh");
   } catch (error) {

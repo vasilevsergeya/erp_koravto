@@ -8,6 +8,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Trash2,
   Truck,
   X,
 } from "lucide-react";
@@ -131,11 +132,6 @@ type RecordRow = Doc &
 type Available = Part & {
   mobs_brands?: (typeof mobsBrands)[number][];
   qty: number;
-  onec: number;
-  reserved: number;
-  pending: number;
-  waiting: number;
-  received: number;
   free: number;
   blocked: string;
   declined: number[];
@@ -708,11 +704,70 @@ function VendorInfo({
     </div>
   );
 }
+type DeleteTarget = Pick<Doc, "id" | "version" | "stage" | "day"> & { supplier: string };
+
+function canDeleteRequest(doc: Doc) {
+  return doc.stage === "draft" || doc.stage === "cancelled";
+}
+
+function DeleteRequestDialog({
+  target,
+  close,
+  deleted,
+}: {
+  target: DeleteTarget;
+  close: () => void;
+  deleted: () => void;
+}) {
+  const { busy, run, error } = useAction();
+  const remove = () =>
+    void run(async () => {
+      await api(root + "/requests/" + target.id + "/delete", "POST", {
+        version: target.version,
+        confirmed: true,
+      });
+      deleted();
+    });
+  return (
+    <Modal
+      opened
+      centered
+      title="Вы уверены?"
+      onClose={() => { if (!busy) close(); }}
+      closeOnEscape={!busy}
+      closeOnClickOutside={!busy}
+      withCloseButton={!busy}
+    >
+      <div className="pr pr-delete-dialog">
+        <div>
+          Удалить заявку <b>{idLabel(target.id)}</b> от {date(target.day)}
+          {" "}поставщику <b>{target.supplier}</b>?
+        </div>
+        <div>
+          {target.stage === "draft" && "Резервы черновика освободятся. "}
+          Заказы покупателей в 1С останутся без изменений.
+        </div>
+        <Notice error={error} />
+        <div className="pr-tools">
+          <Button type="button" variant="default" data-autofocus disabled={busy} onClick={close}>
+            Отмена
+          </Button>
+          <Button type="button" color="red" loading={busy} onClick={remove}>
+            Удалить
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 function RequestList({
   vendor,
   open,
   create,
+  remove,
 }: {
+  remove: (target: DeleteTarget) => void;
   vendor?: Vendor;
   open: (id: number) => void;
   create: () => void;
@@ -800,6 +855,7 @@ function RequestList({
                 <th>Получено / всего</th>
                 <th>Сумма</th>
                 <th>Ответственный</th>
+                <th aria-label="Действия" />
               </tr>
             </thead>
             <tbody>
@@ -825,6 +881,21 @@ function RequestList({
                   </td>
                   <td>{r.unpriced ? "—" : money(r.amount)}</td>
                   <td>{r.owner}</td>
+                  <td>
+                    {canDeleteRequest(r) && (
+                      <Button
+                        type="button"
+                        color="red"
+                        variant="subtle"
+                        size="compact-sm"
+                        title="Удалить заявку"
+                        aria-label={"Удалить заявку " + idLabel(r.id)}
+                        onClick={() => remove(r)}
+                      >
+                        <Trash2 size={16} />
+                      </Button>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -1372,22 +1443,12 @@ function PickOrder({
       ))}
       {!!filtered.length && (
         <div className="pr-scroll">
-          <table>
+          <table className="pr-pick-items">
             <thead>
               <tr>
-                {[
-                  "Деталь",
-                  "В заказе",
-                  "В черновиках",
-                  "Заказано",
-                  "Ждём ответа",
-                  "Обещано, ждём",
-                  "Получено",
-                  "Свободно",
-                  "В заявку",
-                ].map((h) => (
-                  <th key={h}>{h}</th>
-                ))}
+                <th scope="col">Деталь</th>
+                <th scope="col">В заказе</th>
+                <th scope="col">В заявку</th>
               </tr>
             </thead>
             <tbody>
@@ -1446,21 +1507,6 @@ function PickOrder({
                       )}
                     </td>
                     <td>{l.qty}</td>
-                    <td>{l.reserved}</td>
-                    <td>
-                      {l.pending +
-                        l.waiting +
-                        sum(l.history, (r) => r.received)}
-                    </td>
-                    <td>{l.pending}</td>
-                    <td>{l.waiting}</td>
-                    <td>
-                      {l.received}
-                      <small>1С · {l.onec}</small>
-                    </td>
-                    <td>
-                      <b>{l.free}</b>
-                    </td>
                     <td>
                       <input
                         aria-label={"В заявку " + l.part}
@@ -1836,7 +1882,9 @@ function DocumentView({
   edit,
   back,
   refresh,
+  remove,
 }: {
+  remove: (target: DeleteTarget) => void;
   doc: Doc;
   supplier: Vendor;
   edit: () => void;
@@ -1909,6 +1957,18 @@ function DocumentView({
             }
           >
             Сформировать Excel
+          </Button>
+        )}
+        {canDeleteRequest(doc) && (
+          <Button
+            type="button"
+            color="red"
+            variant="subtle"
+            disabled={busy}
+            leftSection={<Trash2 size={16} />}
+            onClick={() => remove({ ...doc, supplier: supplier?.name || doc.header.vendor })}
+          >
+            Удалить заявку
           </Button>
         )}
       </div>
@@ -2082,6 +2142,7 @@ export function Procurement({
   );
   const [vendorId, setVendorId] = useState(saved?.vendorId ?? 0),
     [docId, setDocId] = useState(saved?.docId ?? 0);
+  const [deleting, setDeleting] = useState<DeleteTarget>();
   const [editVendor, setEditVendor] = useState(false),
     [editing, setEditing] = useState(false);
   const vendors = useQuery({
@@ -2184,6 +2245,7 @@ export function Procurement({
         />
       ) : doc ? (
         <DocumentView
+          remove={setDeleting}
           doc={doc}
           supplier={dir.items.find((s) => s.id === doc.supplier_id)!}
           back={closeDoc}
@@ -2231,11 +2293,26 @@ export function Procurement({
             </Alert>
           )}
           <RequestList
+            remove={setDeleting}
             vendor={directory ? vendor : undefined}
             open={setDocId}
             create={start}
           />
         </>
+      )}
+      {deleting && (
+        <DeleteRequestDialog
+          target={deleting}
+          close={() => setDeleting(undefined)}
+          deleted={() => {
+            setDeleting(undefined);
+            closeDoc();
+            void cache.invalidateQueries({
+              queryKey: ["supply"],
+              predicate: (query) => query.queryKey[1] !== "doc",
+            });
+          }}
+        />
       )}
       {editVendor && (
         <VendorEdit
