@@ -25,7 +25,7 @@ import {
   AmountSummary, CarrierWarning, useInvoiceShipping, type InvoiceTotals, type Address, type AmountMode, type Line, type Sender, type Valuation,
 } from "./ShippingFields";
 import "./ems.css";
-import { ExporterDetails, ShipmentBar, ShipmentDialog, ShipmentForm, useShipmentHistory } from "./ShipmentForm";
+import { ExporterDetails, ShipmentBar, ShipmentDialog, ShipmentForm, useShipmentHistory, type ShipmentOrder } from "./ShipmentForm";
 
 type Options = {
   service: "31" | "32";
@@ -301,8 +301,9 @@ async function readInvoice(id: string) {
   };
 }
 
-export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, back }: {
+export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, back, source }: {
   admin: boolean; invoiceId?: string; editHs?: { index: number; part: string };
+  source?: ShipmentOrder;
   selectedService?: Options["service"]; historyOnly?: boolean; back?: () => void;
 }) {
   const [focusHs, setFocusHs] = useState(editHs);
@@ -320,6 +321,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
     [matches, setMatches] = useState<Match[]>(),
     [invoice, setInvoice] = useState<Invoice & { originalItems: Line[] }>(),
     [docs, setDocs] = useState<Doc[]>([]);
+  const [stale, setStale] = useState(false);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [note, setNote] = useState("");
@@ -337,10 +339,25 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
     }
   };
   const [offset, setOffset] = useState<number | null>(null);
-  const recent = async (id?: string) => {
-    const list = await api<Doc[]>(documentsPath(invoiceId ?? id));
+  const showDocs = (list: Doc[]) => {
     setDocs(list.filter((d) => d.mode !== "preview"));
     setOffset(list.length === 20 ? 20 : null);
+  };
+  const recent = async (id?: string) => showDocs(await api<Doc[]>(documentsPath(invoiceId ?? id)));
+  const refresh = async () => {
+    const id = invoiceId ?? invoice?.id;
+    if (!id || historyOnly) return recent(id);
+    // A first shipment can have no history and no currency choice. Always re-read
+    // the invoice, including its eligibility, even if its revision is unchanged.
+    setStale(true);
+    const [fresh, list] = await Promise.all([
+      readInvoice(id), api<Doc[]>(documentsPath(id)),
+      !cfg && api<Config>(endpoint + "/settings").then(setCfg),
+    ]);
+    setInvoice(fresh);
+    showDocs(list);
+    setStale(false);
+    if (!source && !fresh.demo) refreshOrders(id);
   };
   const more = async () => {
     if (!offset) return;
@@ -354,20 +371,19 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
   useEffect(() => {
     let mounted = true;
     setLabelFormat("a4");
+    setStale(false);
     setBusy(true);
     const report = (e: Error) => {
-      if (mounted) setError(e.message);
+      if (mounted) {
+        setError(e.message);
+        setStale(true);
+      }
     };
     void Promise.all([
       api<Config>(endpoint + "/settings")
         .then((c) => { if (mounted) setCfg(c); }).catch(report),
       api<Doc[]>(documentsPath(invoiceId))
-        .then((d) => {
-          if (mounted) {
-            setDocs(d.filter((item) => item.mode !== "preview"));
-            setOffset(d.length === 20 ? 20 : null);
-          }
-        }).catch(report),
+        .then((d) => { if (mounted) showDocs(d); }).catch(report),
       invoiceId && !historyOnly && readInvoice(invoiceId)
         .then((v) => { if (mounted) setInvoice(v); }).catch(report),
     ]).finally(() => { if (mounted) setBusy(false); });
@@ -380,8 +396,10 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
     view.setExpanded(undefined);
     setInvoice(undefined);
     setDocs([]);
+    setStale(true);
     setInvoice(await readInvoice(id));
     await recent(id);
+    setStale(false);
   };
   const p = invoice?.parcel;
   const items = p?.items ?? [];
@@ -514,14 +532,8 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
           }} />
       )}
       <ShipmentBar service={historyOnly ? "Документы EMS" : emsName(selectedService ?? registered?.options?.service ?? p?.service ?? "31")}
-          test={cfg && !live} back={back} busy={busy} history={view} count={invoice ? docs.length : 0}
-          refresh={() => void run(async () => {
-            await recent(invoice?.id);
-            if (invoice && (waiting || registered || invoice.valuation)) {
-              const fresh = await readInvoice(invoice.id);
-              if (fresh.revision !== invoice.revision) setInvoice(fresh);
-            }
-          })}>
+          test={cfg && !live} back={back} busy={busy || !!source?.refreshing} history={view} count={invoice ? docs.length : 0}
+          order={source} refresh={() => void run(refresh)}>
           {admin && cfg && (
             <Button
               size="xs"
@@ -540,7 +552,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
             </Button>
           )}
       </ShipmentBar>
-      <fieldset disabled={busy}>
+      <fieldset disabled={busy || source?.refreshing}>
         {cfg && configOpen && admin && (
           <form
             className="ems-section"
@@ -705,6 +717,9 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
             {error}
           </Alert>
         )}
+        {stale && invoice && !busy && <Alert color="orange" role="alert">
+          Данные не обновлены. Для оформления квитанции нажмите «Обновить» ещё раз.
+        </Alert>}
         {note && (
           <Alert color="blue" role="status">
             {note}
@@ -839,7 +854,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
             actions={
               live && registered ? <Button
                   color="teal.8" leftSection={<RefreshCw size={16} />}
-                  disabled={pending || itemsBlocked || !!cfg.missing.length || !!invoice.blocked.length || !!waiting ||
+                  disabled={stale || !!source?.error || pending || itemsBlocked || !!cfg.missing.length || !!invoice.blocked.length || !!waiting ||
                     registered.state !== "ready" || !["synced", "conflict"].includes(registered.onec_sync || "")}
                   onClick={() => setRequest({ mode: "production", previous: registered })}
                 >
@@ -849,7 +864,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
                   color={live ? "teal.8" : undefined}
                   leftSection={<PackageCheck size={16} />}
                   disabled={
-                    pending || itemsBlocked || !cfg?.mode || !!cfg.missing.length || !!invoice.blocked.length ||
+                    stale || !!source?.error || pending || itemsBlocked || !cfg?.mode || !!cfg.missing.length || !!invoice.blocked.length ||
                     !!waiting || (!live && !!invoice.current_tracking)
                   }
                   onClick={() => cfg && setRequest({ mode: cfg.mode })}

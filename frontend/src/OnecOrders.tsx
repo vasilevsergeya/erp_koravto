@@ -10,6 +10,7 @@ import { ChannelLink } from "./CustomerMarks";
 import type { DialogOrder } from "./OneCCustomerDetails";
 import { Fedex, type FedexPackaging } from "./Fedex";
 import { Ems } from "./Ems";
+import type { ShipmentOrder } from "./ShipmentForm";
 import { TrackingNumber, type Delivery } from "./TrackingNumber";
 import { PurchaseStatus, type PurchaseProgress } from "./ProcurementProgress";
 import "./order-register.css";
@@ -343,7 +344,7 @@ function ShippingReceipts({ receipts, open }: {
   </div>;
 }
 
-function OrderDetails({ order: o }: { order: Detail }) {
+function OrderDetails({ order: o, source }: { order: Detail; source: ShipmentOrder }) {
   const [panel, setPanel] = useState<ShippingPanel>();
   const [selectedRate, setSelectedRate] = useState<Rate>();
   const client = useQueryClient();
@@ -361,9 +362,9 @@ function OrderDetails({ order: o }: { order: Detail }) {
   if (panel) {
     const back = () => setPanel(undefined);
     return panel.carrier === "ems"
-      ? <Ems admin={false} invoiceId={o.id} editHs={panel.editHs} selectedService={panel.service}
+      ? <Ems admin={false} invoiceId={o.id} source={source} editHs={panel.editHs} selectedService={panel.service}
           historyOnly={!panel.service && !panel.editHs} back={back} />
-      : <Fedex id={o.id} service={panel.service} back={back} />;
+      : <Fedex id={o.id} source={source} service={panel.service} back={back} />;
   }
   const r = o.recipient;
   const extras = o.extra_received ?? [];
@@ -372,6 +373,10 @@ function OrderDetails({ order: o }: { order: Detail }) {
   const address = [r.postal, o.country_name || o.country, r.region, r.city, r.street].filter(Boolean).join(", ");
   return (
     <div className="oc-detail">
+      {source.error && <Alert color="orange" role="alert">
+        Показаны предыдущие данные. {source.error.message}
+        <Button size="xs" ml="sm" loading={source.refreshing} onClick={source.refresh}>Повторить</Button>
+      </Alert>}
       <div className="oc-summary">
         <div>
           <div className="oc-client-links">
@@ -508,18 +513,25 @@ function OrderDetails({ order: o }: { order: Detail }) {
 }
 
 function OrderCard({ id }: { id: string }) {
+  const client = useQueryClient();
   const detail = useQuery({
     queryKey: ["onec-order", id],
     queryFn: () => api<Detail>(endpoint + "/" + id),
     retry: false, gcTime: 0, refetchOnWindowFocus: false,
   });
-  if (detail.isError) return (
+  if (detail.isLoadingError) return (
     <Alert color="red">{detail.error.message}
       <Button display="block" mt="sm" size="xs" onClick={() => void detail.refetch()}>Повторить</Button>
     </Alert>
   );
   if (!detail.data) return <div className="oc-empty"><Loader size="sm" /> Загружаем заказ из 1С…</div>;
-  return <OrderDetails key={id} order={detail.data} />;
+  return <OrderDetails key={id} order={detail.data} source={{
+    status: detail.data.status, refreshing: detail.isFetching, error: detail.error,
+    refresh: () => {
+      void detail.refetch();
+      void client.invalidateQueries({ queryKey: ["onec-orders"] });
+    },
+  }} />;
 }
 
 

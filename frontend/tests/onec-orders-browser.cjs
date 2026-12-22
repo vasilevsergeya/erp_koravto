@@ -456,7 +456,66 @@ async function run() {
     await rate(rates[1].name).check();
     assert.equal(emsCalls.length, 0);
     assert.equal(fedexRequests.length, 0);
-    await button("Сформировать квитанцию FedEx").click();
+    // First issue, no documents or valuation. Even an unchanged revision must replace local edits.
+    const sample = rows[25], readyStatus = sample.status;
+    for (const [choice, carrier] of [["EMS", "EMS"], ["EMS Premium", "EMS Premium"], [rates[1].name, "FedEx"]]) {
+      const backend = carrier === "FedEx" ? "fedex" : "ems";
+      const invoiceUrl = origin + "/api/" + backend + "/invoices/" + sample.id;
+      const closed = "Накладная в 1С закрыта.";
+      let unavailable = false;
+      await page.route(invoiceUrl, route => {
+        if (unavailable) return route.fulfill({ status: 504, json: { detail: "Нет ответа от 1С" } });
+        const open = sample.status === readyStatus;
+        return route.fulfill({ json: {
+          ...sample, carrier, services, sender: {}, revision: "same", issues: [], blocked: open ? [] : [closed],
+          parcel: { recipient: { ...recipient, city: open ? "Melbourne" : "Sydney" }, country: "AU",
+            service: "31", tax_id: "", gross: 150, items: [lines[0]] },
+        } });
+      });
+      sample.status = "Доставлен";
+      await openService(choice, carrier);
+      const issueName = "Оформить " + carrier + " с трек-номером";
+      const issue = button(issueName);
+      const refresh = page.locator(".shipment-panel .shipment-refresh:enabled");
+      const city = page.getByLabel("Город", { exact: true });
+      await text(closed).waitFor();
+      await refresh.waitFor();
+      assert.ok(await issue.isDisabled());
+      await city.fill("Edited");
+      sample.status = readyStatus;
+      await refresh.click();
+      await page.getByRole("button", { name: issueName, exact: true, disabled: false }).waitFor();
+      assert.equal(await page.locator(".shipment-bar strong").textContent(), backend === "ems" ? carrier : services[rates[1].service]);
+      await text("Статус в 1С · " + readyStatus).waitFor();
+      assert.equal(await text(closed).count(), 0);
+      assert.equal(await city.inputValue(), "Melbourne");
+      unavailable = true;
+      await refresh.click();
+      await page.locator(".shipment-panel").getByText(/Нет ответа от 1С/).waitFor();
+      await refresh.waitFor();
+      assert.ok(await issue.isDisabled());
+      unavailable = false;
+      const orderUrl = origin + "/api/onec-orders/" + sample.id;
+      await page.route(orderUrl, route => route.fulfill({ status: 504, json: { detail: "Заказ недоступен" } }));
+      await refresh.click();
+      await page.locator(".shipment-panel").getByText(/Заказ недоступен/).waitFor();
+      await refresh.waitFor();
+      assert.ok(await issue.isDisabled());
+      await page.unroute(orderUrl);
+      sample.status = "Отправлен";
+      await refresh.click();
+      await text(closed).waitFor();
+      await refresh.waitFor();
+      assert.ok(await issue.isDisabled());
+      await text("Статус в 1С · Отправлен").waitFor();
+      await button("К заказу").click();
+      await page.locator(".oc-summary").getByText(/Отправлен/).waitFor();
+      await rowFor(25).locator(".oc-status").filter({hasText: "Отправлен"}).waitFor();
+      await page.unroute(invoiceUrl);
+      sample.status = readyStatus;
+    }
+    assert.equal(fedexRequests.length + submissions.length, 0);
+    await openService(rates[1].name, "FedEx");
     const fedexRegister = button("Оформить FedEx с трек-номером");
     await fedexRegister.waitFor();
     await page.getByText("FedEx Pak · из 1С", {exact: true}).waitFor();

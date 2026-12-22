@@ -11,7 +11,7 @@ import {
   AmountSummary, CarrierWarning, useInvoiceShipping, type InvoiceTotals, type AmountMode, type Valuation,
 } from "./ShippingFields";
 import "./ems.css";
-import { ShipmentBar, ShipmentDialog, ShipmentForm, useShipmentHistory } from "./ShipmentForm";
+import { ShipmentBar, ShipmentDialog, ShipmentForm, useShipmentHistory, type ShipmentOrder } from "./ShipmentForm";
 
 type Parcel = {
   country: string; recipient: Address; tax_id: string; items: Line[];
@@ -127,7 +127,9 @@ function Confirm({ order, parcel, service, previous, close, issue, amountMode }:
   </ShipmentDialog>;
 }
 
-export function Fedex({ id, service, back }: { id: string; service?: string; back: () => void }) {
+export function Fedex({ id, service, back, source }: {
+  id: string; service?: string; back: () => void; source: ShipmentOrder;
+}) {
   const queries = useQueryClient();
   const url = "/api/fedex/invoices/" + id;
   const [changes, setChanges] = useState<{ parcel: Parcel; amountMode?: AmountMode }>();
@@ -165,7 +167,7 @@ export function Fedex({ id, service, back }: { id: string; service?: string; bac
   const edits = revision === o?.revision ? changes : undefined;
   const p = edits?.parcel ?? o?.parcel;
   const partial = !!(o?.packaging && p && hasMeasurements(p) && !(p.length && p.width && p.height));
-  const busy = action.isPending || order.isFetching || history.isFetching;
+  const busy = action.isPending || order.isFetching || history.isFetching || source.refreshing;
   const update = (patch: Partial<Parcel>, amountMode = edits?.amountMode) => {
     if (!o || !p) return;
     action.reset();
@@ -174,8 +176,14 @@ export function Fedex({ id, service, back }: { id: string; service?: string; bac
   };
   return <section className="ems-panel shipment-panel">
     <ShipmentBar service={serviceName || (service ? "FedEx" : "Документы FedEx")} back={back}
-      busy={busy} history={view} count={service ? docs.length : 0}
-      refresh={() => { action.reset(); void history.refetch(); if (service) void order.refetch(); }} />
+      busy={busy} history={view} count={service ? docs.length : 0} order={source}
+      refresh={() => {
+        action.reset();
+        void history.refetch();
+        if (service) void order.refetch().then(result => {
+          if (result.isSuccess) setChanges(undefined);
+        });
+      }} />
     {busy && <Group my="sm" role="status"><Loader size="xs" />
       {action.isPending ? "Проверяем результат операции…" : "Загружаем данные…"}</Group>}
     {[order.error, history.error, action.error].map((e, i) => e &&
@@ -245,7 +253,7 @@ export function Fedex({ id, service, back }: { id: string; service?: string; bac
         </div>}
         actions={
           <Button color="teal.8" leftSection={<PackageCheck size={16} />}
-            disabled={busy || partial || !history.isSuccess || !order.isSuccess || waiting || !!o.blocked.length ||
+            disabled={busy || !!source.error || partial || !history.isSuccess || !order.isSuccess || waiting || !!o.blocked.length ||
               (!!o.valuation && !edits?.amountMode) ||
               previous?.state === "saving" || previous?.onec_sync === "pending" || checkGoods(p.items, p.gross).itemsBlocked}
             onClick={() => setConfirm(true)}>

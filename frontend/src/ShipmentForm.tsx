@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type ReactNode } from "react";
-import { Badge, Button, Group, Modal, Stack, TextInput } from "@mantine/core";
+import { Alert, Badge, Button, Group, Modal, Stack, TextInput } from "@mantine/core";
 import { ArrowLeft, ChevronDown, Files, MapPin, Package, RefreshCw } from "lucide-react";
 import {
   AddressFields, checkGoods, countryName, usd, type Address, type Line, type Sender,
@@ -18,9 +18,17 @@ export function useShipmentHistory(needsAttention: boolean) {
   return { expanded, setExpanded, bar, id, reveal };
 }
 
-export function ShipmentBar({ back, service, test, busy, refresh, history, count, children }: {
+export type ShipmentOrder = {
+  status: string;
+  refreshing: boolean;
+  error: Error | null;
+  refresh: () => void;
+};
+
+export function ShipmentBar({ back, service, test, busy, refresh, history, count, children, order }: {
   back?: () => void; service: string; test?: boolean; busy: boolean; refresh: () => void;
   history: ReturnType<typeof useShipmentHistory>; count: number; children?: ReactNode;
+  order?: ShipmentOrder;
 }) {
   return <div ref={history.bar} className="shipment-bar">
     {back && <Button variant="default" size="xs" leftSection={<ArrowLeft size={15} />} onClick={back}>
@@ -30,16 +38,24 @@ export function ShipmentBar({ back, service, test, busy, refresh, history, count
     {test !== undefined && <Badge variant="light" className={test ? "shipment-test" : "shipment-live"}>
       {test ? "Тестовый режим" : "Рабочий режим"}
     </Badge>}
+    {order && !order.error && <span role="status">
+      {order.refreshing ? "Обновляем заказ из 1С…" : "Статус в 1С · " + (order.status || "не указан")}
+    </span>}
     <Group gap={6} className="shipment-tools">
       {count > 0 && <Button variant={history.expanded ? "light" : "default"} size="xs"
         leftSection={<Files size={15} />} aria-expanded={history.expanded} aria-controls={history.id}
         onClick={() => history.setExpanded(!history.expanded)}>
         Документы · {count}
       </Button>}
-      <Button variant="subtle" size="xs" color="gray.8" className="shipment-refresh" aria-label="Обновить" title="Обновить" disabled={busy} onClick={refresh}
+      <Button variant="subtle" size="xs" color="gray.8" className="shipment-refresh" aria-label="Обновить"
+        title="Обновить данные из 1С и историю квитанций. Ручные правки в форме будут сброшены."
+        disabled={busy} onClick={() => { order?.refresh(); refresh(); }}
         leftSection={<RefreshCw size={14} />}>Обновить</Button>
       {children}
     </Group>
+    {order?.error && <Alert role="alert" color="orange">
+      Не удалось обновить заказ. {order.error.message} Нажмите «Обновить» ещё раз.
+    </Alert>}
   </div>;
 }
 
