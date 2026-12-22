@@ -153,6 +153,7 @@
 }
 .pr-invoices button {
   container-type: inline-size;
+  overflow: clip;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
@@ -169,43 +170,57 @@
   line-height: 1.3;
   white-space: nowrap;
 }
-.pr-invoices b,
-.pr-invoice-meta span,
-.pr-invoice-client {
+.pr-invoice-row {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  font-size: clamp(11px, 7cqi, 12px);
+}
+.pr-invoice-row > *,
+.pr-invoice-channel > span,
+.pr-invoice-project > span,
+.pr-invoice-ordered {
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .pr-invoices b {
-  font-size: clamp(11px, 14cqi, 13px);
+  flex: none;
+  max-width: 70%;
   letter-spacing: -0.02em;
   direction: rtl;
 }
 .pr-invoice-meta {
-  display: flex;
-  justify-content: space-between;
-  gap: 2px;
-  font-size: 11px;
-  color: #52667c;
+  font-size: clamp(10px, 6.8cqi, 13px);
 }
-.pr-invoice-meta span {
-  color: #086e77;
+.pr-invoice-channel,
+.pr-invoice-project {
+  display: flex;
   font-weight: 600;
 }
-.pr-invoice-project,
-.pr-invoice-status,
-.pr-invoice-need {
-  white-space: normal;
-  overflow-wrap: anywhere;
+.pr-invoice-channel {
+  max-width: 40%;
+  color: #086e77;
+}
+.pr-invoice-meta time,
+.pr-invoice-amount {
+  flex: none;
+  margin-left: auto;
+  color: #52667c;
+  font-size: min(1em, 11px);
 }
 .pr-invoice-project {
-  font-weight: 600;
+  flex-shrink: 0;
+  max-width: 55%;
 }
 .pr-invoice-status {
   color: #22566b;
-  font-size: 11px;
   font-weight: 600;
 }
-.pr-invoice-need {
+.pr-invoice-amount {
+  max-width: 60%;
+  color: #21364c;
+}
+.pr-invoice-ordered {
   color: #52667c;
   font-size: 11px;
 }
@@ -213,7 +228,7 @@
   border-color: #e8b465;
   background: #fffbf1;
 }
-.pr-invoices button[data-reorder] .pr-invoice-need {
+.pr-invoices button[data-reorder] .pr-invoice-ordered {
   color: #854509;
   font-weight: 650;
 }
@@ -231,6 +246,8 @@
   .pr-pick-range {
     width: 100%;
   }
+}
+@container picker (max-width: 1200px) {
   .pr-invoices {
     gap: 4px;
   }
@@ -238,7 +255,7 @@
     padding-inline: 3px;
   }
 }
-@container picker (max-width: 820px) {
+@container picker (max-width: 900px) {
   .pr-invoices {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
@@ -263,14 +280,28 @@
     align-self: flex-end;
   }
 }
-@container (max-width: 78px) {
-  .pr-invoice-prefix {
-    display: none;
+@container (max-width: 152px) {
+  .pr-invoice-row {
+    gap: 2px;
+    letter-spacing: -0.02em;
+    font-size: 10px;
+  }
+  .pr-invoice-ordered {
+    font-size: 10px;
   }
 }
-@container (max-width: 70px) {
-  .pr-invoice-meta {
-    flex-direction: column;
+/* Keep both order numbers and the date together in the eight-column grid. */
+@container (max-width: 130px) {
+  .pr-invoice-row {
+    --scale: 0.9;
+    width: calc(100% / var(--scale));
+    transform: scaleX(var(--scale));
+    transform-origin: left;
+  }
+}
+@container (max-width: 117px) {
+  .pr-invoice-row {
+    --scale: 0.8;
   }
 }
 .pr-invoices b,

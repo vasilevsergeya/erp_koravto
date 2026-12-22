@@ -135,6 +135,9 @@ type Invoice = {
   date: string;
   channel: string;
   project: string;
+  amount: string;
+  currency: string;
+  currency_name: string;
 };
 type Order = Invoice & { lines: Available[]; excluded_count: number };
 type Selection = Part & { asked: number };
@@ -817,6 +820,10 @@ function RequestList({
   );
 }
 const pickerPageSize = 16;
+const invoiceAmount = new Intl.NumberFormat("ru-RU", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 4,
+});
 
 function InvoiceCard({
   order,
@@ -829,18 +836,26 @@ function InvoiceCard({
 }) {
   const { number, client, channel, project, status, procurement } = order;
   const day = date(order.date.slice(0, 10));
-  const salesChannel = project.trim() || "Канал не указан";
+  const salesChannel = project.trim();
   const orderStatus = status.trim() || "Без статуса";
-  const prefix = number.match(/^.+-(?=\d{6,}$)/)?.[0] || "";
+  const channelNumber = channel.trim();
+  const amount = [
+    invoiceAmount.format(Number(order.amount)),
+    order.currency_name || order.currency,
+  ]
+    .filter(Boolean)
+    .join(" ");
   const retry = procurement?.status === "Нужна дозакупка";
+  const ordered = procurement
+    ? `Заказано ${procurement.sent + procurement.received} из ${procurement.total}`
+    : "Заказано —";
   const details = [
-    [number, channel].filter(Boolean).join(" · "),
-    salesChannel,
-    client,
-    day + " · " + orderStatus,
+    [number, channelNumber && `(${channelNumber})`, day].filter(Boolean).join(" "),
+    `${client || "—"} (${salesChannel || "Канал не указан"})`,
+    `${orderStatus} · ${amount}`,
+    ordered,
     procurement && "Закупка · " + procurement.status,
-    procurement &&
-      "Осталось " + procurement.free + " из " + procurement.total + " шт.",
+    procurement && "К закупке " + procurement.free + " шт.",
   ].filter(Boolean);
   return (
     <Tooltip
@@ -859,24 +874,30 @@ function InvoiceCard({
         data-reorder={retry || undefined}
         onClick={onOpen}
       >
-        <b>
-          <bdi dir="ltr">
-            <span className="pr-invoice-prefix">{prefix}</span>
-            {number.slice(prefix.length)}
-          </bdi>
-        </b>
-        <span className="pr-invoice-meta">
-          <span>{channel || "—"}</span>
+        <span className="pr-invoice-row pr-invoice-meta">
+          <b>
+            <bdi dir="ltr">{number}</bdi>
+          </b>
+          {channelNumber && (
+            <span className="pr-invoice-channel">
+              (<span>{channelNumber}</span>)
+            </span>
+          )}
           <time dateTime={order.date.slice(0, 10)}>{day.slice(0, 5)}</time>
         </span>
-        <span className="pr-invoice-project">{salesChannel}</span>
-        <span className="pr-invoice-client">{client || "—"}</span>
-        <span className="pr-invoice-status">{orderStatus}</span>
-        {procurement && (
-          <span className="pr-invoice-need">
-            {retry ? "Нужна дозакупка" : `Ост. ${procurement.free} из ${procurement.total}`}
-          </span>
-        )}
+        <span className="pr-invoice-row">
+          <span className="pr-invoice-client">{client || "—"}</span>
+          {salesChannel && (
+            <span className="pr-invoice-project">
+              (<span>{salesChannel}</span>)
+            </span>
+          )}
+        </span>
+        <span className="pr-invoice-row">
+          <span className="pr-invoice-status">{orderStatus}</span>
+          <span className="pr-invoice-amount">{amount}</span>
+        </span>
+        <span className="pr-invoice-ordered">{ordered}</span>
       </button>
     </Tooltip>
   );
@@ -1223,7 +1244,7 @@ function PickOrder({
           disabled={!active.length}
           onClick={() => pick(active)}
         >
-          Весь доступный остаток
+          Выбрать все позиции
         </Button>
         <Button size="xs" variant="default" onClick={() => void refetch()}>
           Обновить

@@ -5,8 +5,9 @@ const path = require("node:path");
 
 const invoice = {
   id: "00000000-0000-4000-8000-000000000123",
-  number: "INV-007", channel: "#7020", project: "Shopify", date: "2026-01-03", client: "Test", status: "Заказ принят",
-  procurement: { status: "Частично распределён", total: 12, free: 9, received: 3, reserved: 0, sent: 0 },
+  number: "INV-007", channel: "#7020", project: "Shopify", date: "2026-01-03T23:15:00", client: "Test", status: "Заказ принят",
+  amount: "123.40", currency: "840", currency_name: "USD",
+  procurement: { status: "Частично распределён", total: 12, free: 6, received: 3, reserved: 1, sent: 2 },
 };
 const [a, b, c, other] = ["AAA", "BBB", "CCC", "DDD"].map((name, i) => ({ code: "0" + i, name }));
 const vendors = [[a, c], [b], [], null, [other]].map((product_types, i) => ({
@@ -76,6 +77,10 @@ async function run() {
               ...invoice, status, id: "test-" + i, number: "00НФ-" + String(100000 - i).padStart(6, "0"),
               project: i === 0 ? "" : "Korean.parts",
               channel: i % 4 === 0 ? "" : "#" + (1001 + i), client: "Test buyer " + i,
+              ...(i === 2 ? {
+                client: "Very long customer name ".repeat(3), channel: "EXT-123456789012345",
+                amount: "125000.00", currency: "KRW", currency_name: "", procurement: null,
+              } : {}),
             }))]
           : [{ ...invoice, status, number: "INV-007-2" }] });
       }
@@ -130,22 +135,32 @@ async function run() {
     assert.ok(!("date_from" in searches.at(-1)) && !("date_to" in searches.at(-1)));
     assert.match(await list.locator("button").first().getAttribute("aria-label"), /Нужна дозакупка/);
     const retryCard = list.locator("button[data-reorder]");
-    assert.equal(await retryCard.locator(".pr-invoice-project").innerText(), "Shopify");
-    assert.equal(await retryCard.locator(".pr-invoice-meta span").innerText(), "#7020");
-    assert.equal(await retryCard.locator(".pr-invoice-status").innerText(), "Ждем товары");
-    assert.equal(await retryCard.locator(".pr-invoice-need").innerText(), "Нужна дозакупка");
-    assert.equal(await regular.locator(".pr-invoice-project").innerText(), "Канал не указан");
-    assert.equal(await regular.locator(".pr-invoice-need").innerText(), "Ост. 9 из 12");
+    const rows = retryCard.locator(".pr-invoice-row");
+    assert.deepEqual(await rows.nth(0).locator(":scope > *").allTextContents(), ["INV-007", "(#7020)", "03.01"]);
+    assert.deepEqual(await rows.nth(1).locator(":scope > *").allTextContents(), ["Test", "(Shopify)"]);
+    assert.deepEqual(await rows.nth(2).locator(":scope > *").allTextContents(), ["Ждем товары", "123,40 USD"]);
+    assert.equal(await retryCard.locator(".pr-invoice-ordered").innerText(), "Заказано 3 из 4");
+    assert.equal(await regular.locator(".pr-invoice-project").count(), 0);
+    assert.match(await regular.getAttribute("aria-label"), /Канал не указан/);
+    assert.equal(await regular.locator(".pr-invoice-channel").count(), 0);
+    assert.equal(await regular.locator(".pr-invoice-ordered").innerText(), "Заказано 5 из 12");
+    const longCard = list.getByRole("button", { name: /EXT-123456789012345/ });
+    assert.match(await longCard.getAttribute("aria-label"), /125\s000,00 KRW/);
+    assert.equal(await longCard.locator(".pr-invoice-ordered").innerText(), "Заказано —");
     const picker = page.locator(".pr-picker");
     for (const width of [2048, 1920, 1440, 1280, 768, 390]) {
       await page.setViewportSize({ width, height: 980 });
       const grid = await list.evaluate(el => {
         const cards = [...el.querySelectorAll("button")];
         const rows = new Set(cards.map(card => card.offsetTop));
-        const fields = el.querySelectorAll(".pr-invoice-project, .pr-invoice-status, .pr-invoice-need");
+        const fourLines = cards.every(card => {
+          const lines = [...card.children];
+          return lines.length === 4 && new Set(lines.map(line => line.offsetTop)).size === 4 &&
+            lines.every(line => line.clientHeight > 0 && line.getBoundingClientRect().right <= card.getBoundingClientRect().right);
+        });
         return [cards.length, rows.size, el.scrollWidth <= el.clientWidth,
           cards.filter(card => card.offsetTop === cards[0].offsetTop).length,
-          [...fields].every(field => field.clientHeight > 0 && field.scrollWidth <= field.clientWidth)];
+          fourLines];
       });
       assert.equal(grid[0], 16);
       assert.equal(grid[2], true);
@@ -154,6 +169,10 @@ async function run() {
         assert.equal(grid[3], 8);
       }
       assert.equal(grid[4], true);
+      const standard = list.locator("button").nth(2);
+      assert.ok(await standard.locator(".pr-invoice-meta b, .pr-invoice-channel > span, time, .pr-invoice-amount").evaluateAll(
+        fields => fields.length === 4 && fields.every(field => field.scrollWidth <= field.clientWidth),
+      ), `Numbers, date and amount must fit at ${width}px`);
       assert.ok(await picker.evaluate(el => el.scrollWidth <= el.clientWidth));
     }
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -205,7 +224,7 @@ async function run() {
     await list.getByRole("button", { name: /Частично получен/ }).waitFor();
     assert.equal(searches.at(-1).q, "007");
     await filter.selectOption("");
-    await list.getByRole("button", { name: /· Все,/ }).waitFor();
+    await list.getByRole("button", { name: /Все · 123,40 USD/ }).waitFor();
     assert.equal(searches.at(-1).status, "all");
     assert.equal(searches.at(-1).date_to, "2026-01-03");
     assert.equal(searches.at(-1).date_from, "2026-01-03");
@@ -226,7 +245,7 @@ async function run() {
     await visible("PART-AAA");
     await visible("PART-CCC");
     assert.equal(await text("PART-BBB").count(), 0);
-    await text("Весь доступный остаток").click();
+    await text("Выбрать все позиции").click();
     await visible("Выбрано · 2");
     const supplier = page.locator(".pr-fields select").first();
     await text("Далее").click();
@@ -239,7 +258,7 @@ async function run() {
     await visible("PART-BBB");
     await visible("Выбрано · 0");
     assert.equal(await text("PART-AAA").count(), 0);
-    await text("Весь доступный остаток").click();
+    await text("Выбрать все позиции").click();
     await text("Сохранить черновик").click();
     await visible("Проверка сохранения");
     assert.equal(saves[0].supplier_id, 2);
@@ -262,7 +281,7 @@ async function run() {
     await list.getByText(/INV-007-1/).waitFor();
     assert.equal(await text("PART-BBB").count(), 0);
     assert.ok(!picks.includes(3) && !picks.includes(4));
-    await text("Весь доступный остаток").click();
+    await text("Выбрать все позиции").click();
     await filter.selectOption("Частично получен");
     await visible("Выбрано · 1");
     await text("Сохранить черновик").click();
