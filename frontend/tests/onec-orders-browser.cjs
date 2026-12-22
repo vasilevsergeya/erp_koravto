@@ -92,6 +92,7 @@ async function run() {
         }
         if (p.endsWith("/documents")) return send(fedexDocs);
         return send({ ...sample, carrier: "EMS Premium", carrier_mismatch: true,
+          packaging: fedexDocs.length ? undefined : {code: "FEDEX_PAK", name: "FedEx Pak", sizes: "30,48 × 39,37 см"},
           manual_invoice: fedexDocs.length ? {signature: true, letterhead: true} : null,
           current_tracking: fedexDocs[0]?.tracking || "",
           valuation: nonDollar([1000]),
@@ -103,7 +104,8 @@ async function run() {
           product_ids: [{mpid: "PART-1_MOBS", nspid: "PART-1", spid: "NO"}],
           sender: {name: "Test Sender", city: "Seoul", registration: "TEST-REG", phone: "123456789"}, blocked: [],
           parcel: { recipient: {...recipient, phone:"1234567", email:"test@example.invalid"},
-            gross: 120, country: fedexDocs.length ? "DZ" : "AU", length: 10, width: 10, height: 10,
+            gross: 120, country: fedexDocs.length ? "DZ" : "AU",
+            ...(fedexDocs.length ? {length: 10, width: 10, height: 10} : {length: 0, width: 0, height: 0}),
             items: [{...lines[0], description: "GASKET & CAP & SEAL", hs: "", cents: 0}], tax_id: "" } });
       }
       if (p.startsWith("/api/ems/")) {
@@ -238,6 +240,8 @@ async function run() {
     await button("Сформировать FedEx").click();
     const fedexRegister = button("Оформить FedEx с трек-номером");
     await fedexRegister.waitFor();
+    await page.getByText("FedEx Pak · из 1С", {exact: true}).waitFor();
+    await page.getByText(/по справочнику FedEx · 30,48/).waitFor();
     await page.getByText(/В 1С указан перевозчик «EMS Premium». Вы оформляете FedEx/).waitFor();
     await page.getByText(/Посылка легче на 30 г/).waitFor();
     assert.ok(await fedexRegister.isDisabled());
@@ -261,6 +265,13 @@ async function run() {
       assert.ok(await control.isDisabled());
       await description.fill("GASKET & CAP & SEAL");
       assert.ok(await control.isEnabled());
+      if (!i) {
+        const side = page.getByLabel("Длина, см", {exact: true});
+        await side.fill("12");
+        assert.ok(await control.isDisabled());
+        await side.fill("");
+        assert.ok(await control.isEnabled());
+      }
       await firstWeight.fill("");
       assert.ok(await control.isDisabled());
       await firstWeight.fill("111");
@@ -304,6 +315,8 @@ async function run() {
       await page.locator('a[href="/api/fedex/documents/fed-' + (i+1) + '/label.pdf"]').waitFor();
       await page.locator('a[href="/api/fedex/documents/fed-' + (i+1) + '/invoice.pdf"]').waitFor();
       const sent = fedexRequests[i];
+      assert.equal(sent.parcel.length, i ? 10 : 0);
+      assert.equal(sent.packaging, undefined);
       assert.equal(sent.parcel.gross, 120);
       assert.equal(sent.parcel.items[0].grams, i ? 120 : 115);
       assert.equal(sent.amount_mode, i ? "already_usd" : "convert");

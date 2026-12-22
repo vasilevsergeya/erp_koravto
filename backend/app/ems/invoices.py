@@ -67,9 +67,10 @@ class Invoice(Input):
     shipping: Decimal | None = None
     country: str
     weight_kg: Decimal | None = None
-    length: int
-    width: int
-    height: int
+    fedex_package_type: str = ""
+    length: int = 0
+    width: int = 0
+    height: int = 0
     recipient: Address
     items: list[Row] = Field(max_length=100)
 

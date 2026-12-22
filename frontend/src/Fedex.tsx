@@ -15,7 +15,10 @@ type Parcel = {
   country: string; recipient: Address; tax_id: string; items: Line[];
   length: number; width: number; height: number; gross: number;
 };
+export type FedexPackaging = { code: string; name: string; sizes: string };
+const hasMeasurements = (p: Parcel) => !!(p.length || p.width || p.height);
 type Order = {
+  packaging?: FedexPackaging;
   invoice_number: string; invoice_date: string;
   product_ids: { mpid: string; nspid: string; spid: string }[];
   valuation?: Valuation;
@@ -68,6 +71,8 @@ function Confirm({ order, parcel, previous, close, issue, amountMode }: {
     <Stack gap="md">
       <Text size="sm">Заказ {order.channel || order.number} · {parcel.recipient.name} · {countryText(parcel.country)}
         <br />1 место · {parcel.gross} г · {parcel.items.length} поз. · {usd(parcel.items.reduce((v, i) => v + i.cents, 0))}
+        {order.packaging && <><br />Упаковка · {hasMeasurements(parcel)
+          ? `Своя, ${parcel.length} × ${parcel.width} × ${parcel.height} см` : order.packaging.name}</>}
       </Text>
       <Text size="sm">Инвойс <b>{order.invoice_number}</b> · {order.invoice_date} (Корея)
         {duties && <> · Incoterms <b>{duties}</b></>}
@@ -156,6 +161,7 @@ export function Fedex({ id }: { id: string }) {
   const o = order.data;
   const edits = revision === o?.revision ? changes : undefined;
   const p = edits?.parcel ?? o?.parcel;
+  const partial = !!(o?.packaging && p && hasMeasurements(p) && !(p.length && p.width && p.height));
   const busy = action.isPending || order.isFetching || history.isFetching;
   const update = (patch: Partial<Parcel>, amountMode = edits?.amountMode) => {
     if (!o || !p) return;
@@ -231,6 +237,12 @@ export function Fedex({ id }: { id: string }) {
           {p.country === "GB" && " · Contains Royal Mail data © Royal Mail copyright and database right 2022."}
         </small>}
         <h3>Посылка</h3>
+        {o.packaging && <Alert color={partial ? "orange" : "blue"} mb="xs" title={o.packaging.name + " · из 1С"}>
+          {partial ? "Заполните все три размера своей упаковки или очистите поля для " + o.packaging.name + "."
+            : hasMeasurements(p) ? "В FedEx передадим вашу упаковку с указанными размерами."
+              : "В FedEx передадим тип упаковки. Размеры нужны только для своей упаковки."}
+          <Text size="xs" mt={4}>Внутренние размеры по справочнику FedEx · {o.packaging.sizes}</Text>
+        </Alert>}
         <div className="ems-grid">
           <TextInput label="Общий вес из 1С, г" size="xs" value={p.gross} readOnly />
           {([["length", "Длина"], ["width", "Ширина"], ["height", "Высота"]] as const).map(([key, title]) =>
@@ -250,7 +262,7 @@ export function Fedex({ id }: { id: string }) {
         {previous && (previous.state === "saving" || previous.onec_sync === "pending") &&
           <p>Перевыпуск будет доступен после сохранения PDF в S3 и завершения записи трека в 1С.</p>}
         <Button color="violet" leftSection={<PackageCheck size={16} />}
-          disabled={busy || !history.isSuccess || !order.isSuccess || waiting || !!o.blocked.length ||
+          disabled={busy || partial || !history.isSuccess || !order.isSuccess || waiting || !!o.blocked.length ||
             (!!o.valuation && !edits?.amountMode) ||
             previous?.state === "saving" || previous?.onec_sync === "pending" || checkGoods(p.items, p.gross).itemsBlocked}
           onClick={() => setConfirm(true)}>

@@ -13,6 +13,7 @@ from pydantic import Field, field_validator
 from app.ems import valuation
 from app.ems.parcel import Address, Exporter, Input, Line, Parcel, Sender, check, goods_errors
 from app.ems.valuation import Mode
+from app.fedex.packaging import FedexPackaging
 
 SERVICES = {
     "FEDEX_INTERNATIONAL_PRIORITY": "FedEx International Priority",
@@ -120,8 +121,8 @@ def street_lines(value):
     return textwrap.wrap(value, width=35, break_long_words=False, break_on_hyphens=False)
 
 
-def errors(p: Parcel, sender: Sender):
-    problems = goods_errors(p, "FedEx")
+def errors(p: Parcel, sender: Sender, *, packaging: FedexPackaging | None = None):
+    problems = goods_errors(p, "FedEx", require_dimensions=packaging is None)
     if p.country not in countries_by_alpha2 or p.country == "KR":
         problems.append("Проверьте страну международной доставки.")
     for title, a in (("Отправитель", sender), ("Получатель", p.recipient)):
@@ -185,7 +186,7 @@ def commodity(line, ids, eu_pid):
 
 
 def shipment(p: Parcel, sender: Exporter, options: Issue, reference, invoice_no, stamp, product_ids,
-             *, shipping_cents: int | None = None):
+             *, shipping_cents: int | None = None, packaging: FedexPackaging | None = None):
     if options.include_shipping != (shipping_cents is not None):
         raise ValueError("Проверьте стоимость доставки для инвойса.")
     recipient = party(p.recipient, p.country)
@@ -204,7 +205,7 @@ def shipment(p: Parcel, sender: Exporter, options: Issue, reference, invoice_no,
         )
     request = {
         "shipper": shipper, "recipients": [recipient],
-        "serviceType": options.service, "packagingType": "YOUR_PACKAGING",
+        "serviceType": options.service, "packagingType": packaging.code if packaging else "YOUR_PACKAGING",
         "shipDateStamp": stamp,
         "shippingChargesPayment": {"paymentType": "SENDER"},
         "labelSpecification": {"imageType": "PDF", "labelStockType": "PAPER_4X6",
@@ -213,7 +214,6 @@ def shipment(p: Parcel, sender: Exporter, options: Issue, reference, invoice_no,
         "requestedPackageLineItems": [{
             "sequenceNumber": 1, "groupPackageCount": 1,
             "weight": {"units": "KG", "value": p.gross / 1000},
-            "dimensions": {"units": "CM", "length": p.length, "width": p.width, "height": p.height},
             "customerReferences": [{"customerReferenceType": "CUSTOMER_REFERENCE", "value": reference}],
         }],
         "customsClearanceDetail": {
@@ -228,6 +228,10 @@ def shipment(p: Parcel, sender: Exporter, options: Issue, reference, invoice_no,
             "totalCustomsValue": {"amount": p.total / 100, "currency": "USD"},
         },
     }
+    if not packaging:
+        request["requestedPackageLineItems"][0]["dimensions"] = {
+            "units": "CM", "length": p.length, "width": p.width, "height": p.height,
+        }
     if shipping_cents is not None:
         # Freight is a separate invoice charge. totalCustomsValue sums commodities only.
         request["customsClearanceDetail"]["commercialInvoice"]["freightCharge"] = {

@@ -189,9 +189,11 @@ def errors(p: Parcel, sender: Sender, *, pending_amounts: bool = False) -> list[
     return problems + goods_errors(p, "EMS", pending_amounts=pending_amounts)
 
 
-def goods_errors(p: Parcel, carrier: str, *, pending_amounts: bool = False) -> list[str]:
+def goods_errors(
+    p: Parcel, carrier: str, *, pending_amounts: bool = False, require_dimensions: bool = True,
+) -> list[str]:
     problems = []
-    if not all([p.length, p.width, p.height]):
+    if require_dimensions and not all([p.length, p.width, p.height]):
         problems.append("Размеры коробки в см")
     if not p.gross:
         problems.append("В 1С не указан полный вес посылки")

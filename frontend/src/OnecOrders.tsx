@@ -7,7 +7,7 @@ import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, Calculator, ChevronRight, L
 import { api, type Conversation } from "./api";
 import { ChannelLink } from "./CustomerMarks";
 import type { DialogOrder } from "./OneCCustomerDetails";
-import { Fedex } from "./Fedex";
+import { Fedex, type FedexPackaging } from "./Fedex";
 import { Ems } from "./Ems";
 import { EmsFee, type PostalFee } from "./EmsFee";
 import { PurchaseStatus, type PurchaseProgress } from "./ProcurementProgress";
@@ -109,6 +109,7 @@ type Detail = Order & {
   length: string;
   width: string;
   height: string;
+  fedex_packaging?: FedexPackaging | null;
   company: string;
   recipient: {
     name: string;
@@ -299,7 +300,12 @@ function OrderDetails({ order: o, onEms, onFedex }: {
                 ? "Требуется сверка" : "Ожидает подтверждения"}</dd></>}
             <dt>Страна</dt><dd>{country(o)}</dd>
             <dt>Вес, кг</dt><dd>{measure(o.weight_kg)}</dd>
-            <dt>Д × Ш × В, см</dt><dd>{[o.length, o.width, o.height].map(measure).join(" × ")}</dd>
+            {o.fedex_packaging ? <>
+              <dt>Упаковка FedEx</dt><dd>{o.fedex_packaging.name} · из 1С
+                <small>Внутренние размеры по справочнику FedEx · {o.fedex_packaging.sizes}</small></dd>
+            </> : <>
+              <dt>Д × Ш × В, см</dt><dd>{[o.length, o.width, o.height].map(measure).join(" × ")}</dd>
+            </>}
           </dl>
         </section>
       </div>

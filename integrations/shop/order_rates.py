@@ -147,18 +147,23 @@ def fedex(parcel, cfg, partner):
         to["stateOrProvinceCode"] = region
     origin = shipping.Address.model_validate_json(cfg["origin_json"]).fedex()
     origin.pop("streetLines", None)
-    dimensions = dict(zip(("length", "width", "height"),
-                          (int(Decimal(n).to_integral_value(rounding=ROUND_CEILING))
-                           for n in parcel["cm"]), strict=True))
+    packaging = parcel.get("fedex_package_type", "YOUR_PACKAGING")
     weight = {"units": "KG", "value": float(parcel["kg"])}
+    package = {"groupPackageCount": 1, "weight": weight}
+    if packaging == "YOUR_PACKAGING":
+        sides = [int(Decimal(n).to_integral_value(rounding=ROUND_CEILING)) for n in parcel["cm"]]
+        if len(sides) != 3 or min(sides) <= 0:
+            return issue("FedEx", "Укажите три размера посылки в 1С.")
+        package["dimensions"] = dict(units="CM", length=sides[0], width=sides[1], height=sides[2])
+    elif packaging not in {"FEDEX_BOX", "FEDEX_PAK", "FEDEX_TUBE"} or "cm" in parcel:
+        return issue("FedEx", "Проверьте тип упаковки и размеры в 1С.")
     shipment = {
         "shipper": {"address": origin}, "recipient": {"address": to},
         "shipDateStamp": datetime.now(KST).date().isoformat(),
-        "pickupType": cfg["pickup_type"], "packagingType": "YOUR_PACKAGING",
+        "pickupType": cfg["pickup_type"], "packagingType": packaging,
         "rateRequestType": ["ACCOUNT", "PREFERRED"], "preferredCurrency": "USD",
         "totalPackageCount": 1,
-        "requestedPackageLineItems": [{"groupPackageCount": 1, "weight": weight,
-                                       "dimensions": {**dimensions, "units": "CM"}}],
+        "requestedPackageLineItems": [package],
     }
     # A transport-only quote does not need a customs value. Never attach a
     # currency to an amount whose denomination has not been confirmed.
@@ -207,11 +212,12 @@ def fedex(parcel, cfg, partner):
 
 def estimate(parcel, settings):
     partner = settings["partner"]
-    jobs = [
-        ("FedEx", pool.submit(fedex, parcel, settings["shipping"], partner)),
-        ("EMS", pool.submit(ems, parcel, False)),
-        ("EMS Premium", pool.submit(ems, parcel, True)),
-    ]
+    jobs = [("FedEx", pool.submit(fedex, parcel, settings["shipping"], partner))]
+    if "cm" in parcel:
+        jobs.extend([
+            ("EMS", pool.submit(ems, parcel, False)),
+            ("EMS Premium", pool.submit(ems, parcel, True)),
+        ])
     rows = []
     for name, job in jobs:
         try:
@@ -220,6 +226,9 @@ def estimate(parcel, settings):
             # One provider outage must not invalidate another provider's prices.
             logging.getLogger(__name__).warning("%s rate error: %s", name, type(exc).__name__)
             rows.extend(issue(name, "Не удалось получить тариф. Повторите расчёт."))
+    if "cm" not in parcel:
+        for name in ("EMS", "EMS Premium"):
+            rows.extend(issue(name, "Для расчёта укажите длину, ширину и высоту в 1С."))
     if partner["currency"] == "USD":
         fx = Decimal(str(partner["exchange_rate"]))
         for row in rows:

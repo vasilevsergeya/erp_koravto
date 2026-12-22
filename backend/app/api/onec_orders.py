@@ -9,7 +9,7 @@ from uuid import UUID
 import httpx
 from cryptography.exceptions import InvalidTag
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, computed_field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -20,6 +20,7 @@ from app.ems.hs_codes import rejected_hs, rejected_lines
 from app.ems.money import amounts
 from app.ems.tracking import confirmed_track
 from app.fedex.model import FedexDocument
+from app.fedex.packaging import FedexPackaging, standard_packaging
 from app.integrations.onec import OneCError, customer_endpoint
 from app.models import EmsDocument
 from app.services.onec_customers import connection_settings
@@ -133,9 +134,10 @@ class Detail(Summary):
     carrier: str
     tracking: str = Field(...)
     weight_kg: Decimal | None
-    length: Decimal
-    width: Decimal
-    height: Decimal
+    fedex_package_type: str = ""
+    length: Decimal = Decimal(0)
+    width: Decimal = Decimal(0)
+    height: Decimal = Decimal(0)
     company: str
     recipient: Recipient
     items: list[Item]
@@ -146,6 +148,11 @@ class Detail(Summary):
     refunded: Decimal
     comment: str
     client_comment: str
+
+    @computed_field
+    @property
+    def fedex_packaging(self) -> FedexPackaging | None:
+        return standard_packaging(self.fedex_package_type, self.length, self.width, self.height)
 
 
 def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
@@ -404,9 +411,11 @@ def delivery(order_id: UUID, db: DB) -> DeliveryEstimate:
     if order.weight_kg is None or order.weight_kg <= 0:
         missing.append("вес посылки, кг")
     dimensions = (order.length, order.width, order.height)
-    for value, label in zip(dimensions, ("длина", "ширина", "высота"), strict=True):
-        if value <= 0:
-            missing.append(f"{label}, см")
+    packaging = order.fedex_packaging
+    if not packaging:
+        for value, label in zip(dimensions, ("длина", "ширина", "высота"), strict=True):
+            if value <= 0:
+                missing.append(f"{label}, см")
     result = DeliveryEstimate(order=order, missing=missing, options=[])
     if missing:
         return result
@@ -424,7 +433,7 @@ def delivery(order_id: UUID, db: DB) -> DeliveryEstimate:
         "postal": recipient.postal.strip(),
         "region": recipient.region.strip(),
         "kg": str(order.weight_kg),
-        "cm": [str(d) for d in dimensions],
+        **({"fedex_package_type": packaging.code} if packaging else {"cm": [str(d) for d in dimensions]}),
         "quantity": int(quantity) if all(
             item.qty > 0 and item.qty == int(item.qty) for item in order.items
         ) else 0,

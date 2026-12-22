@@ -113,3 +113,22 @@ class OrderRates(unittest.TestCase):
         quick = post.call_args.kwargs["json"]["requestedShipment"]
         self.assertNotIn("customsClearanceDetail", quick)
         self.assertEqual(quick["requestedPackageLineItems"], shipment["requestedPackageLineItems"])
+        self.assertEqual(shipment["packagingType"], "YOUR_PACKAGING")
+        self.assertEqual(shipment["requestedPackageLineItems"][0]["dimensions"],
+                         dict(length=20, width=15, height=10, units="CM"))
+
+        for code in ("FEDEX_BOX", "FEDEX_PAK", "FEDEX_TUBE"):
+            post.reset_mock()
+            parcel = dict(PARCEL, fedex_package_type=code)
+            del parcel["cm"]
+            with patch.object(rates, "ems") as ems:
+                options = rates.estimate(parcel, dict(CFG, shipping=cfg))
+                ems.assert_not_called()
+            self.assertEqual(options[:2], rows)
+            self.assertEqual([o["name"] for o in options[2:] if o["error"]], ["EMS", "EMS Premium"])
+            post.assert_called_once()
+            standard = post.call_args.kwargs["json"]["requestedShipment"]
+            self.assertEqual(standard["packagingType"], code)
+            package, = standard["requestedPackageLineItems"]
+            self.assertNotIn("dimensions", package)
+            self.assertEqual(package["weight"], {"units": "KG", "value": 1.25})

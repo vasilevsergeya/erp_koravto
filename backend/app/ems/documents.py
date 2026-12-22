@@ -42,6 +42,7 @@ def render(
     label_only: bool = False,
     label_format: LabelFormat = "a4",
     fedex_terms: str = "",
+    fedex_packaging: str = "",
     fedex_purpose: str = "",
     fedex_products: list[dict[str, str]] | None = None,
     invoice_date: str = "",
@@ -91,6 +92,7 @@ def render(
         if p.length and p.width and p.height
         else "PENDING"
     )
+    package_info = f"Packaging   {fedex_packaging}" if fedex_terms and fedex_packaging else f"Dimensions   {dimensions}"
 
     def box(x, y, width, height, stroke=RULE, fill=None):
         c.setStrokeColor(HexColor(stroke))
@@ -338,7 +340,7 @@ def render(
         label(
             0,
             end + 23,
-            f"Gross weight   {gross}       /       Dimensions   {dimensions}       /       Packages   1",
+            f"Gross weight   {gross}       /       {package_info}       /       Packages   1",
             10,
             True,
         )

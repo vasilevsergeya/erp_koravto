@@ -341,6 +341,28 @@ def test_quote_requires_order_access_and_matching_id(client):
         provider.assert_not_called()
 
 
+@pytest.mark.parametrize("code", ["FEDEX_BOX", "FEDEX_PAK", "FEDEX_TUBE", "FedEx Pak"])
+def test_quote_with_standard_1c_packaging(client, code):
+    order = detail() | dict(fedex_package_type=code, weight_kg="1.25")
+    order["items"] = [dict(order["items"][0], qty=1)]
+    with patch.object(orders, "fetch", return_value=order), patch(
+        "app.shop.orders.provider", return_value=[{"name": "FedEx", "amount": "35", "currency": "USD"}]
+    ) as provider:
+        path = f"{url}/{order['id']}/delivery"
+        result = client.post(path, json={"fedex_package_type": "INJECTED"}).json()
+        expected = code.upper().replace(" ", "_")
+        assert not result["missing"] and result["order"]["fedex_packaging"]["code"] == expected
+        parcel = provider.call_args.args[1]
+        assert parcel["fedex_package_type"] == expected and "cm" not in parcel
+        order["length"] = 20
+        assert client.post(path).json()["missing"] == ["ширина, см", "высота, см"]
+        assert provider.call_count == 1
+        order.update(width=15, height=10)
+        assert client.post(path).json()["order"]["fedex_packaging"] is None
+        parcel = provider.call_args.args[1]
+        assert parcel["cm"] == ["20", "15", "10"] and "fedex_package_type" not in parcel
+
+
 def test_quote_rereads_header_after_missing_values_and_sends_only_totals(client):
     order = detail()
     order["country"] = ""

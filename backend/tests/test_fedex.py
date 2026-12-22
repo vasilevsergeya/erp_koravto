@@ -82,7 +82,7 @@ def case(monkeypatch):
     app.dependency_overrides[current_user] = lambda: user
     sender, p = ems.example()
     inv = SimpleNamespace(number="00НФ-001234", date="2026-11-30", channel="TEST", tracking="",
-                          carrier="FedEx", currency="840", closed=False, returns=False,
+                          carrier="FedEx", currency="840", closed=False, returns=False, fedex_package_type="",
                           shipping=Decimal("8.15"), amount=Decimal("50.25"),
                           items=[SimpleNamespace(part=i.part, amount=Decimal(i.cents) / 100,
                                                  kind="000000001", kind_name="MOBS")
@@ -109,6 +109,65 @@ def case(monkeypatch):
                     duties="DDP", invoice="ETD", confirm=True)
     return SimpleNamespace(client=client, url=url + "/documents", user=user, body=body, inv=inv,
                            provider=provider, write=write, storage=storage, session=session, parcel=p)
+
+
+@pytest.mark.parametrize("code,label", [
+    ("FEDEX_BOX", "FedEx Box"), ("FEDEX_PAK", "FedEx Pak"), ("FEDEX_TUBE", "FedEx Tube"),
+])
+@pytest.mark.parametrize("mode", ["ETD", "MANUAL"])
+def test_fedex_packaging_without_dimensions(case, code, label, mode):
+    case.inv.fedex_package_type = code
+    case.parcel.length = case.parcel.width = case.parcel.height = 0
+    info = case.client.get(case.url.removesuffix("/documents")).json()
+    assert info["packaging"]["name"] == label and "см" in info["packaging"]["sizes"]
+    with patch.object(Canvas, "drawString", autospec=True) as draw:
+        result = case.client.post(case.url, json=case.body() | {"invoice": mode}).json()
+        assert result["state"] == "ready" and result["has_invoice"]
+        if mode == "MANUAL":
+            assert any("Packaging   " + label in call.args[3] for call in draw.call_args_list)
+    req = case.provider.call_args.args[1]["shipment"]
+    assert req["packagingType"] == code
+    line, = req["requestedPackageLineItems"]
+    assert line["weight"]["value"] == .99 and "dimensions" not in line
+    with case.session() as db:
+        doc = db.get(FedexDocument, result["id"])
+        assert api.decrypt(doc.snapshot, doc.id)["packaging_type"] == code
+
+
+@pytest.mark.parametrize("code", ["", "OTHER", "YOUR_PACKAGING", "FEDEX_SMALL_BOX"])
+def test_no_fedex_fallback_for_other_codes(case, code):
+    case.inv.fedex_package_type = code
+    case.parcel.length = case.parcel.width = case.parcel.height = 0
+    assert case.client.post(case.url, json=case.body()).status_code == 422
+    assert case.client.post(case.url, json=case.body() | {"packaging": "FEDEX_PAK"}).status_code == 422
+    case.provider.assert_not_called()
+
+
+def test_1c_packaging_changed_or_measurements_incomplete(case):
+    case.inv.fedex_package_type = "FEDEX_PAK"
+    case.parcel.length = case.parcel.width = case.parcel.height = 0
+    stale = case.body()
+    case.inv.fedex_package_type = "FEDEX_TUBE"
+    assert case.client.post(case.url, json=stale).status_code == 409
+    edited = case.body()
+    edited["parcel"]["length"] = 20
+    assert case.client.post(case.url, json=edited).status_code == 422
+    case.provider.assert_not_called()
+    edited["parcel"].update(width=15, height=10)
+    assert case.client.post(case.url, json=edited).json()["state"] == "ready"
+    req = case.provider.call_args.args[1]["shipment"]
+    assert req["packagingType"] == "YOUR_PACKAGING"
+    assert req["requestedPackageLineItems"][0]["dimensions"] == dict(units="CM", length=20, width=15, height=10)
+
+
+def test_1c_dimensions_take_priority(case):
+    case.inv.fedex_package_type = "FEDEX_BOX"
+    body = case.body()
+    assert case.client.post(case.url, json=body).json()["state"] == "ready"
+    req = case.provider.call_args.args[1]["shipment"]
+    assert req["packagingType"] == "YOUR_PACKAGING"
+    for key in ("length", "width", "height"):
+        assert req["requestedPackageLineItems"][0]["dimensions"][key] == body["parcel"][key] > 0
 
 
 @pytest.mark.parametrize("gross", [799, 800, 990])

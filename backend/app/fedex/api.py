@@ -18,6 +18,7 @@ from app.ems import invoices, regions, valuation
 from app.ems.api import DEMO, bucket, exporter, order_reference, signature
 from app.ems.documents import render
 from app.fedex.model import FedexDocument as Doc
+from app.fedex.packaging import standard_packaging
 from app.fedex.shipment import (
     SERVICES,
     SHIPMENT_PURPOSES,
@@ -64,6 +65,8 @@ def source(db, ident):
                   current_tracking=inv.tracking.strip(), sender=sender, blocked=blocked,
                   parcel=p.model_dump(include=set(Package.model_fields)))
     result["invoice_totals"] = valuation.invoice_totals(inv, amounts, p)
+    if packaging := standard_packaging(inv.fedex_package_type, p.length, p.width, p.height):
+        result["packaging"] = packaging
     result["shipment_purposes"] = SHIPMENT_PURPOSES
     if amounts:
         result["valuation"] = amounts
@@ -145,7 +148,10 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     invoices.check_lines(p, original)
     shipping_cents = valuation.checked_shipping(info, body.amount_mode, p) if body.include_shipping else None
     sender = info["sender"]
-    problems = info["blocked"] + errors(p, sender)
+    # A complete manual measurement overrides the catalog. A partial one
+    # must pass the same checks as any other custom package.
+    packaging = None if p.length or p.width or p.height else info.get("packaging")
+    problems = info["blocked"] + errors(p, sender, packaging=packaging)
     if body.incoterms == "DAP" and not p.recipient.email:
         problems.append("Для DAP укажите email получателя для оплаты пошлин.")
     if problems:
@@ -154,7 +160,8 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     ref = order_reference(doc_id)
     try:
         request = shipment(p, sender, body, ref, info["invoice_number"],
-                           info["invoice_date"], info["product_ids"], shipping_cents=shipping_cents)
+                           info["invoice_date"], info["product_ids"], shipping_cents=shipping_cents,
+                           packaging=packaging)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     previous_id = str(body.reissue_of or "")
@@ -174,6 +181,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         carrier_mismatch=info["carrier_mismatch"],
         invoice_number=info["invoice_number"], product_ids=info["product_ids"], incoterms=body.incoterms,
         shipment_purpose=body.shipment_purpose, sender=sender.model_dump(),
+        packaging_type=request["packagingType"],
         parcel=p.model_dump(include=set(Package.model_fields)), stamp=request["shipDateStamp"],
     )
     if body.include_shipping:
@@ -220,6 +228,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             manual = render(p, sender, ref, request["shipDateStamp"], {"tracking": track},
                             invoice_number=info["invoice_number"], fedex_products=info["product_ids"],
                             production=True, postpaid=False, fedex_terms=body.incoterms,
+                            fedex_packaging=packaging.name if packaging else "",
                             fedex_purpose=body.shipment_purpose,
                             shipping_cents=shipping_cents)
             files["invoice"] = base64.b64encode(manual).decode("ascii")
