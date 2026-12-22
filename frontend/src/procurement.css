@@ -40,6 +40,19 @@
 .pr .pr-warning {
   color: #aa490c;
 }
+.pr-answer {
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.pr-answer-summary {
+  background: #edf4fa;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.pr-answer-summary small {
+  margin-top: 4px;
+}
 .pr-card,
 .pr-foot {
   background: white;

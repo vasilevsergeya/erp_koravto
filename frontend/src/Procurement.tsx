@@ -1638,11 +1638,14 @@ function Editor({
 function useInvoiceChannels(lines: Line[]) {
   const cache = useQueryClient();
   const [channels, setChannels] = useState<Record<string, string>>({});
+  // Only restart the lookup when the invoice UUIDs change, not on every reply.
+  const invoiceIds = [...new Set(lines.map((line) => line.invoice))].join(",");
   useEffect(() => {
+    if (!invoiceIds) return;
     let active = true;
     // Saved lines only carry the 1C invoice ID and number. Two workers share
     // the queue so a large request does not open every invoice at once.
-    const pending = new Set(lines.map((line) => line.invoice)).values();
+    const pending = invoiceIds.split(",").values();
     const load = async () => {
       while (active) {
         const next = pending.next();
@@ -1670,8 +1673,85 @@ function useInvoiceChannels(lines: Line[]) {
     return () => {
       active = false;
     };
-  }, [cache, lines]);
+  }, [cache, invoiceIds]);
   return channels;
+}
+
+function AnswerFields({ line, channel }: { line: Line; channel?: string }) {
+  const [promised, setPromised] = useState(String(line.promised));
+  const [refused, setRefused] = useState(String(line.refused));
+  const [received, setReceived] = useState(String(line.received));
+  const max = line.asked - line.refused;
+  const remaining = line.asked - Number(promised) - Number(refused);
+  const canOffer = (value: string) =>
+    value !== "" && Number.isInteger(+value) && +value >= line.received && +value <= max;
+  const offer = (value: string) => {
+    setPromised(value);
+    if (canOffer(value)) setRefused(String(line.asked - Number(value)));
+  };
+  const valid = canOffer(promised) && refused !== "" && received !== "" &&
+    Number.isInteger(+refused) && +refused >= line.refused && remaining >= 0 &&
+    Number.isInteger(+received) && +received >= line.received && +received <= +promised;
+  return (
+    <>
+      <div>
+        <b>{line.part} · {line.kind}</b>
+        <small>Заказ {line.number}{channel && ` (${channel})`} · Запрошено {line.asked} шт.</small>
+      </div>
+      <div className="pr-tools">
+        <Button type="button" variant="default" size="xs" onClick={() => offer(String(max))}>
+          {line.refused ? "Поставит весь остаток" : "Поставит всё"}
+        </Button>
+        <Button type="button" variant="light" color="red" size="xs"
+          disabled={line.received === max}
+          onClick={() => offer(String(line.received))}>
+          {line.received ? "Отказ от остатка" : "Полный отказ"}
+        </Button>
+      </div>
+      <div className="pr-fields">
+        <Field label="Поставит всего, шт.">
+          <input name="promised" type="number" step={1} required autoFocus
+            min={line.received} max={max} value={promised}
+            onFocus={(e) => e.currentTarget.select()}
+            onChange={(e) => offer(e.target.value)} />
+        </Field>
+        <Field label="Отказано, шт.">
+          <input name="refused" type="number" step={1} required
+            min={line.refused} max={line.asked - Number(promised)}
+            value={refused} onChange={(e) => setRefused(e.target.value)} />
+        </Field>
+      </div>
+      <small>
+        Введите, сколько поставщик поставит с учётом уже полученного.
+        Остаток попадёт в отказ. Если по части товара ответа ещё нет, уменьшите отказ.
+      </small>
+      <Field label="Фактически получено всего, шт.">
+        <input name="received" type="number" step={1} required
+          min={line.received} max={Number(promised)}
+          value={received} onChange={(e) => setReceived(e.target.value)} />
+      </Field>
+      <div className="pr-answer-summary" aria-live="polite">
+        {valid ? (
+          <>
+            <b>Поставит {promised} из {line.asked} шт.</b>
+            {remaining > 0 && <div>Ждём ответа по {remaining} шт.</div>}
+            {+refused > line.refused && (
+              <div className="pr-warning">
+                Для дозакупки у другого поставщика освободится {+refused - line.refused} шт.
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="pr-warning" role="alert">
+            Проверьте количества. Поставщик может подтвердить от {line.received} до {max} шт.
+            Получено не может быть больше, чем он поставит.
+          </div>
+        )}
+        <small>После сохранения уменьшить отказ и приёмку нельзя.</small>
+      </div>
+      <Button type="submit" disabled={!valid}>Сохранить</Button>
+    </>
+  );
 }
 
 function DocumentView({
@@ -1687,7 +1767,7 @@ function DocumentView({
   back: () => void;
   refresh: () => Promise<void>;
 }) {
-  const [answer, setAnswer] = useState<Line>();
+  const [answer, setAnswer] = useState<(Line & { version: number })>();
   const channels = useInvoiceChannels(doc.lines);
   const { error, busy, run } = useAction();
   const path = root + "/requests/" + doc.id;
@@ -1706,7 +1786,7 @@ function DocumentView({
     void run(async () => {
       await api(path + "/" + suffix, "POST", {
         ...fields,
-        version: doc.version,
+        version: answer?.version ?? doc.version,
       });
       setAnswer(undefined);
       await refresh();
@@ -1842,7 +1922,7 @@ function DocumentView({
                       {sent && (
                         <button
                           className="pr-link"
-                          onClick={() => setAnswer(l)}
+                          onClick={() => setAnswer({ ...l, version: doc.version })}
                         >
                           Ответ / приёмка
                         </button>
@@ -1898,52 +1978,15 @@ function DocumentView({
       {answer && (
         <Modal
           opened
-          onClose={() => setAnswer(undefined)}
+          onClose={() => { if (!busy) setAnswer(undefined); }}
           title="Ответ и приёмка"
           centered
         >
-          <form className="pr" onSubmit={submit}>
-            <b>
-              {answer.number} · {answer.part} · {answer.asked} шт.
-            </b>
-            <Field label="Обещано всего, включая полученное">
-              <input
-                name="promised"
-                type="number"
-                required
-                min={answer.received}
-                max={answer.asked - answer.refused}
-                defaultValue={answer.promised}
-              />
-            </Field>
-            <Field label="Отказано">
-              <input
-                name="refused"
-                type="number"
-                required
-                min={answer.refused}
-                max={answer.asked}
-                defaultValue={answer.refused}
-              />
-            </Field>
-            <Field label="Фактически получено всего">
-              <input
-                name="received"
-                type="number"
-                required
-                min={answer.received}
-                max={answer.asked}
-                defaultValue={answer.received}
-              />
-            </Field>
-            <small>
-              Проведённые приёмки и отказы нельзя уменьшать. Отказ освободит
-              количество для другого поставщика.
-            </small>
+          <form onSubmit={submit}>
+            <fieldset className="pr pr-answer" disabled={busy}>
+              <AnswerFields line={answer} channel={channels[answer.invoice]} />
+            </fieldset>
             <Notice error={error} />
-            <Button type="submit" loading={busy}>
-              Сохранить
-            </Button>
           </form>
         </Modal>
       )}

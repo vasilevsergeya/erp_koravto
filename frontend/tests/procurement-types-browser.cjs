@@ -46,7 +46,7 @@ async function run() {
         if (request.method() === "GET") return send([]);
         saves.push(request.postDataJSON());
         if (saves.length === 1) return send({ detail: "Проверка сохранения" }, 409);
-        const line = { ...item(a), id: 1, asked: 3, promised: 0, refused: 0, received: 0 };
+        const line = { ...item(a), id: 1, asked: 10, promised: 0, refused: 0, received: 0 };
         doc = { ...saves.at(-1), id: 8, version: 1, stage: "draft",
           lines: [line,
             { ...line, id: 2, invoice: "legacy", number: "INV-008" },
@@ -63,6 +63,15 @@ async function run() {
         return send({ id, channel: id === "legacy" ? " #8888 " : "" });
       }
       if (p === "/api/procurement/requests/8") return send(doc);
+      if (p.startsWith("/api/procurement/requests/8/lines/")) {
+        const id = Number(p.split("/").pop());
+        const { version, ...body } = request.postDataJSON();
+        actions.push({ id, version, ...body });
+        if (doc.stage !== "sent" || doc.version !== version) return send({ detail: "Conflict" }, 409);
+        Object.assign(doc.lines.find(l => l.id === id), body);
+        doc.version++;
+        return send({ id: 8 });
+      }
       if (p === "/api/procurement/requests/8/sent" || p === "/api/procurement/requests/8/sync") {
         actions.push(p.split("/").pop());
         doc.stage = "sent";
@@ -310,11 +319,62 @@ async function run() {
     await text("↳ Заказ INV-008 (#8888)").nth(1).waitFor();
     await visible("↳ Заказ INV-009");
     await visible("↳ Заказ INV-010");
+    assert.equal(await text("Ответ / приёмка").count(), 0);
     await text("Отметить отправку").click();
     await page.getByText(/Нет связи с 1С/).waitFor();
     await text("Повторить синхронизацию с 1С").click();
     await page.getByText(/Переход в «Ждём товары» подтверждён/).waitFor();
     assert.deepEqual(actions, ["sent", "sync"]);
+    const openAnswer = async (part, number) => {
+      await page.locator("tbody").filter({ hasText: part }).locator("tr")
+        .filter({ hasText: number }).getByRole("button", { name: "Ответ / приёмка" }).click();
+      await modal.waitFor();
+    };
+    const offered = modal.getByLabel("Поставит всего, шт.");
+    const refused = modal.getByLabel("Отказано, шт.");
+    const received = modal.getByLabel("Фактически получено всего, шт.");
+    const save = modal.getByRole("button", { name: "Сохранить" });
+    const submit = async () => {
+      await save.click();
+      await modal.waitFor({ state: "hidden" });
+    };
+    await openAnswer("PART-AAA", "INV-007");
+    await modal.getByText(/INV-007 \(#7020\)/).waitFor();
+    await offered.fill("11");
+    assert.ok(await save.isDisabled());
+    await offered.fill("4");
+    assert.equal(await refused.inputValue(), "6");
+    await modal.getByText(/освободится 6 шт/).waitFor();
+    await received.fill("5");
+    assert.ok(await save.isDisabled());
+    await received.fill("0");
+    await submit();
+    assert.deepEqual(actions.at(-1), { id: 1, version: 2, promised: 4, refused: 6, received: 0 });
+    await openAnswer("PART-AAA", "INV-008");
+    await modal.getByRole("button", { name: "Полный отказ" }).click();
+    assert.equal(await offered.inputValue(), "0");
+    assert.equal(await refused.inputValue(), "10");
+    await submit();
+    assert.deepEqual(actions.at(-1), { id: 2, version: 3, promised: 0, refused: 10, received: 0 });
+    await openAnswer("PART-CCC", "INV-008");
+    await modal.getByRole("button", { name: "Поставит всё" }).click();
+    assert.equal(await refused.inputValue(), "0");
+    await offered.fill("4");
+    await refused.fill("2");
+    await modal.getByText("Ждём ответа по 4 шт.").waitFor();
+    await received.fill("1");
+    await submit();
+    assert.deepEqual(actions.at(-1), { id: 3, version: 4, promised: 4, refused: 2, received: 1 });
+    await openAnswer("PART-CCC", "INV-008");
+    await refused.fill("1");
+    assert.ok(await save.isDisabled());
+    await modal.getByRole("button", { name: "Отказ от остатка" }).click();
+    assert.equal(await offered.inputValue(), "1");
+    assert.equal(await received.inputValue(), "1");
+    assert.equal(await refused.inputValue(), "9");
+    await modal.getByText(/освободится 7 шт/).waitFor();
+    await submit();
+    assert.deepEqual(actions.at(-1), { id: 3, version: 5, promised: 1, refused: 9, received: 1 });
     assert.deepEqual(lookups.sort(), ["empty", "legacy", "unavailable"]);
     assert.deepEqual(errors, []);
     console.log("OK: period, 2x8 cards, channel and status, reorders and accepted orders, type search, filter, bulk pick, change, save, empty, legacy, no matches, refresh");
