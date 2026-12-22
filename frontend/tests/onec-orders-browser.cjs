@@ -28,7 +28,7 @@ const services = {
   INTERNATIONAL_ECONOMY: "FedEx International Economy",
 };
 const rates = [
-  { service: "FEDEX_INTERNATIONAL_PRIORITY", name: "FedEx Priority®", amount: "46", currency: "USD" },
+  { service: "FEDEX_INTERNATIONAL_PRIORITY", name: "FedEx Priority®", amount: "106", currency: "USD" },
   { service: "INTERNATIONAL_ECONOMY", name: "FedEx Economy®", amount: "40", currency: "USD" },
   { service: "31", name: "EMS", amount: "40000", currency: "KRW", usd: "30" },
   { service: "32", name: "EMS Premium", amount: "50000", currency: "KRW", usd: "37.50" },
@@ -45,6 +45,7 @@ async function run() {
     hs: n === 4 ? "" : "842123", origin: n === 4 ? "" : "KR", grams: n === 4 ? 0 : n ? 75 : 150,
   }));
   const fedexDocs = [], fedexRequests = [], lookups = [];
+  let quoteRates = rates;
   let simulateRejection = false;
   const nonDollar = costs => ({
     currency: "RUB", total: String(costs.reduce((sum, v) => sum + v / 100, 0)),
@@ -89,7 +90,7 @@ async function run() {
           refunded: "0", discount: "0", extra: "0", comment: "Test note" };
         if (p.endsWith("/delivery")) {
           if (route.request().method() !== "POST" || row !== rows[25]) errors.push("wrong quote");
-          return send({ order, missing: [], options: rates });
+          return send({ order, missing: [], options: quoteRates });
         }
         detailReads++;
         return send(order);
@@ -238,25 +239,44 @@ async function run() {
     assert.equal(emsCalls.length, 0);
     const table = page.locator(".oc-delivery");
     const rate = name => table.getByRole("radio", {name, exact: true});
-    const calculate = async () => {
+    const calculate = async (choice = "EMS", carrier = choice) => {
       await page.getByRole("button", {name: /^(Рассчитать доставку|Повторить расчёт)$/}).click();
-      await button("Сформировать квитанцию").waitFor();
-      assert.ok(await button("Сформировать квитанцию").isDisabled());
-      assert.equal(await table.getByRole("radio", {checked: true}).count(), 0);
+      if (!choice) {
+        await button("Сформировать квитанцию").waitFor();
+        assert.ok(await button("Сформировать квитанцию").isDisabled());
+        assert.equal(await table.getByRole("radio", {checked: true}).count(), 0);
+        return;
+      }
+      await table.getByRole("radio", {name: choice, exact: true, checked: true}).waitFor();
+      assert.equal(await table.getByRole("radio", {checked: true}).count(), 1);
+      assert.ok(await button("Сформировать квитанцию " + carrier).isEnabled());
     };
     const openService = async (choice, carrier = choice) => {
       await calculate();
-      await rate(choice).check();
+      if (choice !== "EMS") await rate(choice).check();
       await button("Сформировать квитанцию " + carrier).click();
     };
     assert.equal(await page.locator(".oc-summary").getByRole("button", {name: /EMS|FedEx/}).count(), 0);
     assert.equal(await table.count(), 0);
     await calculate();
     assert.equal(await table.getByRole("radio").count(), rates.length);
+    const displayedRates = () => table.locator("tbody tr td:first-child b").allTextContents();
+    assert.deepEqual(await displayedRates(), ["EMS", "EMS Premium", rates[1].name, "FedEx Other", rates[0].name]);
     assert.ok(await rate("FedEx Other").isDisabled());
     await rate("EMS Premium").check();
     await button("Сформировать квитанцию EMS Premium").waitFor();
-    await calculate(); // A second quote must discard the previous selection.
+    // The new quote replaces a manual selection and skips an even cheaper quote-only rate.
+    quoteRates = rates.map(r => r === rates[1] ? {...r, amount: "9.90"} : r === rates[4] ? {...r, amount: "8"} : r);
+    await calculate(rates[1].name, "FedEx");
+    assert.deepEqual(await displayedRates(), ["FedEx Other", rates[1].name, "EMS", "EMS Premium", rates[0].name]);
+    quoteRates = [{name: "EMS", error: "Нет доступных тарифов", service: null}];
+    await calculate(null);
+    assert.ok(await rate("EMS").isDisabled());
+    quoteRates = [{...rates[2], amount: "102000", usd: null}, {...rates[3], usd: null}];
+    await calculate("EMS Premium");
+    assert.deepEqual(await displayedRates(), ["EMS Premium", "EMS"]);
+    quoteRates = rates;
+    await calculate();
     for (const [choice, name] of [["EMS", "EMS"], ["EMS Premium", "EMS Premium"], [rates[0].name, "FedEx"]]) {
       await rate(choice).check();
       assert.equal(await table.getByRole("radio", {checked: true}).count(), 1);

@@ -22,10 +22,10 @@ const invoice = {
   shipping: "12", refunded: "0", discount: "0", extra: "0",
 };
 const options = [
+  { name: "EMS Premium", service: null, error: "Приём приостановлен" },
+  { name: "EMS", service: "31", amount: "20000", currency: "KRW", days_min: 4, days_max: 7, delivery_date: "2026-02-05", calculated_date: true },
   { name: "FedEx International Economy", service: "INTERNATIONAL_ECONOMY", amount: "54000", currency: "KRW", usd: "40.10", delivery_date: "2026-02-01" },
   { name: "FedEx International Priority", service: "FEDEX_INTERNATIONAL_PRIORITY", amount: "80", currency: "USD" },
-  { name: "EMS", service: "31", amount: "20000", currency: "KRW", days_min: 4, days_max: 7, delivery_date: "2026-02-05", calculated_date: true },
-  { name: "EMS Premium", service: null, error: "Приём приостановлен" },
 ];
 
 (async () => {
@@ -119,6 +119,10 @@ const options = [
       assert.ok(!text.includes("дн."));
       const option = name => table.getByRole("radio", {name, exact: true});
       assert.equal(await table.getByRole("radio").count(), 4);
+      assert.deepEqual(await table.locator("tbody tr td:first-child b").allTextContents(),
+        ["FedEx International Economy", "FedEx International Priority", "EMS", "EMS Premium"]);
+      assert.ok(await option("FedEx International Economy").isChecked());
+      assert.ok(await button("Сформировать квитанцию FedEx").isEnabled());
       assert.ok(await option("EMS Premium").isDisabled());
       await option("FedEx International Priority").check();
       await button("Сформировать квитанцию FedEx").waitFor();

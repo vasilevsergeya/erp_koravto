@@ -157,8 +157,24 @@ type Rate = {
 };
 type Estimate = { order: Detail; missing: string[]; options: Rate[] };
 
+const rateUsd = (rate: Rate) => rate.currency === "USD" ? rate.amount : rate.usd;
+const canIssue = (rate: Rate) => !rate.error && !!rate.service && !!rate.amount;
+
+function compareRates(a: Rate, b: Rate) {
+  const missingA = !!a.error || !a.amount;
+  const missingB = !!b.error || !b.amount;
+  if (missingA || missingB) return Number(missingA) - Number(missingB);
+
+  // Compare the displayed USD prices first, then any unconverted KRW quotes.
+  const usdA = rateUsd(a);
+  const usdB = rateUsd(b);
+  if (usdA && usdB) return Number(usdA) - Number(usdB);
+  if (usdA || usdB) return usdA ? -1 : 1;
+  return Number(a.amount) - Number(b.amount);
+}
+
 function RatePrice({ rate }: { rate: Rate }) {
-  const dollars = rate.currency === "USD" ? rate.amount : rate.usd;
+  const dollars = rateUsd(rate);
   return (
     <td className="oc-num">
       <b>{dollars ? moneyFormat.format(Number(dollars)) + " USD" : "Нет курса USD"}</b>
@@ -167,9 +183,10 @@ function RatePrice({ rate }: { rate: Rate }) {
   );
 }
 
-function EstimateTable({ estimate, onIssue }: { estimate: Estimate; onIssue: (service: string) => void }) {
+function EstimateTable({ estimate, selected, onSelect, onIssue }: {
+  estimate: Estimate; selected?: Rate; onSelect: (rate: Rate) => void; onIssue: (service: string) => void;
+}) {
   const group = useId();
-  const [selected, setSelected] = useState<Rate>();
   const service = selected?.service;
   const carrier = service === "31" ? "EMS" : service === "32" ? "EMS Premium" : "FedEx";
   if (estimate.missing.length) return (
@@ -190,8 +207,8 @@ function EstimateTable({ estimate, onIssue }: { estimate: Estimate; onIssue: (se
               <td>
                 <label className="oc-rate">
                   <input type="radio" name={group} value={rate.service ?? ""}
-                    disabled={!!rate.error || !rate.service || !rate.amount}
-                    checked={selected === rate} onChange={() => setSelected(rate)} />
+                    disabled={!canIssue(rate)}
+                    checked={selected === rate} onChange={() => onSelect(rate)} />
                   <b>{rate.name}</b>
                 </label>
                 {!rate.error && !rate.service && <small>Только расчёт, выпуск недоступен</small>}
@@ -239,11 +256,16 @@ type ShippingPanel =
 
 function OrderDetails({ order: o }: { order: Detail }) {
   const [panel, setPanel] = useState<ShippingPanel>();
+  const [selectedRate, setSelectedRate] = useState<Rate>();
   const client = useQueryClient();
   const quote = useMutation({
-    mutationFn: () => api<Estimate>(endpoint + "/" + o.id + "/delivery", "POST"),
+    mutationFn: async () => {
+      const estimate = await api<Estimate>(endpoint + "/" + o.id + "/delivery", "POST");
+      return { ...estimate, options: [...estimate.options].sort(compareRates) };
+    },
     retry: false, gcTime: 0,
     onSuccess: data => {
+      setSelectedRate(data.options.find(canIssue));
       client.setQueryData(["onec-order", o.id], data.order);
     },
   });
@@ -283,7 +305,7 @@ function OrderDetails({ order: o }: { order: Detail }) {
         <Loader size="xs" /> Обновляем заказ из 1С и запрашиваем тарифы FedEx, EMS и EMS Premium…
       </div>}
       {quote.isError && <Alert role="alert" color="orange" mt="sm">{quote.error.message}</Alert>}
-      {quote.data && <EstimateTable key={quote.submittedAt} estimate={quote.data}
+      {quote.data && <EstimateTable estimate={quote.data} selected={selectedRate} onSelect={setSelectedRate}
         onIssue={service => setPanel(service === "31" || service === "32"
           ? { carrier: "ems", service } : { carrier: "fedex", service })} />}
       <div className="oc-sections">
