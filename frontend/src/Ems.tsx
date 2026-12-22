@@ -572,19 +572,19 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly }: 
               });
             }}
           >
-            <h3>Отправитель EMS и FedEx</h3>
+            <h3>Отправитель EMS и EMS Premium</h3>
             {cfg.exporter && <ExporterDetails sender={cfg.exporter} />}
             {cfg.exporter_error && <Alert color="orange">{cfg.exporter_error}</Alert>}
             <p>
-              ERP берёт реквизиты из профиля Koravto. Резервные поля нужны, если в профиле
-              нет региона, мобильного номера или почты. Номер с кодом 010 подходит и для
-              мобильного. Резервный email используется и для FedEx.
+              Для EMS и EMS Premium используется email из этого поля. Если оставить его пустым,
+              ERP возьмёт почту из профиля Koravto. Регион и мобильный номер нужны, если их
+              нет в профиле. Номер с кодом 010 подходит и для мобильного.
             </p>
             <div className="ems-grid">
               {(["region", "mobile", "email"] as const).map((key) => (
                 <TextInput
                   key={key}
-                  label={{ region: "Регион", mobile: "Мобильный телефон", email: "Email" }[key]}
+                  label={{ region: "Регион", mobile: "Мобильный телефон", email: "Email отправителя EMS" }[key]}
                   size="xs"
                   value={cfg.sender[key]}
                   onChange={(e) => setCfg({

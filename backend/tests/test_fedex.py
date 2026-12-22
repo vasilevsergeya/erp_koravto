@@ -87,7 +87,7 @@ def case(monkeypatch):
                           items=[SimpleNamespace(part=i.part, amount=Decimal(i.cents) / 100,
                                                  kind="000000001", kind_name="MOBS")
                                  for i in p.items])
-    exporter = sender.model_dump() | dict(name="Test Export Co", registration="000-00-00000", email="")
+    exporter = sender.model_dump() | dict(name="Test Export Co", registration="000-00-00000", email="fedex@example.com")
     monkeypatch.setattr(ems, "direct_secret", lambda db, key: exporter if key == "fedex.exporter" else "")
     monkeypatch.setattr(ems.invoices, "now", lambda: datetime(2026, 12, 2, 15, 0, tzinfo=UTC))
     monkeypatch.setattr(shipment.valuation, "rate", lambda currency: (date(2026, 12, 2), Decimal("0.90")))
@@ -249,7 +249,8 @@ def test_issue(case, duties, payer, mode):
         {"customerReferenceType": "INVOICE_NUMBER", "value": "KRV26120300001234"}
     ]
     assert req["shipper"]["contact"]["companyName"] == "Test Export Co"
-    assert req["shipper"]["contact"]["emailAddress"] == "sender@example.com"
+    assert req["shipper"]["contact"]["emailAddress"] == "fedex@example.com"
+    assert req["recipients"][0]["contact"]["emailAddress"] == "recipient@example.com"
     assert req["shipper"]["tins"] == [{"number": "000-00-00000", "tinType": "BUSINESS_NATIONAL"}]
     assert "REG NO: 000-00-00000" in customs["commercialInvoice"]["comments"][0]
     assert "M-PIDTEST-001_MOBS NS-PIDTEST-001 S-PIDNO" in customs["commercialInvoice"]["comments"][1]
@@ -532,6 +533,7 @@ def test_manual_invoice_prints_all_ids_and_exporter(case, monkeypatch):
     assert "Shipper/Exporter" in labels
     assert "Test Export Co, REG NO: 000-00-00000" in labels
     assert "TEL: +82 32 000 0000" in labels
+    assert "fedex@example.com" in labels and "sender@example.com" not in labels
     assert "Incoterms   /   DAP" in labels
     assert labels.count("NO") == 2
     assert "Oil filter (TEST-001)" in labels and "Air filter (TEST-002)" in labels

@@ -57,7 +57,7 @@ def settings(db):
 
 
 def exporter(db, *, postal_defaults: Sender | None = None) -> Exporter:
-    """One exporter for both carriers. Only Korea Post needs region and mobile."""
+    """Share company details but prefer each carrier's own sender email."""
     profile = direct_secret(db, "fedex.exporter")
     if not profile:
         raise HTTPException(503, "Настройте реквизиты экспортёра Koravto в ERP.")
@@ -65,13 +65,15 @@ def exporter(db, *, postal_defaults: Sender | None = None) -> Exporter:
         sender = Exporter.model_validate(profile)
     except ValueError:
         raise HTTPException(503, "Проверьте реквизиты экспортёра Koravto в ERP.") from None
-    if not sender.email:
-        sender.email = (postal_defaults or settings(db).sender).email
     if postal_defaults is not None:
+        sender.email = postal_defaults.email or sender.email
         sender.region = sender.region or postal_defaults.region
         if not sender.mobile:
             is_mobile = korean_phone(sender.phone)[1:2] == ("10",)
             sender.mobile = sender.phone if is_mobile else postal_defaults.mobile
+    elif not sender.email:
+        # Older installations only configured a shared address in EMS settings.
+        sender.email = settings(db).sender.email
     return sender
 
 

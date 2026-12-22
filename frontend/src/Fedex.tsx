@@ -222,6 +222,7 @@ export function Fedex({ id, service }: { id: string; service?: string }) {
         <Group justify="space-between"><h3>Накладная № {o.number}</h3>
           <span>Перевозчик в 1С · {o.carrier || "не указан"}</span></Group>
         <p>Отправитель · {o.sender.name}, REG NO: {o.sender.registration} · {o.sender.phone}
+          {o.sender.email && <> · {o.sender.email}</>}
           <br />{o.sender.postal} {o.sender.city} {o.sender.street}</p>
         <h3>Получатель · {countryText(p.country)}</h3>
         <div className="ems-grid">

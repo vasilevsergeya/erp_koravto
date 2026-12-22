@@ -39,8 +39,13 @@ def test_exporter_contact_precedence_and_missing_profile(parcel, monkeypatch):
                                          region="Test City")
     monkeypatch.setattr(api, "direct_secret", lambda db, key: profile)
     actual = api.exporter(None, postal_defaults=sender)
-    assert actual.model_dump() == profile
+    assert actual.model_dump() == profile | {"email": sender.email}
+    assert api.exporter(None).model_dump() == profile
+    empty = sender.model_copy(update={"email": ""})
+    assert api.exporter(None, postal_defaults=empty).email == profile["email"]
     profile.update(region="", mobile="", email="")
+    monkeypatch.setattr(api, "settings", lambda db: api.Settings(sender=sender))
+    assert api.exporter(None).email == sender.email
     backup = api.exporter(None, postal_defaults=sender)
     assert (backup.email, backup.region, backup.mobile) == (sender.email, sender.region, sender.mobile)
     assert backup.phone == profile["phone"]
@@ -1173,6 +1178,7 @@ def test_issue_ems_with_another_carrier_then_sync_after_upgrade(monkeypatch, ser
         patch.object(api, "settings", return_value=cfg),
         patch.object(api, "direct_secret", return_value={
             "name": "Test Export Co", "registration": "000-00-00000",
+            "email": "fedex@example.com",
             "street": "7 Industrial-ro, Unit 1, Test District, Building B",
             "city": "Incheon", "postal": "22001", "phone": "+82 10 1234 5678",
         }) as profile,
@@ -1220,6 +1226,7 @@ def test_issue_ems_with_another_carrier_then_sync_after_upgrade(monkeypatch, ser
         assert payload["senderaddr1"] == profile.return_value["street"]
         assert payload["senderaddr2"] == payload["senderaddr3"] == "Incheon"
         assert payload["senderzipcode"] == "22001" and payload["senderemail"] == sender.email
+        assert payload["receivemail"] == parcel.recipient.email == "recipient@example.com"
         for key in ("sendertelno", "sendermobile"):
             assert [payload[key + str(i)] for i in range(1, 5)] == ["82", "10", "1234", "5678"]
         record = db.get(EmsDocument, doc["id"])
