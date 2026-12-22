@@ -17,7 +17,7 @@ from app.api.auth import current_user
 from app.core.db import get_db
 from app.core.security import decrypt
 from app.ems.hs_codes import rejected_hs, rejected_lines
-from app.ems.money import amounts
+from app.ems.money import amounts, converted_charge
 from app.ems.tracking import confirmed_track
 from app.fedex.model import FedexDocument
 from app.fedex.packaging import FedexPackaging, standard_packaging
@@ -65,6 +65,7 @@ class Summary(BaseModel):
     delivery: dict | None = None
     latest_tracking: str = ""
     latest_delivery: dict | None = None
+    latest_fees: dict[str, str] = Field(default_factory=dict)
     fedex_delivery: dict | None = None
     ems_delivery: dict | None = None
     fedex_tracking: str = ""
@@ -193,6 +194,7 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
         detail_row.shipping_receipts = []
     for row in rows:
         row.latest_tracking = ""
+        row.latest_fees = {}
         row.fedex_tracking = row.fedex_sync = ""
         row.ems_tracking = ""
         row.ems_sync = ""
@@ -208,8 +210,8 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
             latest[invoice_id] = key
             by_id[invoice_id].latest_tracking = track
 
-    # Only the open order needs historical labels, invoice availability and prices.
-    # Keep snapshots and PDF bodies out of the register query.
+    # Only the open order needs historical labels and invoice availability.
+    # Defer the register's FedEx snapshots until we know which labels are current.
     fedex = select(
         FedexDocument.invoice_id, FedexDocument.tracking, FedexDocument.onec_sync,
         FedexDocument.id, FedexDocument.created_at, FedexDocument.state,
@@ -256,16 +258,19 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
         if invoice_id not in details and (replaced or order.ems_tracking):
             continue
         fees = amounts(receipt)
+        prices = {currency: fees[key] for currency, key in (("USD", "fee_usd"), ("KRW", "fee_krw"))
+                  if fees.get(key)}
         if invoice_id in details:
             details[invoice_id].shipping_receipts.append(ShippingReceipt(
                 id=document_id, carrier="ems", created=created_at, tracking=track,
                 archived="replaced" if replaced else "", has_invoice=True,
-                fees={currency: fees[key] for currency, key in (("USD", "fee_usd"), ("KRW", "fee_krw"))
-                      if fees.get(key)},
+                fees=prices,
             ))
         if replaced or order.ems_tracking:
             continue
         register(invoice_id, track, document_id, created_at)
+        if latest[invoice_id][1] == document_id:
+            order.latest_fees = prices
         order.ems_tracking = track
         order.ems_sync = receipt.get("onec_sync", "")
         order.fee_krw = fees.get("fee_krw", "")
@@ -277,6 +282,16 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
             and order.ems_sync == "pending"
         ):
             order.ems_sync = "conflict"
+
+    # One query for the selected FedEx labels on the page, without PDFs or past shipments.
+    pending = {
+        document_id: by_id[ident] for ident, (_, document_id) in latest.items()
+        if ident not in details and by_id[ident].latest_tracking == by_id[ident].fedex_tracking
+    }
+    if pending:
+        stmt = select(FedexDocument.id, FedexDocument.snapshot).where(FedexDocument.id.in_(pending.keys()))
+        for document_id, snapshot in db.execute(stmt):
+            pending[document_id].latest_fees = converted_charge(fedex_charge(snapshot, document_id))
 
     numbers = [number for r in rows for number in (r.tracking, r.fedex_tracking, r.ems_tracking)]
     for detail_row in details.values():
@@ -293,11 +308,14 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
         order.delivery = status_for(invoice_id, order.tracking)
         order.latest_delivery = status_for(invoice_id, order.latest_tracking)
         if isinstance(order, Detail):
-            current_id = (order.latest_delivery or {}).get("document_id")
+            current_id = latest[invoice_id][1] if invoice_id in latest else None
             order.shipping_receipts.sort(
                 key=lambda label: (label.id == current_id, label.created, label.id), reverse=True,
             )
             for label in order.shipping_receipts:
+                if label.id == current_id and label.carrier == "fedex":
+                    label.fees = converted_charge(label.fees)
+                    order.latest_fees = label.fees
                 label.delivery = lookup.get(invoice_id, label.tracking, issued=label.id)
 
 

@@ -294,7 +294,7 @@
   .sidebar {
     height: 48px;
   }
-  .sidebar nav button {
+  .sidebar nav a {
     padding: 8px;
   }
   .sidebar .brand {
@@ -725,12 +725,12 @@
     align-self: center;
     margin: 0 0 18px;
   }
-  .navigation-collapsed nav button {
+  .navigation-collapsed nav a {
     justify-content: center;
     padding: 12px;
     gap: 0;
   }
-  .navigation-collapsed nav button > svg:last-child:not(:first-child) {
+  .navigation-collapsed nav a > svg:last-child:not(:first-child) {
     display: none;
   }
   .navigation-collapsed .sidebar-bottom {
@@ -743,7 +743,7 @@
   }
 }
 
-.sidebar nav button { position: relative; }
+.sidebar nav a { position: relative; }
 .nav-count {
   margin-left: auto;
   min-width: 1.6em;

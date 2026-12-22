@@ -38,10 +38,23 @@ def delivery_rate() -> str:
     return _cached[1]
 
 
+def converted_charge(charge: dict[str, str], usd_per_krw=None) -> dict[str, str]:
+    """Keep the carrier amount intact, adding the other display currency when possible."""
+    if charge.keys() not in ({"KRW"}, {"USD"}):
+        return charge
+    fx = rate(usd_per_krw) or rate(delivery_rate())
+    if not fx:
+        return charge
+    if "USD" in charge:
+        won = (Decimal(charge["USD"]) / fx).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        return {**charge, "KRW": str(won)}
+    usd = (Decimal(charge["KRW"]) * fx).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return {**charge, "USD": str(usd)}
+
+
 def amounts(receipt: dict) -> dict:
     won = str(receipt.get("fee", "")).strip()
     if not re.fullmatch(r"[0-9]{1,15}", won):
         return {}
-    fx = rate(receipt.get("usd_per_krw")) or rate(delivery_rate())
-    usd = (Decimal(won) * fx).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if fx else None
-    return {"fee_krw": str(int(won)), "fee_usd": str(usd) if usd is not None else ""}
+    fees = converted_charge({"KRW": str(int(won))}, receipt.get("usd_per_krw"))
+    return {"fee_krw": fees["KRW"], "fee_usd": fees.get("USD", "")}

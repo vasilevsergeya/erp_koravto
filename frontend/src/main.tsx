@@ -1,3 +1,4 @@
+import { useReloadPosition } from "./reloadPosition";
 import React, { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
@@ -669,32 +670,76 @@ function ProfileSettings({
   );
 }
 
-const purchasingPages = [
-  { id: "suppliers", path: "/procurement/suppliers", icon: Store },
-  { id: "supplyRequests", path: "/procurement/requests", icon: ClipboardList },
-] as const;
+const pagePaths = {
+  inbox: "/",
+  mail: "/mail",
+  boards: "/tasks",
+  onecOrders: "/orders",
+  suppliers: "/procurement/suppliers",
+  supplyRequests: "/procurement/requests",
+  shopifyCheckouts: "/abandoned-checkouts",
+  nomenclature: "/nomenclature",
+  catalogModels: "/database/models",
+  customers: "/customers",
+  preferences: "/notifications",
+  inboxReport: "/reports/inbox",
+  employees: "/employees",
+  aiReport: "/reports/ai",
+  assistantTraining: "/assistant-training",
+  settings: "/settings",
+  storeSettings: "/store/settings",
+  storeOrders: "/store/orders",
+  storeEms: "/store/ems",
+  salesSummary: "/reports/sales",
+  proxies: "/administration/proxies",
+} as const;
 
-const databasePages = [
-  { id: "nomenclature", path: "/nomenclature", icon: PackageSearch },
-  { id: "catalogModels", path: "/database/models", icon: CarFront },
-] as const;
+type Page = keyof typeof pagePaths;
+type MenuPage = { id: Page; icon?: typeof Store; label?: string };
+type NavigationItem = { icon: typeof Store } & (
+  { id: Page } | { id: string; items: MenuPage[] }
+);
 
-function workspacePage() {
-  const catalogPage = [...databasePages, ...purchasingPages].find(item => item.path === location.pathname);
-  if (catalogPage) return catalogPage.id;
-  if (location.pathname === "/administration/proxies") return "proxies";
-  if (location.pathname === "/orders") return "onecOrders";
-  if (location.pathname === "/store/ems") return "storeEms";
-  if (location.pathname === "/store/orders") return "storeOrders";
-  if (location.pathname === "/store/settings") return "storeSettings";
-  if (location.pathname === "/reports/sales") return "salesSummary";
-  if (location.pathname === "/assistant-training") return "assistantTraining";
-  if (location.pathname === "/abandoned-checkouts") return "shopifyCheckouts";
-  if (location.pathname === "/mail") return "mail";
-  if (location.pathname === "/settings/gmail") return "settings";
-  if (location.pathname.startsWith("/customers")) return "customers";
-  if (location.pathname.startsWith("/tasks/")) return "boards";
-  return "inbox";
+const navigation: NavigationItem[] = [
+  { id: "inbox", icon: MessageSquare },
+  { id: "mail", icon: Mail },
+  { id: "boards", icon: LayoutDashboard },
+  { id: "onecOrders", icon: ClipboardList },
+  { id: "procurement", icon: Truck, items: [
+    { id: "suppliers", icon: Store },
+    { id: "supplyRequests", icon: ClipboardList },
+  ] },
+  { id: "shopifyCheckouts", icon: ShoppingCart },
+  { id: "databaseMenu", icon: Database, items: [
+    { id: "nomenclature", icon: PackageSearch },
+    { id: "catalogModels", icon: CarFront },
+  ] },
+  { id: "customers", icon: Users },
+  { id: "preferences", icon: Bell },
+  { id: "inboxReport", icon: LayoutDashboard },
+  { id: "employees", icon: Users },
+  { id: "aiReport", icon: Sparkles },
+  { id: "assistantTraining", icon: Sparkles },
+  { id: "settings", icon: Settings },
+  { id: "storeMenu", icon: ShoppingCart, items: [
+    { id: "storeSettings", label: "settings" },
+    { id: "storeOrders" },
+    { id: "storeEms", label: "Отправки EMS" },
+  ] },
+  { id: "reportsMenu", icon: ChartColumn, items: [{ id: "salesSummary", icon: ChartColumn }] },
+  { id: "administration", icon: ShieldCheck, items: [{ id: "proxies", icon: Link2 }] },
+];
+
+function workspacePage(): Page {
+  const path = location.pathname;
+  if (path === "/settings/gmail") return "settings";
+  if (path.startsWith("/customers/")) return "customers";
+  if (path.startsWith("/tasks/")) return "boards";
+  return (Object.keys(pagePaths) as Page[]).find(id => pagePaths[id] === path) ?? "inbox";
+}
+
+function plainClick(e: React.MouseEvent<HTMLAnchorElement>) {
+  return e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey;
 }
 
 function Workspace({
@@ -708,9 +753,50 @@ function Workspace({
 }) {
   const { t } = useTranslation();
   const [requestedPage, setPage] = useState(workspacePage);
-  const canReadOrders = user.role === "admin" || user.role === "manager";
-  const page = (["salesSummary", "proxies"].includes(requestedPage) && user.role !== "admin") ||
-    ((requestedPage === "onecOrders" || purchasingPages.some(p => p.id === requestedPage)) && !canReadOrders) ? "inbox" : requestedPage;
+  const sidebar = React.useRef<HTMLElement>(null);
+  const position = useReloadPosition(user.id, "workspace", () => ({
+    y: window.scrollY, navY: sidebar.current?.scrollTop ?? 0, navX: sidebar.current?.scrollLeft ?? 0,
+  }));
+  React.useLayoutEffect(() => {
+    if (!position) return;
+    sidebar.current?.scrollTo(position.navX, position.navY);
+    if (!position.y) return;
+    // The page can grow after the initial render as data arrives.
+    const events = ["pointerdown", "wheel", "keydown", "touchstart", "popstate"];
+    const observer = new ResizeObserver(() => {
+      window.scrollTo(0, position.y);
+      if (Math.abs(window.scrollY - position.y) < 1) stop();
+    });
+    const timer = window.setTimeout(stop, 8000);
+    function stop() {
+      observer.disconnect();
+      clearTimeout(timer);
+      for (const event of events)
+        window.removeEventListener(event, stop);
+    }
+    for (const event of events)
+      window.addEventListener(event, stop, { passive: true });
+    observer.observe(document.body);
+    return stop;
+  }, [position]);
+  function canOpen(id: Page) {
+    if (["salesSummary", "proxies", "employees", "aiReport", "assistantTraining", "storeSettings"].includes(id))
+      return user.role === "admin";
+    if (["onecOrders", "suppliers", "supplyRequests"].includes(id))
+      return user.role === "admin" || user.role === "manager";
+    if (id === "inboxReport") return user.role !== "staff";
+    return true;
+  }
+  const page = canOpen(requestedPage) ? requestedPage : "inbox";
+  function navigate(e: React.MouseEvent<HTMLAnchorElement>) {
+    if (!plainClick(e)) return;
+    e.preventDefault();
+    if (e.currentTarget.href === location.href) return;
+    history.pushState({}, "", e.currentTarget.href);
+    // Let open customer cards and other nested views follow the new URL too.
+    window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+    window.scrollTo(0, 0);
+  }
   const integration = useQuery({
     queryKey: ["integration-health"],
     queryFn: () =>
@@ -900,27 +986,6 @@ function Workspace({
   const [navCollapsed, setNavCollapsed] = useState(
     () => localStorage.getItem(`crm-navigation:${user.id}`) === "collapsed",
   );
-  const pages = [
-    { id: "inbox", icon: MessageSquare },
-    { id: "mail", icon: Mail },
-    { id: "boards", icon: LayoutDashboard },
-    ...(canReadOrders ? [{ id: "onecOrders", icon: ClipboardList }, { id: "procurement", icon: Truck }] : []),
-    { id: "shopifyCheckouts", icon: ShoppingCart },
-    { id: "databaseMenu", icon: Database },
-    { id: "customers", icon: Users },
-    { id: "preferences", icon: Bell },
-    ...(user.role !== "staff"
-      ? [{ id: "inboxReport", icon: LayoutDashboard }]
-      : []),
-    ...(user.role === "admin"
-      ? [
-          { id: "employees", icon: Users },
-          { id: "aiReport", icon: Sparkles },
-          { id: "assistantTraining", icon: Sparkles },
-        ]
-      : []),
-    { id: "settings", icon: Settings },
-  ];
   return (
     <div
       className={
@@ -959,104 +1024,53 @@ function Workspace({
           )}
         </button>
         <div className="nav-label">{t("workspace")}</div>
-        <nav>
-          {pages.map((p) => p.id === "databaseMenu" || p.id === "procurement" ? (
-            <Menu key={p.id} position="right-start" withinPortal shadow="sm">
-              <Menu.Target>
-                <button type="button" className={"sales-nav-trigger" + ((p.id === "procurement" ? purchasingPages : databasePages).some(item => item.id === page) ? " active" : "")}
-                  aria-label={t(p.id)} title={t(p.id)}>
-                  <p.icon size={19} /><span className="nav-text">{t(p.id)}</span><ChevronDown size={15} />
-                </button>
-              </Menu.Target>
-              <Menu.Dropdown>
-                {(p.id === "procurement" ? purchasingPages : databasePages).map(item => (
-                  <Menu.Item key={item.id} leftSection={<item.icon size={16} />}
-                    aria-current={page === item.id ? "page" : undefined}
-                    onClick={() => {
-                      if (location.pathname !== item.path) history.pushState({}, "", item.path);
-                      setPage(item.id);
-                    }}>{t(item.id)}</Menu.Item>
-                ))}
-              </Menu.Dropdown>
-            </Menu>
-          ) : (
-            <button
-              key={p.id}
-              title={
-                navCounts[p.id] === undefined
-                  ? t(p.id)
-                  : `${t(p.id)} · ${navCounts[p.id]}`
-              }
-              aria-label={
-                navCounts[p.id] === undefined
-                  ? t(p.id)
-                  : `${t(p.id)} · ${navCounts[p.id]}`
-              }
-              className={page === p.id ? "active" : ""}
-              onClick={() => {
-                history.pushState(
-                  {},
-                  "",
-                  p.id === "onecOrders" ? "/orders" : p.id === "assistantTraining" ? "/assistant-training" : p.id === "shopifyCheckouts" ? "/abandoned-checkouts" : p.id === "mail"
-                    ? "/mail"
-                    : p.id === "customers"
-                      ? "/customers"
-                      : "/",
-                );
-                setPage(p.id);
-              }}
-            >
-              <p.icon size={19} />
-              <span className="nav-text">{t(p.id)}</span>
-              {navCounts[p.id] !== undefined ? (
-                <span className="nav-count">{navCounts[p.id]}</span>
-              ) : (
-                page === p.id && <ChevronRight size={16} />
-              )}
-            </button>
-          ))}
-          <Menu position="right-start" withinPortal shadow="sm"><Menu.Target>
-            <button type="button" className={"sales-nav-trigger"+(page.startsWith("store")?" active":"")} aria-label={t("storeMenu")}>
-              <ShoppingCart size={19}/><span className="nav-text">{t("storeMenu")}</span><ChevronDown size={15}/>
-            </button></Menu.Target><Menu.Dropdown>
-            {user.role==="admin" && <Menu.Item onClick={()=>{history.pushState({},"","/store/settings");setPage("storeSettings")}}>{t("settings")}</Menu.Item>}
-            <Menu.Item onClick={()=>{history.pushState({},"","/store/orders");setPage("storeOrders")}}>{t("storeOrders")}</Menu.Item>
-            <Menu.Item onClick={()=>{history.pushState({},"","/store/ems");setPage("storeEms")}}>Отправки EMS</Menu.Item>
-          </Menu.Dropdown></Menu>
-          {user.role === "admin" && (
-            <Menu position="right-start" withinPortal shadow="sm">
-              <Menu.Target>
-                <button type="button" className={"sales-nav-trigger" + (page === "salesSummary" ? " active" : "")}
-                  aria-label={t("reportsMenu")} title={t("reportsMenu")}>
-                  <ChartColumn size={19} /><span className="nav-text">{t("reportsMenu")}</span>
-                  <ChevronDown size={15} />
-                </button>
-              </Menu.Target>
-              <Menu.Dropdown>
-                <Menu.Item leftSection={<ChartColumn size={16} />} onClick={() => {
-                  if (location.pathname !== "/reports/sales") history.pushState({}, "", "/reports/sales");
-                  setPage("salesSummary");
-                }}>{t("salesSummary")}</Menu.Item>
-              </Menu.Dropdown>
-            </Menu>
-          )}
-          {user.role === "admin" && (
-            <Menu position="right-start" withinPortal shadow="sm">
-              <Menu.Target>
-                <button type="button" className={"sales-nav-trigger" + (page === "proxies" ? " active" : "")}
-                  aria-label={t("administration")} title={t("administration")}>
-                  <ShieldCheck size={19} /><span className="nav-text">{t("administration")}</span>
-                  <ChevronDown size={15} />
-                </button>
-              </Menu.Target>
-              <Menu.Dropdown>
-                <Menu.Item leftSection={<Link2 size={16} />} onClick={() => {
-                  if (location.pathname !== "/administration/proxies") history.pushState({}, "", "/administration/proxies");
-                  setPage("proxies");
-                }}>{t("proxies")}</Menu.Item>
-              </Menu.Dropdown>
-            </Menu>
-          )}
+        <nav ref={sidebar}>
+          {navigation.map(p => {
+            if ("items" in p) {
+              const items = p.items.filter(item => canOpen(item.id));
+              if (!items.length) return null;
+              const active = items.find(item => item.id === page);
+              return (
+                <Menu key={p.id} position="right-start" withinPortal shadow="sm">
+                  <Menu.Target>
+                    <a role="button" className={"sales-nav-trigger" + (active ? " active" : "")}
+                      href={pagePaths[(active ?? items[0]).id]} aria-label={t(p.id)} title={t(p.id)}
+                      onClickCapture={e => { if (!plainClick(e)) e.stopPropagation(); }}
+                      onClick={e => e.preventDefault()}
+                      onKeyDown={e => {
+                        if (e.key === " ") {
+                          e.preventDefault();
+                          e.currentTarget.click();
+                        }
+                      }}>
+                      <p.icon size={19} /><span className="nav-text">{t(p.id)}</span><ChevronDown size={15} />
+                    </a>
+                  </Menu.Target>
+                  <Menu.Dropdown>
+                    {items.map(item => (
+                      <Menu.Item key={item.id} component="a" href={pagePaths[item.id]} onClick={navigate}
+                        leftSection={item.icon && <item.icon size={16} />}
+                        aria-current={page === item.id ? "page" : undefined}>
+                        {t(item.label ?? item.id)}
+                      </Menu.Item>
+                    ))}
+                  </Menu.Dropdown>
+                </Menu>
+              );
+            }
+            if (!canOpen(p.id)) return null;
+            const count = navCounts[p.id];
+            const label = count === undefined ? t(p.id) : `${t(p.id)} · ${count}`;
+            return (
+              <a key={p.id} href={pagePaths[p.id]} onClick={navigate} title={label} aria-label={label}
+                className={page === p.id ? "active" : ""} aria-current={page === p.id ? "page" : undefined}>
+                <p.icon size={19} />
+                <span className="nav-text">{t(p.id)}</span>
+                {count !== undefined ? <span className="nav-count">{count}</span>
+                  : page === p.id && <ChevronRight size={16} />}
+              </a>
+            );
+          })}
         </nav>
         <div className="sidebar-bottom">
           <div className="user-avatar">
@@ -1142,7 +1156,7 @@ function Workspace({
           ) : page === "proxies" && user.role === "admin" ? (
             <Proxies />
           ) : page === "onecOrders" ? (
-            <OnecOrders />
+            <OnecOrders userId={user.id} />
           ) : page === "suppliers" || page === "supplyRequests" ? (
             <Procurement key={page} directory={page === "suppliers"} user={user} />
           ) : page === "storeEms" ? (

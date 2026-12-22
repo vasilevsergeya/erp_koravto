@@ -147,6 +147,8 @@
 .oc-receipt-track .tracking-value { font-size: 14px; font-weight: 650; }
 .oc-receipt-fee span { font-weight: 550; white-space: nowrap; }
 .oc-receipt-fee span + span { border-left: 1px solid #c0cfd6; padding-left: 8px; }
+.oc-register .oc-receipt-fee { margin-top: 2px; gap: 2px 6px; color: #53667b; font-size: 11px; }
+.oc-register .oc-receipt-fee span { color: #233750; }
 .oc-receipts-toggle, .oc-receipt-more, .oc-receipt-files a {
   display: inline-flex; align-items: center; gap: 5px; min-height: 26px; border: 0;
   padding: 0; color: #076c5f; background: transparent; cursor: pointer;

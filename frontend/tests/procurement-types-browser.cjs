@@ -124,6 +124,8 @@ async function run() {
     await page.getByLabel("Поиск поставщика").fill("CCC");
     assert.equal(await page.locator(".pr-suppliers tbody tr").count(), 1);
     await text("Vendor 1").click();
+    await page.getByRole("region", { name: "Типы номенклатуры" }).waitFor();
+    await page.reload();
     const types = page.getByRole("region", { name: "Типы номенклатуры" });
     await types.getByText("CCC", { exact: true }).waitFor();
     assert.deepEqual(await types.locator("li").allTextContents(), ["AAA", "CCC"]);

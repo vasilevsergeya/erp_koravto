@@ -1,3 +1,4 @@
+import { useReloadPosition } from "./reloadPosition";
 import { linkCustomerNumbers } from "./customer-markdown";
 import { NumberLinks } from "./CustomerNumber";
 import { memberOptions, type Member } from "./team";
@@ -702,7 +703,7 @@ export function TaskDialogs({ user }: { user: User }) {
     source: "description" | "comment";
     image: DialogImage;
   } | null>(null);
-  const previousPath = useRef("/");
+  const previousPath = useRef("/tasks");
   const catalogs = useCatalogs();
   const zone = catalogs.config.data?.timezone || "Asia/Seoul";
   const detail = useQuery({
@@ -715,8 +716,8 @@ export function TaskDialogs({ user }: { user: User }) {
     const handler = (event: Event) => {
       const d = (event as CustomEvent<TaskEvent>).detail;
       previousPath.current = location.pathname.startsWith("/tasks/")
-        ? "/"
-        : location.pathname;
+        ? "/tasks"
+        : location.pathname + location.search;
       setEditing(false);
       setOpenedImage(null);
       setKey(d.key || null);
@@ -1370,7 +1371,10 @@ function TaskViews({
   const { t } = useTranslation("tasks");
   const query = useQueryClient();
   const { boards, types, team, config } = useCatalogs();
-  const [mode, setMode] = useState("kanban");
+  const saved = useReloadPosition(
+    user.id, "tasks", (): { mode: string; page: number } => ({ mode, page }),
+  );
+  const [mode, setMode] = useState(saved?.mode ?? "kanban");
   const filterKey = ["task-filters", user.id];
   const save = useMutation({
     scope: { id: "task-filters-" + user.id },
@@ -1390,7 +1394,7 @@ function TaskViews({
     });
     if (snapshot) save.mutate(snapshot);
   }
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useState(saved?.page ?? 0);
   const [search] = useDebouncedValue(filters.q || "", 300);
   const [error, setError] = useState("");
   const [settings, setSettings] = useState<BoardAction | null>(null);

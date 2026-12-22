@@ -12,7 +12,7 @@ const rows = Array.from({ length: 60 }, (_, i) => ({
   client_code: "CODE-" + i, currency_name: "USD", currency: "840",
   project: "Channel " + Math.floor(i / 25), country: "AU", country_name: "Австралия",
   status: i === 59 ? "" : "Готов к отправке",
-  latest_tracking: "", latest_delivery: null,
+  latest_tracking: "", latest_delivery: null, latest_fees: {},
 }));
 const recipient = { name: "Test Recipient", phone: "", email: "", city: "Sydney",
   street: "Example Street", postal: "2000", region: "NSW" };
@@ -33,13 +33,18 @@ const pending = { status: "pending", label: "Ждём статус", checked_at:
 Object.assign(rows[28], {
   tracking: "EG000000028KR", delivery: delivered,
   ems_tracking: "EG000000028KR", ems_delivery: delivered, ems_sync: "conflict",
+  fee_krw: "30000", fee_usd: "22.50",
   fedex_tracking: "100000000028", fedex_delivery: { ...pending, unavailable: true }, fedex_sync: "pending",
   latest_tracking: "100000000028", latest_delivery: { ...pending, unavailable: true },
 });
 Object.assign(rows[29], {
   fedex_tracking: "100000000029", fedex_delivery: { ...inTransit, unavailable: true },
   latest_tracking: "100000000029", latest_delivery: { ...inTransit, unavailable: true },
+  latest_fees: { USD: "41.2", KRW: "54933" },
 });
+Object.assign(rows[30], { latest_tracking: "EG000000030KR", latest_fees: { KRW: "78000" } });
+Object.assign(rows[31], { latest_tracking: "100000000031", latest_fees: { USD: "60" } });
+Object.assign(rows[32], { latest_tracking: "100000000032", latest_fees: { EUR: "65" } });
 const services = {
   FEDEX_INTERNATIONAL_PRIORITY: "FedEx International Priority",
   INTERNATIONAL_ECONOMY: "FedEx International Economy",
@@ -106,7 +111,6 @@ async function run() {
   try {
     await new Promise(resolve => files.listen(0, "127.0.0.1", resolve));
     const origin = "http://127.0.0.1:" + files.address().port;
-    await page.clock.install();
     await page.addInitScript(() => { window.WebSocket = class { addEventListener() {} close() {} }; });
     await page.route("**/*", async route => {
       const url = new URL(route.request().url()), p = url.pathname, q = url.searchParams;
@@ -167,6 +171,7 @@ async function run() {
             created: new Date().toISOString(), has_invoice: true, onec_sync: "synced"});
           sample.latest_tracking = sample.fedex_tracking = fedexDocs[0].tracking;
           sample.latest_delivery = sample.fedex_delivery = fedexDocs[0].delivery;
+          sample.latest_fees = n === 1 ? {} : { USD: "41.2", KRW: "54933" };
           return send(fedexDocs[0]);
         }
         if (p.endsWith("/documents")) return send(fedexDocs);
@@ -237,6 +242,7 @@ async function run() {
           const previous_delivery = documents.find(doc => doc.tracking === previous_tracking)?.delivery;
           const fees = replacement ? {fee_krw:"50000", fee_usd:"37.50"} : {fee_krw:"40000", fee_usd:"30.00"};
           Object.assign(rows[25], { tracking, ems_tracking: tracking, ems_delivery: delivery,
+            latest_fees: { KRW: fees.fee_krw, USD: fees.fee_usd },
             latest_tracking: tracking, latest_delivery: delivery, ems_sync: replacement ? "synced" : "pending", ...fees });
           documents.unshift({ id: replacement ? "second" : "first", mode: body.mode, options: body.parcel, state: "ready",
             tracking, delivery, previous_tracking, previous_delivery, ...fees, onec_sync: rows[25].ems_sync,
@@ -274,17 +280,17 @@ async function run() {
     const text = s => page.getByText(s, { exact: true });
     await text("1–25 из 60").waitFor();
     assert.equal(await page.locator(".oc-register tbody tr").count(), 25);
-    await page.locator("nav").getByRole("button", { name: "Заказы", exact: true }).waitFor();
+    await page.locator("nav").getByRole("link", { name: "Заказы", exact: true }).waitFor();
     await page.locator(".oc-pager").getByText("2", { exact: true }).click();
     await text("26–50 из 60").waitFor();
     const rowFor = i => page.locator(".oc-register tbody tr").filter({has: text("Test buyer " + i)});
-    const checkTracking = async (i, tracking, label) => {
+    const checkTracking = async (i, tracking, label, fee) => {
       const row = rowFor(i);
       await row.locator(".oc-track .tracking-value").filter({hasText: tracking}).waitFor();
       assert.equal(await row.locator(".oc-track").count(), 1);
       assert.equal((await row.locator(".oc-track .delivery-badge").innerText()).trim(), label);
       const cell = row.locator("td").filter({has: page.locator(".oc-status")});
-      assert.equal((await cell.innerText()).replace(/\s+/g, " ").trim(), [rows[i].status, tracking, label].join(" "));
+      assert.equal((await cell.innerText()).replace(/\s+/g, " ").trim(), [rows[i].status, tracking, label, fee].join(" "));
     };
     const jump = async (target, backTo) => {
       await page.waitForURL(origin + target);
@@ -717,7 +723,7 @@ async function run() {
     assert.equal(submissions[0].parcel.service, "31");
     assert.equal(submissions[0].parcel.items[4].description, "Filter AND Seal, (L) - 2 X 3");
     assert.equal(submissions[0].parcel.items[4].part, "PART-5");
-    await checkTracking(25, "EG000000001KR", "В пути");
+    await checkTracking(25, "EG000000001KR", "В пути", "Квитанция 40 000 ₩ $30.00");
     await button("Повторить запись трека в 1С").click();
     await text("Трек в 1С").waitFor();
     assert.equal(emsCalls.filter(p=>p.endsWith("/documents")).length, 1);
@@ -798,9 +804,13 @@ async function run() {
     assert.equal(await page.locator(".oc-summary").getByRole("button", {name: /EMS|FedEx/}).count(), 0);
     await button("Закрыть заказ").click();
     await text("26–50 из 60").waitFor();
-    await checkTracking(25, "EG000000002KR", "Ждём статус");
-    await checkTracking(28, "100000000028", "Статус недоступен");
-    await checkTracking(29, "100000000029", "В пути");
+    await checkTracking(25, "EG000000002KR", "Ждём статус", "Квитанция 50 000 ₩ $37.50");
+    await checkTracking(28, "100000000028", "Статус недоступен", "Тариф не сохранён");
+    await checkTracking(29, "100000000029", "В пути", "Квитанция 54 933 ₩ $41.20");
+    const listedFee = async i => (await rowFor(i).locator(".oc-receipt-fee").innerText()).replace(/\s+/g, " ");
+    assert.equal(await listedFee(30), "Квитанция 78 000 ₩ Нет курса USD");
+    assert.equal(await listedFee(31), "Квитанция $60.00 Нет курса KRW");
+    assert.equal(await listedFee(32), "Квитанция 65 EUR");
     assert.equal(await page.locator(".oc-register .oc-track a").count(), 0);
     assert.match(await rowFor(29).locator(".delivery-badge").getAttribute("title"), /Не удалось обновить статус/);
     await text("Test buyer 28").click();
@@ -887,6 +897,11 @@ async function run() {
     assert.equal(await page.locator(".oc-register tbody tr:first-child td:nth-child(3) b").innerText(), "Test buyer 59");
     await page.locator(".oc-pager").getByText("2", { exact: true }).click();
     await text("26–50 из 60").waitFor();
+    const listScroll = page.locator(".oc-scroll");
+    await listScroll.evaluate(el => { el.scrollTop = 320; });
+    await page.reload();
+    await text("26–50 из 60").waitFor();
+    assert.equal(await listScroll.evaluate(el => el.scrollTop), 320);
     assert.equal(lastParams.get("sort"), "amount");
     assert.equal(lastParams.get("direction"), "desc");
     await sortButton("Итого").click();
@@ -912,6 +927,8 @@ async function run() {
     await choose("Статус заказа", "Не указано");
     await text("1–1 из 1").waitFor();
     await text("Test buyer 59").waitFor();
+    await page.reload();
+    await text("1–1 из 1").waitFor();
     assert.equal(lastParams.get("status"), "");
     assert.equal(lastParams.get("country"), "Австралия");
     assert.equal(lastParams.get("project"), "Channel 2");
@@ -934,13 +951,25 @@ async function run() {
       await rowFor(i).locator(".oc-track").getByText(rows[i].tracking, {exact: true}).waitFor();
       assert.equal(await rowFor(i).locator(".oc-track").innerText(), rows[i].tracking);
       assert.equal(await rowFor(i).locator(".delivery-badge").count(), 0, "external tracking number");
+      assert.doesNotMatch(await rowFor(i).innerText(), /Квитанция|Тариф не сохранён/);
       assert.equal(lastParams.get("q"), term);
       assert.equal(lastParams.get("page"), "1");
     }
     await page.getByLabel("Поиск заказов").fill("1059");
     await button("Найти").click();
     await text("1–1 из 1").waitFor();
-    await text("Test buyer 59").waitFor();
+    await text("Test buyer 59").click();
+    // Keep the native Navigation Timing API for the preceding scroll restoration check.
+    await page.clock.install();
+    await text("TEST-PART").waitFor();
+    await page.reload();
+    await text("TEST-PART").waitFor();
+    await text("1–1 из 1").waitFor();
+    assert.equal(await search.inputValue(), "1059");
+    assert.equal(lastParams.get("page_size"), "50");
+    assert.equal(lastParams.get("q"), "1059");
+    await page.getByRole("dialog").getByText("Заказ WEB-9", {exact: true}).waitFor();
+    await button("Закрыть заказ").click();
     await button("Сбросить поиск").click();
     await text("1–50 из 60").waitFor();
     failed = true;
@@ -975,10 +1004,12 @@ async function run() {
       ems_tracking: "EG000000003KR", ems_delivery: { ...pending, document_id: emsId },
       fedex_tracking: "100000000003", fedex_delivery: { ...delivered, document_id: fedexId },
       latest_tracking: "EG000000003KR", latest_delivery: { ...pending, document_id: emsId },
+      latest_fees: { KRW: "120000", USD: "90" },
     });
     await button("Обновить").click();
     const listed = rowFor(0).locator(".oc-track .delivery-badge");
     await rowFor(0).getByText("Ждём статус", { exact: true }).waitFor();
+    assert.equal(await listedFee(0), "Квитанция 120 000 ₩ $90.00");
     await text("Test buyer 0").click();
     await text("TEST-PART").waitFor();
     assert.equal(await page.locator(".oc-detail").evaluate(el => el.scrollWidth - el.clientWidth), 0);

@@ -1,3 +1,4 @@
+import { useReloadPosition } from "./reloadPosition";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Loader, Modal, Tooltip } from "@mantine/core";
@@ -2001,8 +2002,11 @@ export function Procurement({
   user: User;
 }) {
   const cache = useQueryClient();
-  const [vendorId, setVendorId] = useState(0),
-    [docId, setDocId] = useState(0);
+  const saved = useReloadPosition(
+    user.id, "procurement", (): { vendorId: number; docId: number } => ({ vendorId, docId }),
+  );
+  const [vendorId, setVendorId] = useState(saved?.vendorId ?? 0),
+    [docId, setDocId] = useState(saved?.docId ?? 0);
   const [editVendor, setEditVendor] = useState(false),
     [editing, setEditing] = useState(false);
   const vendors = useQuery({

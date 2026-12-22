@@ -331,7 +331,9 @@ def test_order_tracking_by_uuid_and_storage_failure(client, tracking_session):
             db.add(ShipmentStatus(document_id=data[0]["delivery"]["document_id"],
                                   invoice_id=a["id"], tracking="EG000000001KR", status="delivered"))
         assert data[0]["fee_krw"] == "40000" and data[0]["fee_usd"] == "30.00"
+        assert data[0]["latest_fees"] == {"KRW": "40000", "USD": "30.00"}
         assert data[2]["fee_krw"] == data[2]["fee_usd"] == ""
+        assert data[2]["latest_fees"] == {}
         assert fetch.call_count == 1
         fetch.return_value = detail() | a | {"tracking": ""}
         d = client.get(url + "/" + a["id"]).json()
@@ -358,6 +360,7 @@ def test_order_tracking_by_uuid_and_storage_failure(client, tracking_session):
         assert result["fedex_tracking"] == result["tracking"] == "222222222222"
         assert result["latest_tracking"] == result["fedex_tracking"]
         assert result["latest_delivery"] == result["fedex_delivery"]
+        assert result["latest_fees"] == {}
         assert result["fedex_sync"] == "pending"
         fetch.return_value = detail() | c
         history = client.get(url + "/" + c["id"]).json()["shipping_receipts"]
@@ -366,14 +369,22 @@ def test_order_tracking_by_uuid_and_storage_failure(client, tracking_session):
         assert history[1]["archived"] == "cancelled"
 
 
-@pytest.mark.parametrize("newest", ["ems", "fedex"])
-def test_latest_tracking_follows_issue_time_not_sync_or_scan(client, tracking_session, newest):
+@pytest.mark.parametrize(("newest", "charge", "expected_fees"), [
+    ("ems", {"USD": "58.50"}, {"KRW": "40000", "USD": "28.00"}),
+    ("fedex", {"USD": "58.50"}, {"KRW": "78000", "USD": "58.50"}),
+    ("fedex", {"KRW": "65400"}, {"KRW": "65400", "USD": "49.05"}),
+    ("fedex", {}, {}),  # Neither the older EMS fee nor the invoice's shipping amount applies.
+])
+def test_latest_tracking_follows_issue_time_not_sync_or_scan(
+    client, tracking_session, monkeypatch, newest, charge, expected_fees,
+):
     from app.core.security import encrypt
     from app.fedex.model import FedexDocument
     from app.models import EmsDocument
     from app.services.delivery import ShipmentStatus
 
     order, manual = row(), row()
+    monkeypatch.setattr("app.ems.money.delivery_rate", lambda: "0.00075")
     issued = datetime(2026, 2, 1, 10, tzinfo=UTC)
     ems, fedex = "EG000000011KR", "123456789012"
     previous, expected = (fedex, ems) if newest == "ems" else (ems, fedex)
@@ -381,12 +392,13 @@ def test_latest_tracking_follows_issue_time_not_sync_or_scan(client, tracking_se
     manual["tracking"] = "external"
     invoice = order["id"]
     fedex_id = str(uuid4())
-    snapshot = encrypt({"carrier_charge": {"USD": "58.50"}, "shipping_cents": 550}, fedex_id)
+    snapshot = encrypt({"carrier_charge": charge, "shipping_cents": 550}, fedex_id)
     with tracking_session.begin() as db:
         docs = [
             EmsDocument(invoice_id=invoice, mode="production", state="ready",
                         fingerprint="ems", snapshot="unused",
-                        receipt={"tracking": ems, "prcpaymethcd": "12"},
+                        receipt={"tracking": ems, "prcpaymethcd": "12",
+                                 "fee": "40000", "usd_per_krw": "0.0007"},
                         created_at=issued + timedelta(minutes=int(newest == "ems"))),
             FedexDocument(id=fedex_id, invoice_id=invoice, state="saving", tracking=fedex,
                           service="INTERNATIONAL_ECONOMY", duties="DDU", invoice="ETD",
@@ -406,8 +418,12 @@ def test_latest_tracking_follows_issue_time_not_sync_or_scan(client, tracking_se
                              snapshot="unused", created_at=issued + timedelta(hours=1)))
 
     page = dict(page=1, page_size=25, total=2, orders=[order, manual])
-    with patch.object(orders, "fetch", return_value=page):
+    with patch.object(orders, "fetch", return_value=page), patch.object(
+        orders, "fedex_charge", wraps=orders.fedex_charge,
+    ) as read_charge:
         primary, external = client.get(url).json()["orders"]
+    assert read_charge.call_count == int(newest == "fedex")
+    assert primary["latest_fees"] == expected_fees and external["latest_fees"] == {}
     assert primary["latest_tracking"] == expected
     assert primary["latest_delivery"] == primary[newest + "_delivery"]
     assert primary["latest_delivery"]["status"] == "in_transit"
@@ -416,16 +432,30 @@ def test_latest_tracking_follows_issue_time_not_sync_or_scan(client, tracking_se
     assert external["tracking"] == "external"
     assert external["latest_tracking"] == "" and external["latest_delivery"] is None
     with patch.object(orders, "fetch", return_value=detail() | order):
-        labels = client.get(f"{url}/{invoice}").json()["shipping_receipts"]
+        card = client.get(f"{url}/{invoice}").json()
+        labels = card["shipping_receipts"]
+    assert card["latest_fees"] == labels[0]["fees"] == expected_fees
     assert [doc["tracking"] for doc in labels] == [expected, "123456789013", previous]
     assert labels[0]["delivery"] == primary["latest_delivery"]
     assert labels[1]["archived"] == "cancelled" and labels[1]["fees"] == {}
     assert labels[2]["delivery"]["status"] == "delivered"
     fedex_doc = next(doc for doc in labels if doc["id"] == fedex_id)
-    assert fedex_doc["fees"] == {"USD": "58.50"} and fedex_doc["has_invoice"]
+    assert fedex_doc["fees"] == (expected_fees if newest == "fedex" else charge)
+    assert fedex_doc["has_invoice"]
     assert "snapshot" not in fedex_doc and "shipping_cents" not in fedex_doc
     with patch.object(orders, "fetch", return_value=detail() | manual):
         assert client.get(url + "/" + manual["id"]).json()["shipping_receipts"] == []
+
+
+def test_carrier_currency_fallback_and_rounding(monkeypatch):
+    from app.ems.money import converted_charge
+
+    monkeypatch.setattr("app.ems.money.delivery_rate", lambda: "")
+    assert converted_charge({"KRW": "30000"}) == {"KRW": "30000"}
+    assert converted_charge({"USD": "27.50"}) == {"USD": "27.50"}
+    assert converted_charge({"USD": "1.01"}, "0.0008") == {"USD": "1.01", "KRW": "1263"}
+    assert converted_charge({"KRW": "10010"}, "0.0005") == {"KRW": "10010", "USD": "5.01"}
+    assert converted_charge({"EUR": "17"}, "0.0008") == {"EUR": "17"}
 
 
 def test_quote_requires_order_access_and_matching_id(client):

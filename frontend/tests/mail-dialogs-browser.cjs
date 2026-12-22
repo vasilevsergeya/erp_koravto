@@ -145,12 +145,13 @@ const { chromium } = require("playwright");
         "",
       ) + "/mail",
     );
-    await page.getByRole("button", {name: "Почта · 4", exact: true}).waitFor();
+    await page.getByRole("link", {name: "Почта · 4", exact: true}).waitFor();
     await page.locator('[data-dialog-id="email-1"]').click();
     const cards = page.locator(".crm-message");
     await cards.nth(2).waitFor();
     const details = page.locator(".onec-customer-details");
     await details.getByText("Example Auto Parts").waitFor();
+    await details.locator(".onec-order-toggle").first().click();
     const visible = await details.innerText();
     for(const value of ["Alex Morgan","AM","Australia","orders@example.test",...profile.phones,
       "25 Example Street","Unit 4","Building B","Sydney","NSW","0200","Опт","FCA","SHOP-1258",

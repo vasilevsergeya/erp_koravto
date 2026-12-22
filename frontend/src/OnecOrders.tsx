@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useReloadPosition } from "./reloadPosition";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   ActionIcon, Alert, Button, Drawer, Group, Loader, NativeSelect, Pagination, Select, TextInput,
 } from "@mantine/core";
@@ -32,6 +33,7 @@ type Order = {
   delivery?: Delivery | null;
   latest_tracking: string;
   latest_delivery?: Delivery | null;
+  latest_fees?: Record<string, string>;
   linked_dialogs?: Conversation["linked_dialogs"];
 };
 type Choices = { projects: string[]; countries: string[]; statuses: string[] };
@@ -270,6 +272,19 @@ function receiptPrice(code: string, value: string) {
   const amount = Number(value);
   if (code === "USD") return "$" + amount.toFixed(2);
   return numberFormat.format(amount) + (code === "KRW" ? " ₩" : " " + code);
+}
+
+function LatestReceiptFee({ fees = {} }: { fees?: Order["latest_fees"] }) {
+  const codes = fees.KRW && fees.USD ? ["KRW", "USD"] : Object.keys(fees);
+  if (!codes.length) return <small>Тариф не сохранён</small>;
+  return (
+    <div className="oc-receipt-fee">
+      Квитанция
+      {codes.map(code => <span key={code}>{receiptPrice(code, fees[code])}</span>)}
+      {fees.KRW && !fees.USD && <small>Нет курса USD</small>}
+      {fees.USD && !fees.KRW && <small>Нет курса KRW</small>}
+    </div>
+  );
 }
 
 function ShippingReceipts({ receipts, open }: {
@@ -570,28 +585,38 @@ export function DialogOrderDrawer({ order, onClose }: { order: DialogOrder; onCl
 
 type ListPosition = {
   page: number; size: number; input: string; search: string;
-  filters: Filters; sorting: Sorting; expanded: boolean; scroll: number;
+  filters: Filters; sorting: Sorting; expanded: boolean; scroll: number; left: number;
+  userId: string; selectedId?: string;
 };
 
-export function OnecOrders() {
-  const saved: ListPosition | undefined = history.state?.orderList;
+export function OnecOrders({ userId }: { userId: string }) {
+  const saved: ListPosition | undefined = history.state?.orderList?.userId === userId
+    ? history.state.orderList : undefined;
   const [page, setPage] = useState(saved?.page ?? 1);
   const [size, setSize] = useState(saved?.size ?? 25);
   const [input, setInput] = useState(saved?.input ?? "");
   const [search, setSearch] = useState(saved?.search ?? "");
-  const [selected, setSelected] = useState<Order>();
+  const [selectedId, setSelectedId] = useState(saved?.selectedId);
   const [filters, setFilters] = useState<Filters>(saved?.filters ?? clearFilters);
   const [sorting, setSorting] = useState<Sorting>(saved?.sorting ?? newest);
   const [choices, setChoices] = useState<Choices>({ projects: [], countries: [], statuses: [] });
   const [expanded, setExpanded] = useState(saved?.expanded ?? false);
   const scroll = useRef<HTMLDivElement>(null);
-  const restore = useRef(saved?.scroll);
-  const remember = () => {
+  const reload = useReloadPosition(userId, "order-scroll", () => ({
+    scroll: scroll.current?.scrollTop ?? 0, left: scroll.current?.scrollLeft ?? 0,
+  }));
+  const restore = useRef(reload ?? saved);
+  // Keep each tab's position on its own history entry. Re-fetch the selected
+  // order by ID, never persist the customer's order or a shipment form.
+  const remember = useCallback(() => {
+    if (location.pathname !== "/orders") return;
     const orderList: ListPosition = {
-      page, size, input, search, filters, sorting, expanded, scroll: scroll.current?.scrollTop ?? 0,
+      userId, page, size, input, search, filters, sorting, expanded, selectedId,
+      scroll: restore.current?.scroll ?? scroll.current?.scrollTop ?? 0,
+      left: restore.current?.left ?? scroll.current?.scrollLeft ?? 0,
     };
     history.replaceState({ ...history.state, orderList }, "");
-  };
+  }, [userId, page, size, input, search, filters, sorting, expanded, selectedId]);
   const invalidRange = !!(filters.date_from && filters.date_to && filters.date_from > filters.date_to);
   const activeCount = Number(!!(filters.date_from || filters.date_to)) +
     [filters.project, filters.country, filters.status].filter(v => v !== null).length;
@@ -628,13 +653,29 @@ export function OnecOrders() {
     enabled: !invalidRange,
     retry: false, gcTime: 0, refetchOnWindowFocus: false,
   });
+  const selected = data?.orders.find(row => row.id === selectedId);
   useEffect(() => {
     if (data?.filters) setChoices(data.filters);
-    if (data && scroll.current && restore.current != null) {
-      scroll.current.scrollTop = restore.current;
+  }, [data]);
+  useLayoutEffect(() => {
+    const list = scroll.current;
+    if (list && restore.current) {
+      list.scrollTop = restore.current.scroll;
+      list.scrollLeft = restore.current.left;
       restore.current = undefined;
     }
-  }, [data]);
+    remember();
+    let timer: number | undefined;
+    const onScroll = () => {
+      clearTimeout(timer);
+      timer = window.setTimeout(remember, 150);
+    };
+    list?.addEventListener("scroll", onScroll);
+    return () => {
+      clearTimeout(timer);
+      list?.removeEventListener("scroll", onScroll);
+    };
+  }, [data, remember]);
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / size));
   useEffect(() => {
     if (data && page > pages) setPage(pages);
@@ -715,12 +756,12 @@ export function OnecOrders() {
               <th aria-label="Открыть" />
             </tr></thead>
             <tbody>{data.orders.map((o) => (
-              <tr key={o.id} onClick={() => setSelected(o)}>
+              <tr key={o.id} onClick={() => setSelectedId(o.id)}>
                 <td>
                   <div className="oc-order-cell">
                     <div>
                       <button className="oc-open" type="button" aria-label={"Открыть заказ " + orderNumber(o) + ", " + o.number}
-                        onClick={(e) => { e.stopPropagation(); setSelected(o); }}>{orderNumber(o)}</button>
+                        onClick={(e) => { e.stopPropagation(); setSelectedId(o.id); }}>{orderNumber(o)}</button>
                       {o.channel && o.channel !== o.number && <small>{o.number}</small>}
                     </div>
                     {!!o.linked_dialogs?.length && <div onClickCapture={remember}>
@@ -742,6 +783,7 @@ export function OnecOrders() {
                         delivery={o.latest_tracking ? o.latest_delivery : o.delivery} />
                     </small>
                   )}
+                  {o.latest_tracking && <LatestReceiptFee fees={o.latest_fees} />}
                 </td>
                 <td><ChevronRight size={15} aria-hidden /></td>
               </tr>
@@ -761,10 +803,10 @@ export function OnecOrders() {
           </label>
         </div>
       </>}
-      <Drawer opened={!!selected} position="right" onClose={() => setSelected(undefined)}
+      <Drawer opened={!!selectedId} position="right" onClose={() => setSelectedId(undefined)}
         title={<b>Заказ {selected && orderNumber(selected)}</b>} size="min(1080px, 100vw)"
         closeButtonProps={{ "aria-label": "Закрыть заказ" }}>
-        {selected && <OrderCard key={selected.id} id={selected.id} />}
+        {selectedId && <OrderCard key={selectedId} id={selectedId} />}
       </Drawer>
     </section>
   );
