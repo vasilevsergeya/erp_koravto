@@ -3,18 +3,17 @@ import {
   ActionIcon, Alert, Button, Drawer, Group, Loader, NativeSelect, Pagination, Select, TextInput,
 } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, Calculator, ChevronRight, ListFilter, PackageCheck, RefreshCw, RotateCcw, Search, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, Calculator, ChevronDown, ChevronRight, Download, Ellipsis, ListFilter, PackageCheck, RefreshCw, RotateCcw, Search, X } from "lucide-react";
 import { api, type Conversation } from "./api";
 import { ChannelLink } from "./CustomerMarks";
 import type { DialogOrder } from "./OneCCustomerDetails";
 import { Fedex, type FedexPackaging } from "./Fedex";
 import { Ems } from "./Ems";
-import { EmsFee, type PostalFee } from "./EmsFee";
 import { TrackingNumber, type Delivery } from "./TrackingNumber";
 import { PurchaseStatus, type PurchaseProgress } from "./ProcurementProgress";
 import "./order-register.css";
 
-type Order = PostalFee & {
+type Order = {
   id: string;
   number: string;
   channel: string;
@@ -33,12 +32,6 @@ type Order = PostalFee & {
   delivery?: Delivery | null;
   latest_tracking: string;
   latest_delivery?: Delivery | null;
-  fedex_tracking: string;
-  fedex_delivery?: Delivery | null;
-  fedex_sync: string;
-  ems_tracking: string;
-  ems_delivery?: Delivery | null;
-  ems_sync: string;
   linked_dialogs?: Conversation["linked_dialogs"];
 };
 type Choices = { projects: string[]; countries: string[]; statuses: string[] };
@@ -106,7 +99,18 @@ type Item = {
   ems_rejected_hs?: string;
   origin: string;
 };
+type ShippingReceipt = {
+  id: string;
+  carrier: "fedex" | "ems";
+  created: string;
+  tracking: string;
+  delivery: Delivery;
+  archived: "" | "cancelled" | "replaced";
+  has_invoice: boolean;
+  fees: Record<string, string>;
+};
 type Detail = Order & {
+  shipping_receipts?: ShippingReceipt[];
   posted: boolean;
   closed: boolean;
   returns: boolean;
@@ -260,6 +264,70 @@ type ShippingPanel =
   | { carrier: "fedex"; service?: string }
   | { carrier: "ems"; service?: "31" | "32"; editHs?: HsTarget };
 
+const issuedAt = new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short" });
+
+function receiptPrice(code: string, value: string) {
+  const amount = Number(value);
+  if (code === "USD") return "$" + amount.toFixed(2);
+  return numberFormat.format(amount) + (code === "KRW" ? " ₩" : " " + code);
+}
+
+function ShippingReceipts({ receipts, open }: {
+  receipts: ShippingReceipt[]; open: (panel: ShippingPanel) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const historyId = useId();
+  const active = !receipts[0].archived;
+  const previous = active ? receipts.slice(1) : receipts;
+  const renderReceipt = (doc: ShippingReceipt) => {
+    const fedex = doc.carrier === "fedex";
+    const carrier = fedex ? "FedEx" : "EMS";
+    const name = !fedex && doc.tracking.startsWith("UP") ? "EMS Premium" : carrier;
+    const base = "/api/" + doc.carrier + "/documents/" + doc.id;
+    const isFirst = receipts.find(d => d.carrier === doc.carrier) === doc;
+    return (
+      <article className="oc-receipt" key={doc.id} aria-label={name + " · " + doc.tracking}>
+        <div className="oc-receipt-head">
+          <strong>{name}</strong>
+          <time dateTime={doc.created}>{issuedAt.format(new Date(doc.created))}</time>
+          {isFirst && <button className="oc-receipt-more" type="button" aria-label={"Документы " + carrier}
+            title={"Документы " + carrier + " и параметры печати"} onClick={() => open({ carrier: doc.carrier })}>
+            <Ellipsis size={17} aria-hidden />
+          </button>}
+        </div>
+        <div className="oc-receipt-track">
+          <TrackingNumber value={doc.tracking} delivery={doc.delivery} showUnavailable />
+        </div>
+        {doc.archived && <small>{doc.archived === "cancelled" ? "Отменена только в ERP" : "Заменена при перевыпуске"}</small>}
+        <div className="oc-receipt-fee">
+          {Object.entries(doc.fees).map(([code, value]) => <span key={code}>{receiptPrice(code, value)}</span>)}
+          {!Object.keys(doc.fees).length && <small>Тариф не сохранён</small>}
+        </div>
+        <div className="oc-receipt-files">
+          <a download href={base + (fedex ? "/label.pdf" : "/pdf?label_only=true")}
+            title={(fedex ? "Скачать квитанцию PDF" : "Скачать бланк A4 в PDF") + " · " + doc.tracking}>
+            <Download size={13} aria-hidden />Квитанция
+          </a>
+          {doc.has_invoice && <a download href={base + (fedex ? "/invoice.pdf" : "/pdf")}
+            title={(fedex ? "Скачать инвойс PDF" : "Скачать квитанцию с инвойсом PDF") + " · " + doc.tracking}>
+            <Download size={13} aria-hidden />{fedex ? "Инвойс" : "С инвойсом"}
+          </a>}
+        </div>
+      </article>
+    );
+  };
+  return <div className="oc-receipts">
+    {active && renderReceipt(receipts[0])}
+    {!!previous.length && <>
+      <button type="button" className="oc-receipts-toggle" aria-controls={historyId} aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}>
+        <ChevronDown size={15} aria-hidden />{expanded ? "Свернуть историю" : "Все квитанции · " + receipts.length}
+      </button>
+      <div id={historyId} hidden={!expanded}>{expanded && previous.map(renderReceipt)}</div>
+    </>}
+  </div>;
+}
+
 function OrderDetails({ order: o }: { order: Detail }) {
   const [panel, setPanel] = useState<ShippingPanel>();
   const [selectedRate, setSelectedRate] = useState<Rate>();
@@ -335,25 +403,15 @@ function OrderDetails({ order: o }: { order: Detail }) {
         </section>
         <section>
           <h3>Доставка</h3>
+          {!!o.shipping_receipts?.length && <ShippingReceipts receipts={o.shipping_receipts} open={setPanel} />}
           <dl>
-            <dt>Перевозчик</dt><dd>{display(o.carrier)}</dd>
-            {o.fedex_tracking && <>
-              <dt>Трек FedEx</dt><dd><TrackingNumber value={o.fedex_tracking} delivery={o.fedex_delivery} />
-                <button className="oc-docs" onClick={() => setPanel({ carrier: "fedex" })}>Документы FedEx</button>
-              </dd>
-              <dt>Запись FedEx в 1С</dt><dd>{o.fedex_sync === "synced" ? "Подтверждена"
-                : o.fedex_sync === "conflict" ? "Требуется сверка" : "Ожидает подтверждения"}</dd>
+            {!o.shipping_receipts?.length && <>
+              <dt>Перевозчик</dt><dd>{display(o.carrier)}</dd>
+              {(o.latest_tracking || o.tracking) && <><dt>Трек-номер</dt><dd>
+                <TrackingNumber value={o.latest_tracking || o.tracking}
+                  delivery={o.latest_tracking ? o.latest_delivery : o.delivery} />
+              </dd></>}
             </>}
-            {(!o.fedex_tracking || o.ems_tracking) && <><dt>{o.fedex_tracking ? "Трек EMS" : "Трек-номер"}</dt><dd>
-              <TrackingNumber value={o.ems_tracking || o.tracking} delivery={o.ems_tracking ? o.ems_delivery : o.delivery} />
-              {o.ems_tracking && <><EmsFee fee={o} />
-                <button className="oc-docs" onClick={() => setPanel({ carrier: "ems" })}>Документы EMS</button>
-              </>}</dd></>}
-            {(o.ems_tracking || o.fedex_tracking) && o.tracking && o.tracking !== (o.ems_tracking || o.fedex_tracking) &&
-              <><dt>Трек в 1С</dt><dd><TrackingNumber value={o.tracking} delivery={o.delivery} /></dd></>}
-            {o.ems_tracking && o.ems_sync && <><dt>Запись в 1С</dt>
-              <dd>{o.ems_sync === "synced" ? "Подтверждена" : o.ems_sync === "conflict"
-                ? "Требуется сверка" : "Ожидает подтверждения"}</dd></>}
             <dt>Страна</dt><dd>{country(o)}</dd>
             <dt>Вес, кг</dt><dd>{measure(o.weight_kg)}</dd>
             {o.fedex_packaging ? <>

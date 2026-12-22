@@ -271,6 +271,49 @@ def pdf_bytes(encoded):
     return data
 
 
+def shipment_charge(transaction: dict) -> dict[str, str]:
+    """Optional carrier price for one package. Never use customs freight or a list price."""
+    completed = transaction.get("completedShipmentDetail")
+    rating = completed.get("shipmentRating") if isinstance(completed, dict) else None
+    rating = rating if isinstance(rating, dict) else {}
+    rates = rating.get("shipmentRateDetails") or []
+    actual = rating.get("actualRateType")
+    if not isinstance(rates, list):
+        return {}
+    for row in rates:
+        if not isinstance(row, dict):
+            continue
+        kind = row.get("rateType")
+        if actual and kind != actual:
+            continue
+        if kind and not str(kind).startswith(("PAYOR_ACCOUNT", "ACCOUNT")):
+            continue
+        if not kind and len(rates) > 1:
+            continue
+        charge = _charge(row.get("totalNetCharge"), row.get("currency"))
+        if charge:
+            return charge
+    # receipt() has already validated that the shipment has exactly one piece.
+    if not rates and not actual:
+        pieces = transaction.get("pieceResponses")
+        if isinstance(pieces, list) and len(pieces) == 1 and isinstance(pieces[0], dict):
+            return _charge(pieces[0].get("netChargeAmount"), pieces[0].get("currency"))
+    return {}
+
+
+def _charge(value, currency) -> dict[str, str]:
+    if isinstance(value, dict):
+        currency = value.get("currency", currency)
+        value = value.get("amount")
+    if not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency):
+        return {}
+    if not isinstance(value, (int, float, str, Decimal)) or not re.fullmatch(
+        r"[0-9]{1,12}(?:\.[0-9]{1,4})?", str(value)
+    ):
+        return {}
+    return {currency: str(value)} if Decimal(str(value)) > 0 else {}
+
+
 def receipt(result, previous, service):
     transaction, = result["output"]["transactionShipments"]
     piece, = transaction["pieceResponses"]

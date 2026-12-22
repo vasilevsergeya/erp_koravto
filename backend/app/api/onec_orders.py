@@ -132,7 +132,19 @@ class ExtraReceipt(BaseModel):
     received_qty: Decimal
 
 
+class ShippingReceipt(BaseModel):
+    id: str
+    carrier: Literal["ems", "fedex"]
+    created: datetime
+    tracking: str
+    delivery: dict | None = None
+    archived: Literal["", "cancelled", "replaced"] = ""
+    has_invoice: bool
+    fees: dict[str, str] = Field(default_factory=dict)
+
+
 class Detail(Summary):
+    shipping_receipts: list[ShippingReceipt] = Field(default_factory=list)
     receipt_status: Literal["ok", "forbidden", "unavailable", "legacy"] = "legacy"
     extra_received: list[ExtraReceipt] = Field(default_factory=list)
     posted: bool
@@ -162,12 +174,23 @@ class Detail(Summary):
         return standard_packaging(self.fedex_package_type, self.length, self.width, self.height)
 
 
+def fedex_charge(snapshot: str, document_id: str) -> dict[str, str]:
+    try:
+        return decrypt(snapshot, document_id).get("carrier_charge", {})
+    except (InvalidTag, ValueError):
+        # A missing price must not hide a valid label or its PDF.
+        return {}
+
+
 def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
     # The receipt is saved against the exact invoice before PDF storage. Keep
     # that link authoritative even if the storage service is unavailable.
     by_id = {str(row.id): row for row in rows}
     if not by_id:
         return
+    details = {key: row for key, row in by_id.items() if isinstance(row, Detail)}
+    for detail_row in details.values():
+        detail_row.shipping_receipts = []
     for row in rows:
         row.latest_tracking = ""
         row.fedex_tracking = row.fedex_sync = ""
@@ -185,18 +208,32 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
             latest[invoice_id] = key
             by_id[invoice_id].latest_tracking = track
 
+    # Only the open order needs historical labels, invoice availability and prices.
+    # Keep snapshots and PDF bodies out of the register query.
     fedex = select(
-        FedexDocument.invoice_id, FedexDocument.tracking, FedexDocument.onec_sync, FedexDocument.id,
-        FedexDocument.created_at,
-    ).where(
+        FedexDocument.invoice_id, FedexDocument.tracking, FedexDocument.onec_sync,
+        FedexDocument.id, FedexDocument.created_at, FedexDocument.state,
+    )
+    if details:
+        fedex = fedex.add_columns(FedexDocument.has_invoice, FedexDocument.snapshot)
+    fedex = fedex.where(
         FedexDocument.invoice_id.in_(by_id.keys()),
-        FedexDocument.state.in_(("saving", "ready")),
+        FedexDocument.state.in_(("saving", "ready", "cancelled") if details else ("saving", "ready")),
     ).order_by(FedexDocument.created_at.desc(), FedexDocument.id.desc())
-    for invoice_id, track, status, document_id, created_at in db.execute(fedex):
+    for doc in db.execute(fedex):
+        invoice_id, track, status = doc.invoice_id, doc.tracking, doc.onec_sync
         row = by_id[invoice_id]
-        if row.fedex_tracking or len(track) != 12 or not track.isascii() or not track.isdigit():
+        if len(track) != 12 or not track.isascii() or not track.isdigit():
             continue
-        register(invoice_id, track, document_id, created_at)
+        if invoice_id in details:
+            details[invoice_id].shipping_receipts.append(ShippingReceipt(
+                id=doc.id, carrier="fedex", created=doc.created_at, tracking=track,
+                archived="cancelled" if doc.state == "cancelled" else "",
+                has_invoice=doc.has_invoice, fees=fedex_charge(doc.snapshot, doc.id),
+            ))
+        if row.fedex_tracking or doc.state == "cancelled":
+            continue
+        register(invoice_id, track, doc.id, doc.created_at)
         row.fedex_tracking = track
         row.fedex_sync = status
         if row.tracking.strip() != track and status == "synced":
@@ -212,13 +249,25 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
     ).order_by(EmsDocument.created_at.desc(), EmsDocument.id.desc())
     for invoice_id, receipt, document_id, created_at in db.execute(stmt):
         track = confirmed_track(receipt)
-        if not track or receipt.get("replaced_by") or by_id[invoice_id].ems_tracking:
+        if not track:
             continue
         order = by_id[invoice_id]
+        replaced = receipt.get("replaced_by")
+        if invoice_id not in details and (replaced or order.ems_tracking):
+            continue
+        fees = amounts(receipt)
+        if invoice_id in details:
+            details[invoice_id].shipping_receipts.append(ShippingReceipt(
+                id=document_id, carrier="ems", created=created_at, tracking=track,
+                archived="replaced" if replaced else "", has_invoice=True,
+                fees={currency: fees[key] for currency, key in (("USD", "fee_usd"), ("KRW", "fee_krw"))
+                      if fees.get(key)},
+            ))
+        if replaced or order.ems_tracking:
+            continue
         register(invoice_id, track, document_id, created_at)
         order.ems_tracking = track
         order.ems_sync = receipt.get("onec_sync", "")
-        fees = amounts(receipt)
         order.fee_krw = fees.get("fee_krw", "")
         order.fee_usd = fees.get("fee_usd", "")
         if not order.tracking.strip():
@@ -229,9 +278,10 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
         ):
             order.ems_sync = "conflict"
 
-    lookup = DeliveryLookup(db, (
-        number for r in rows for number in (r.tracking, r.fedex_tracking, r.ems_tracking)
-    ))
+    numbers = [number for r in rows for number in (r.tracking, r.fedex_tracking, r.ems_tracking)]
+    for detail_row in details.values():
+        numbers.extend(label.tracking for label in detail_row.shipping_receipts)
+    lookup = DeliveryLookup(db, numbers)
 
     def status_for(ident, track):
         return lookup.get(ident, track, issued=issued.get((ident, track)))
@@ -242,6 +292,13 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
         order.ems_delivery = status_for(invoice_id, order.ems_tracking)
         order.delivery = status_for(invoice_id, order.tracking)
         order.latest_delivery = status_for(invoice_id, order.latest_tracking)
+        if isinstance(order, Detail):
+            current_id = (order.latest_delivery or {}).get("document_id")
+            order.shipping_receipts.sort(
+                key=lambda label: (label.id == current_id, label.created, label.id), reverse=True,
+            )
+            for label in order.shipping_receipts:
+                label.delivery = lookup.get(invoice_id, label.tracking, issued=label.id)
 
 
 def attach_hs_rejections(db: Session, order: Detail) -> None:

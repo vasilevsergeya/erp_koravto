@@ -321,6 +321,7 @@ def test_order_tracking_by_uuid_and_storage_failure(client, tracking_session):
         data = client.get(url).json()["orders"]
         assert [o["tracking"] for o in data] == ["EG000000001KR", "UP000000001KR", ""]
         assert [o["latest_tracking"] for o in data] == ["EG000000001KR", "UP000000001KR", ""]
+        assert all("shipping_receipts" not in o for o in data)
         assert data[0]["latest_delivery"] == data[0]["ems_delivery"]
         assert data[2]["latest_delivery"] is None
         assert data[0]["ems_sync"] == "pending" and data[2]["ems_sync"] == ""
@@ -335,6 +336,12 @@ def test_order_tracking_by_uuid_and_storage_failure(client, tracking_session):
         fetch.return_value = detail() | a | {"tracking": ""}
         d = client.get(url + "/" + a["id"]).json()
         assert d["tracking"] == d["ems_tracking"] == "EG000000001KR"
+        current, previous = d["shipping_receipts"]
+        assert current["fees"] == {"KRW": "40000", "USD": "30.00"}
+        assert current["carrier"] == "ems" and current["delivery"]["status"] == "delivered"
+        assert current["tracking"] == d["latest_tracking"] and not current["archived"]
+        assert previous["tracking"] == "EG000000005KR" and previous["archived"] == "replaced"
+        assert previous["fees"] == {} and previous["delivery"]["status"] == "pending"
         fetch.return_value["tracking"] = "previous"
         d = client.get(url + "/" + a["id"]).json()
         assert d["tracking"] == "previous" and d["ems_sync"] == "conflict"
@@ -352,10 +359,16 @@ def test_order_tracking_by_uuid_and_storage_failure(client, tracking_session):
         assert result["latest_tracking"] == result["fedex_tracking"]
         assert result["latest_delivery"] == result["fedex_delivery"]
         assert result["fedex_sync"] == "pending"
+        fetch.return_value = detail() | c
+        history = client.get(url + "/" + c["id"]).json()["shipping_receipts"]
+        assert [doc["tracking"] for doc in history] == ["222222222222", "111111111111"]
+        assert history[0]["fees"] == {} and not history[0]["has_invoice"]
+        assert history[1]["archived"] == "cancelled"
 
 
 @pytest.mark.parametrize("newest", ["ems", "fedex"])
 def test_latest_tracking_follows_issue_time_not_sync_or_scan(client, tracking_session, newest):
+    from app.core.security import encrypt
     from app.fedex.model import FedexDocument
     from app.models import EmsDocument
     from app.services.delivery import ShipmentStatus
@@ -367,15 +380,17 @@ def test_latest_tracking_follows_issue_time_not_sync_or_scan(client, tracking_se
     order["tracking"] = previous
     manual["tracking"] = "external"
     invoice = order["id"]
+    fedex_id = str(uuid4())
+    snapshot = encrypt({"carrier_charge": {"USD": "58.50"}, "shipping_cents": 550}, fedex_id)
     with tracking_session.begin() as db:
         docs = [
             EmsDocument(invoice_id=invoice, mode="production", state="ready",
                         fingerprint="ems", snapshot="unused",
                         receipt={"tracking": ems, "prcpaymethcd": "12"},
                         created_at=issued + timedelta(minutes=int(newest == "ems"))),
-            FedexDocument(invoice_id=invoice, state="saving", tracking=fedex,
+            FedexDocument(id=fedex_id, invoice_id=invoice, state="saving", tracking=fedex,
                           service="INTERNATIONAL_ECONOMY", duties="DDU", invoice="ETD",
-                          snapshot="unused", onec_sync="pending",
+                          snapshot=snapshot, onec_sync="pending", has_invoice=True,
                           created_at=issued + timedelta(minutes=int(newest == "fedex"))),
         ]
         db.add_all(docs)
@@ -400,6 +415,17 @@ def test_latest_tracking_follows_issue_time_not_sync_or_scan(client, tracking_se
     assert (primary["ems_tracking"], primary["fedex_tracking"]) == (ems, fedex)
     assert external["tracking"] == "external"
     assert external["latest_tracking"] == "" and external["latest_delivery"] is None
+    with patch.object(orders, "fetch", return_value=detail() | order):
+        labels = client.get(f"{url}/{invoice}").json()["shipping_receipts"]
+    assert [doc["tracking"] for doc in labels] == [expected, "123456789013", previous]
+    assert labels[0]["delivery"] == primary["latest_delivery"]
+    assert labels[1]["archived"] == "cancelled" and labels[1]["fees"] == {}
+    assert labels[2]["delivery"]["status"] == "delivered"
+    fedex_doc = next(doc for doc in labels if doc["id"] == fedex_id)
+    assert fedex_doc["fees"] == {"USD": "58.50"} and fedex_doc["has_invoice"]
+    assert "snapshot" not in fedex_doc and "shipping_cents" not in fedex_doc
+    with patch.object(orders, "fetch", return_value=detail() | manual):
+        assert client.get(url + "/" + manual["id"]).json()["shipping_receipts"] == []
 
 
 def test_quote_requires_order_access_and_matching_id(client):

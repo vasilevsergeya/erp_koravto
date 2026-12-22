@@ -30,6 +30,7 @@ from app.fedex.shipment import (
     pdf_bytes,
     receipt,
     shipment,
+    shipment_charge,
     with_part_numbers,
 )
 from app.fedex.tracking import sync
@@ -252,6 +253,10 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     if codes:
         notices.append("Сообщения FedEx — " + ", ".join(codes[:8]))
     doc.warning = " ".join(notices)
+    charge = shipment_charge(result["output"]["transactionShipments"][0])
+    if charge:
+        # Persist only the carrier amount alongside the immutable issue data.
+        doc.snapshot = encrypt({**snapshot, "carrier_charge": charge}, doc_id)
     doc.files = encrypt(files, "fedex:" + doc_id)
     doc.has_invoice = "invoice" in files
     doc.state = "saving"

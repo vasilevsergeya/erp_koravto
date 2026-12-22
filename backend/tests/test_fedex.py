@@ -340,6 +340,42 @@ def test_part_numbers_added_once_without_shortening_or_changing_source(case):
         assert [row["description"] for row in rows] == expected
 
 
+@pytest.mark.parametrize(("rates", "expected"), [
+    ([
+        {"rateType": "PAYOR_LIST_PACKAGE", "totalNetCharge": 99, "currency": "USD"},
+        {"rateType": "PAYOR_ACCOUNT_PACKAGE", "totalNetCharge": 65400, "currency": "KRW"},
+    ], {"KRW": "65400"}),
+    ([{"rateType": "PAYOR_ACCOUNT_PACKAGE", "totalNetCharge": {"amount": 43.21, "currency": "USD"}}],
+     {"USD": "43.21"}),
+    ([{"rateType": "PAYOR_LIST_PACKAGE", "totalNetCharge": 99, "currency": "USD"}], {}),
+    ([{"totalNetCharge": "NaN", "currency": "KRW"}], {}),
+    ([{"totalNetCharge": 55}], {}),
+    ([None], {}),
+    (None, {}),
+])
+def test_carrier_charge_optional_and_independent_of_invoice(case, rates, expected):
+    transaction = case.provider.return_value["output"]["transactionShipments"][0]
+    transaction["completedShipmentDetail"] = {"shipmentRating": {
+        "actualRateType": "PAYOR_ACCOUNT_PACKAGE", "shipmentRateDetails": rates,
+    }}
+    doc = case.client.post(case.url, json=case.body()).json()
+    assert doc["tracking"] == TRACK and doc["state"] == "ready"
+    assert case.provider.call_count == 1 and pdf(case, doc).content == LABEL
+    with case.session() as db:
+        saved = api.decrypt(db.get(FedexDocument, doc["id"]).snapshot, doc["id"])
+        assert saved.get("carrier_charge", {}) == expected
+
+
+def test_single_piece_charge_needs_currency_and_a_positive_amount():
+    piece = {"netChargeAmount": 33.25}
+    transaction = {"pieceResponses": [piece]}
+    assert shipment.shipment_charge(transaction) == {}
+    piece["currency"] = "USD"
+    assert shipment.shipment_charge(transaction) == {"USD": "33.25"}
+    piece["netChargeAmount"] = 0
+    assert shipment.shipment_charge(transaction) == {}
+
+
 def test_reissue_only_after_confirmation(case):
     a = case.client.post(case.url, json=case.body()).json()
     case.inv.tracking = TRACK

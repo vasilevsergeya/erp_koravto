@@ -133,7 +133,31 @@
 .oc-rate:has(:disabled) { color: #617386; cursor: default; }
 .oc-rate-selected { background: #eaf7f4; }
 .oc-issue-action { display: flex; justify-content: flex-end; padding: 12px 16px; border-top: 1px solid #e8edf1; }
-.oc-docs { display: block; padding: 0; border: 0; background: none; font: inherit; color: #067462; cursor: pointer; text-decoration: underline; }
+.oc-receipts { margin-bottom: 12px; }
+.oc-receipt {
+  display: grid; gap: 5px; padding: 9px 11px; border-radius: 8px;
+  background: #f7f9fb; border: 1px solid #dfe8ef; overflow-wrap: anywhere;
+}
+.oc-receipts > .oc-receipt { background: #f4fbf9; border-color: #cee7e1; }
+.oc-receipt + .oc-receipt { margin-top: 6px; }
+.oc-receipt-head, .oc-receipt-track, .oc-receipt-fee, .oc-receipt-files {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px;
+}
+.oc-receipt time, .oc-receipt small { font-size: 12px; color: #53667b; }
+.oc-receipt-track .tracking-value { font-size: 14px; font-weight: 650; }
+.oc-receipt-fee span { font-weight: 550; white-space: nowrap; }
+.oc-receipt-fee span + span { border-left: 1px solid #c0cfd6; padding-left: 8px; }
+.oc-receipts-toggle, .oc-receipt-more, .oc-receipt-files a {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 26px; border: 0;
+  padding: 0; color: #076c5f; background: transparent; cursor: pointer;
+  font: inherit; font-size: 12px; font-weight: 600; text-decoration: none;
+}
+.oc-receipt-more { margin-left: auto; padding: 0 6px; border-radius: 5px; color: #435b70; }
+.oc-receipt-more:hover { background: #e2eeed; }
+.oc-receipt-files { gap: 4px 14px; }
+.oc-receipt-files a:hover, .oc-receipts-toggle:hover { text-decoration: underline; }
+.oc-receipts-toggle { min-height: 32px; }
+.oc-receipts-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
 .oc-delivery p { margin: 0; background: #f7f9fb; padding: 9px 16px; font-size: 12px; color: #53667b; }
 .oc-match {
   cursor: pointer; display: flex; flex-wrap: wrap; justify-content: space-between;

@@ -18,7 +18,9 @@ function timestamp(title: string, value: string | null) {
   return Number.isFinite(time) ? title + " · " + dateTime.format(time) : "";
 }
 
-function DeliveryBadge({ data, tracking, statusOnly }: { data: Delivery; tracking: string; statusOnly: boolean }) {
+function DeliveryBadge({ data, tracking, statusOnly, showUnavailable }: {
+  data: Delivery; tracking: string; statusOnly: boolean; showUnavailable: boolean;
+}) {
   const { status, label, event_at, checked_at, unavailable } = useDelivery(data);
   const text = unavailable && !checked_at ? "Статус недоступен" : label;
   const details = [
@@ -36,7 +38,7 @@ function DeliveryBadge({ data, tracking, statusOnly }: { data: Delivery; trackin
         href={"https://www.fedex.com/fedextrack/?trknbr=" + encodeURIComponent(tracking)}
         target="_blank" rel="noopener noreferrer" onClick={event => event.stopPropagation()}
         title={details} aria-label={`Проверить в FedEx · ${tracking} (в новой вкладке). ${details}`}>
-        {checked_at && <><TriangleAlert size={12} aria-hidden="true" />{label} · </>}
+        {(checked_at || showUnavailable) && <><TriangleAlert size={12} aria-hidden="true" />{text} · </>}
         Проверить в FedEx <ExternalLink size={11} aria-hidden="true" />
       </a>
     );
@@ -50,12 +52,13 @@ function DeliveryBadge({ data, tracking, statusOnly }: { data: Delivery; trackin
   );
 }
 
-export function TrackingNumber({ value, delivery, statusOnly = false }: {
-  value: string; delivery?: Delivery | null; statusOnly?: boolean;
+export function TrackingNumber({ value, delivery, statusOnly = false, showUnavailable = false }: {
+  value: string; delivery?: Delivery | null; statusOnly?: boolean; showUnavailable?: boolean;
 }) {
   if (!value) return <>—</>;
   return <>
     <span className="tracking-value">{value}</span>
-    {delivery && <> <DeliveryBadge data={delivery} tracking={value} statusOnly={statusOnly} /></>}
+    {delivery && <> <DeliveryBadge data={delivery} tracking={value} statusOnly={statusOnly}
+      showUnavailable={showUnavailable} /></>}
   </>;
 }
