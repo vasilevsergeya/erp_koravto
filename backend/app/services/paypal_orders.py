@@ -9,7 +9,10 @@ from uuid import UUID
 import httpx
 from sqlalchemy.orm import Session
 
+from app.core.settings import direct_secret
 from app.integrations.onec import customer_endpoint
+from app.integrations.shopify_checkouts import TOKEN_KEY
+from app.integrations.shopify_orders import ShopifyIndex, payment_orders
 from app.services.onec_customers import connection_settings
 
 log = logging.getLogger("crm")
@@ -92,9 +95,6 @@ def _exact(client: httpx.Client, base: str, keys: list[set[tuple[str, str]]]) ->
             )
         }
         response = client.post(base + "/paypal-orders", json=payload)
-        if response.status_code in (404, 405):
-            # Previous versions only support the sales channel register.
-            return {}, False
         data = response.raise_for_status().json()
         if not isinstance(data["matches"], list):
             raise ValueError("Invalid 1C payment lookup")
@@ -107,7 +107,14 @@ def _exact(client: httpx.Client, base: str, keys: list[set[tuple[str, str]]]) ->
     return index, partial
 
 
-def _match(client: httpx.Client, base: str, start: date, end: date, payments: list[dict]) -> None:
+def _match(
+    client: httpx.Client,
+    base: str,
+    start: date,
+    end: date,
+    payments: list[dict],
+    shopify: ShopifyIndex | None = None,
+) -> None:
     keys: list[set[tuple[str, str]]] = []
     channels: list[tuple[str, str] | None] = []
     for row in payments:
@@ -117,9 +124,19 @@ def _match(client: httpx.Client, base: str, start: date, end: date, payments: li
         invoice = row.get("_paypal_invoice", "")
         if re.fullmatch(r"INV2-[A-Z0-9-]{10,95}", invoice):
             ids.add(("invoice", invoice))
-        keys.append(ids)
         channel = row["invoice_id"]
-        channels.append(("korean.parts", channel) if GP_NUMBER.fullmatch(channel) else None)
+        candidates = (shopify or {}).get((channel, row["transaction_id"]), set())
+        if len(candidates) > 1:
+            # Even a single 1C result could be the wrong one for a shared reference.
+            ids.clear()
+            channels.append(None)
+        elif candidates:
+            uid, name = next(iter(candidates))
+            ids.add(("shopify", uid))
+            channels.append(("crdi", name) if re.fullmatch(r"#[0-9]+", name) else None)
+        else:
+            channels.append(("korean.parts", channel) if GP_NUMBER.fullmatch(channel) else None)
+        keys.append(ids)
     if not any(channels) and not any(keys):
         return
     projects = {k[0] for k in channels if k}
@@ -134,13 +151,38 @@ def _match(client: httpx.Client, base: str, start: date, end: date, payments: li
         except httpx.HTTPError:
             partial = True
     for row, ids, channel_key in zip(payments, keys, channels, strict=True):
+        if partial and ids:
+            row["orders_unavailable"] = True
+            continue
         matches = {order for key in ids for order in direct.get(key, ())}
         if channel_key:
             matches.update(register.get(channel_key, ()))
         if len(matches) == 1:
             row["order_id"], row["order_number"] = next(iter(matches))
-        elif partial:
-            row["orders_unavailable"] = True
+
+
+def _shopify(db: Session, payments: list[dict], start: date, end: date) -> ShopifyIndex:
+    requested = {
+        (row["invoice_id"], row["transaction_id"])
+        for row in payments
+        if re.fullmatch(r"[a-zA-Z0-9]{25}", row["invoice_id"])
+    }
+    if not requested:
+        return {}
+    try:
+        token = direct_secret(db, TOKEN_KEY)
+        db.commit()
+        if not token:
+            return {}
+        with httpx.Client(timeout=httpx.Timeout(10, connect=3), trust_env=False) as client:
+            return payment_orders(client, token, start, end, requested)
+    except Exception as exc:
+        db.rollback()
+        log.warning("paypal.shopify.unavailable", extra={"error_type": type(exc).__name__})
+        for row in payments:
+            if (row["invoice_id"], row["transaction_id"]) in requested:
+                row["orders_unavailable"] = True
+        return {}
 
 
 def attach_orders(db: Session, rows: list[dict], start: date, end: date) -> None:
@@ -153,13 +195,14 @@ def attach_orders(db: Session, rows: list[dict], start: date, end: date) -> None
         if not all((url, username, password)):
             return
         base = customer_endpoint(url).rsplit("/", 1)[0]
+        shopify = _shopify(db, payments, start, end)
         with httpx.Client(
             auth=(username, password),
             timeout=httpx.Timeout(8, connect=3),
             follow_redirects=False,
             trust_env=False,
         ) as client:
-            _match(client, base, start, end, payments)
+            _match(client, base, start, end, payments, shopify)
     except Exception as exc:
         # Keep the financial journal available during 1C outages. Never log payment data.
         db.rollback()
