@@ -54,6 +54,7 @@ type Match = {
 };
 type Exporter = Sender & { registration: string };
 type Invoice = {
+  item_kinds?: string[];
   invoice_number: string;
   valuation?: Valuation;
   invoice_totals?: InvoiceTotals;
@@ -296,7 +297,7 @@ const documentsPath = (id?: string) =>
 async function readInvoice(id: string) {
   const result = await api<Invoice>(endpoint + "/invoices/" + id);
   if (result.id !== id) throw new Error("Не совпадает идентификатор накладной.");
-  const originalItems = sourceLines(result.parcel.items);
+  const originalItems = sourceLines(result.parcel.items, undefined, result.item_kinds);
   return {
     ...result,
     parcel: { ...result.parcel, items: originalItems },

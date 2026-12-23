@@ -6,9 +6,11 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
+from app.api.onec_orders import declaration
 from app.core.security import decrypt
 from app.ems import api as ems
 from app.ems import koreapost
+from app.ems.customs import customs_snapshot, unit_usd
 from app.ems.parcel import fields
 from app.fedex.model import FedexDocument
 from app.models import EmsDocument
@@ -40,6 +42,79 @@ def check_snapshot(record):
         ("TEST-002", 3, 1001), ("XYZ-09", 2, 20),
     ]
     return data
+
+
+def fitted_price(body, cents):
+    # Four units stay together, even when the amount is not divisible by four.
+    item = body["parcel"]["items"][1]
+    body["parcel"]["items"] = [item | {"qty": 4, "cents": cents}]
+    body["customs"] = {"total_cents": cents, "rows": [{"source_index": 1, "fitted": True}]}
+    return body
+
+
+@pytest.mark.parametrize("cents,unit,correction", [
+    (13333, "33.33", 1), (13334, "33.34", -2), (13335, "33.34", -1), (13336, "33.34", 0),
+])
+def test_fedex_fitted_price_keeps_one_line_and_archives_the_correction(case, cents, unit, correction):
+    case.parcel.country = "DE"
+    case.inv.items[1].kind_name = "RNKR"
+    response = case.client.post(case.url, json=fitted_price(case.body(), cents))
+    assert response.status_code == 200 and response.json()["state"] == "ready"
+    detail = case.provider.call_args.args[1]["shipment"]["customsClearanceDetail"]
+    line, = detail["commodities"]
+    assert detail["totalCustomsValue"] == line["customsValue"] == {"amount": cents / 100, "currency": "USD"}
+    assert line["unitPrice"] == {"amount": float(unit), "currency": "USD"}
+    assert line["quantity"] == 4 and line["weight"]["value"] == 0.310
+    assert line["regulatoryDetails"][0]["productId"] == "TEST-002_RNKR"
+    with case.session() as db:
+        record = db.get(FedexDocument, response.json()["id"])
+        data = decrypt(record.snapshot, record.id)
+        assert data["customs_cents"] == cents and data["customs_edited"] is True
+        assert data["source_indices"] == [1] and data["unit_usd"] == [unit]
+        item, = declaration(data).items
+        assert item.sku == "TEST-002_RNKR" and item.rounding_cents == correction
+        assert item.cents == int(item.unit_usd * 100) * item.qty + correction
+
+
+@pytest.mark.parametrize("service", ["31", "32"])
+def test_korea_post_fitted_price_preserves_line_total_and_manual_precision(service):
+    sender, original = ems.example()
+    body = edited({"parcel": original.model_dump()}, fedex=False)
+    body["customs"]["rows"][1]["fitted"] = True
+    body["parcel"]["items"][1].update(qty=4, cents=13333)
+    body["customs"]["total_cents"] = 14334
+    parcel = ems.Parcel.model_validate(body["parcel"] | {"service": service})
+    customs = ems.Customs.model_validate(body["customs"])
+    assert ems.invoices.check_lines(parcel, original, customs)
+    payload = fields(parcel, sender, "TEST")
+    assert payload["modelno"] == payload["mpid"] == payload["nspid"] == "TEST-002;XYZ-09"
+    assert payload["number"] == "3;4" and payload["weight"] == "310;490"
+    assert payload["value"] == "10.01;133.33" and parcel.total == 14334
+    saved = customs_snapshot(parcel, True, customs)
+    assert saved["unit_usd"] == ["3.336667", "33.33"]
+    history = declaration(dict(saved, parcel=parcel.model_dump(), itemized=True), ems=True)
+    items = history.model_dump(mode="json")["items"]
+    assert "rounding_cents" not in items[0] and items[1]["rounding_cents"] == 1
+
+
+def test_fitted_price_avoids_rounding_twice():
+    # 10.499975 cents rounds to 0.105000 at legacy precision, but directly to 0.10 USD.
+    assert str(unit_usd(419999, 40000)) == "0.105000"
+    assert str(unit_usd(419999, 40000, fitted=True)) == "0.10"
+
+
+def test_fitted_price_does_not_allow_duplicate_sources_or_supplied_corrections(case):
+    body = fitted_price(case.body(), 13333)
+    body["customs"]["rows"] *= 2
+    body["parcel"]["items"] *= 2
+    body["customs"]["total_cents"] *= 2
+    assert case.client.post(case.url, json=body).status_code == 422
+    for override in ({"fitted": 1}, {"fitted": "true"}, {"rounding_cents": 10}):
+        body = fitted_price(case.body(), 13333)
+        body["customs"]["rows"][0].update(override)
+        assert case.client.post(case.url, json=body).status_code == 422
+    case.provider.assert_not_called()
+    case.write.assert_not_called()
 
 
 @pytest.mark.parametrize("invoice", ["MANUAL", "ETD"])

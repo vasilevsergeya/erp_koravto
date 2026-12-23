@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  fitCustoms, formatUnit, lineCents, MAX_LINE_CENTS, parseCents, resizeLine, validUnit,
+  adjustmentText, fitCustoms, fittedUnit, formatUnit, lineCents, MAX_LINE_CENTS, parseCents, resizeLine, validUnit,
 } from "../src/customs.ts";
 
 const fit = (amounts, target, quantities = []) =>
@@ -39,11 +39,27 @@ test("unit price matches six-place FedEx rounding and quantity edits use the exa
 test("proportional fit uses line amounts but sends either sign of residue to the highest unit price", () => {
   const amounts = [800, 202, 209], quantities = [8, 1, 1];
   assert.deepEqual(fit(amounts, 2422, quantities).cents, [1600, 404, 418]);
-  assert.deepEqual(fit(amounts, 500, quantities).cents, [330, 83, 87]);
-  assert.deepEqual(fit(amounts, 455, quantities).cents, [301, 76, 78]);
+  // The biggest line is the cheapest per piece. Only the third gets the difference.
+  assert.deepEqual(fit(amounts, 500, quantities).cents, [328, 83, 89]);
+  assert.deepEqual(fit(amounts, 455, quantities).cents, [304, 76, 75]);
   assert.deepEqual(fit([101, 101, 101], 100).cents, [34, 33, 33]);
   assert.deepEqual(fit([101, 101, 101], 101).cents, [33, 34, 34]);
   assert.deepEqual(fit([150], 100, [3]).cents, [100]);
+});
+
+test("fitted prices stay at two decimals with a separate signed line adjustment", () => {
+  const [cents] = fit([40000], 13333, [4]).cents;
+  assert.deepEqual(fittedUnit(cents, 4), { unit: 3333, adjustment: 1 });
+  assert.deepEqual(fittedUnit(1765, 3), { unit: 588, adjustment: 1 });
+  assert.deepEqual(fittedUnit(13334, 4), { unit: 3334, adjustment: -2 });
+  assert.deepEqual(fittedUnit(1001, 3), { unit: 334, adjustment: -1 });
+  assert.deepEqual(fittedUnit(13332, 4), { unit: 3333, adjustment: 0 });
+  assert.equal(adjustmentText(1), "Поправка +0.01 USD");
+  assert.equal(adjustmentText(-1), "Поправка −0.01 USD");
+  assert.deepEqual(fit([200, 200], 50, [2, 1]).cents, [26, 24]);
+  const result = fit([30, 30], 65, [3, 3]).cents;
+  assert.deepEqual(result, [32, 33]);
+  assert.deepEqual(fitCustoms(result.map(cents => ({ cents, qty: 3, fittedPrice: true })), 65).cents, result);
 });
 
 test("freeze underpriced lines and rescale the rest without breaching the per-unit floor", () => {
@@ -75,6 +91,14 @@ test("all allowed row counts give exact, stable fits with the same rows and no m
       assert.equal(cents.reduce((sum, value) => sum + value, 0), target);
       assert.ok(cents.every((value, i) => Number.isInteger(value) && value >= 10 * items[i].qty));
       const fitted = items.map((row, i) => ({ ...row, cents: cents[i] }));
+      const highest = items.reduce((best, row) => row.cents / row.qty > best.cents / best.qty ? row : best);
+      for (const [i, row] of fitted.entries()) {
+        const { unit, adjustment } = fittedUnit(row.cents, row.qty);
+        assert.equal(unit * row.qty + adjustment, row.cents);
+        assert.match(formatUnit(unit, 1), /^\d+\.\d{2}$/);
+        assert.ok(unit >= 10);
+        if (adjustment) assert.equal(items[i], highest);
+      }
       assert.deepEqual(fitCustoms(fitted, target).cents, cents);
     }
   }

@@ -1,3 +1,4 @@
+import { adjustmentText } from "./customs";
 import { useReloadPosition } from "./reloadPosition";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -115,7 +116,7 @@ type ShippingReceipt = {
   customs?: {
     total_cents: number;
     items: {
-      part: string; sku: string; description: string; qty: number; unit_usd: string;
+      part: string; sku: string; description: string; qty: number; unit_usd: string; rounding_cents?: number | null;
       cents: number; grams: number; hs: string; origin: string;
     }[];
   } | null;
@@ -326,7 +327,9 @@ function DeclaredGoods({ doc, carrier }: { doc: ShippingReceipt; carrier: string
               <td className="oc-num" data-label="Нетто, г">{row.grams}</td>
               <td className="oc-num" data-label="Шт.">{row.qty}</td>
               <td className="oc-num" data-label="Цена, USD">{unitPrice.format(Number(row.unit_usd))}</td>
-              <td className="oc-num" data-label="Сумма, USD"><b>{moneyFormat.format(row.cents / 100)}</b></td>
+              <td className="oc-num" data-label="Сумма, USD"><b>{moneyFormat.format(row.cents / 100)}</b>
+                {row.rounding_cents ? <small>{adjustmentText(row.rounding_cents)}</small> : null}
+              </td>
             </tr>)}</tbody>
             <tfoot><tr>
               <td colSpan={2}>Всего позиций · {goods.items.length}</td>
@@ -336,7 +339,7 @@ function DeclaredGoods({ doc, carrier }: { doc: ShippingReceipt; carrier: string
             </tr></tfoot>
           </table>
         </div>
-        <p>Доставка в Customs value не входит. Цена за штуку показана с точностью до шести знаков.
+        <p>Доставка в Customs value не входит. Поправка за округление уже учтена в сумме строки.
           {doc.carrier === "ems" && " В EMS передана сумма каждой строки."}</p>
       </div>
     </Modal>}

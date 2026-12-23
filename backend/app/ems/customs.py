@@ -12,6 +12,7 @@ class CustomsRow(Input):
     # Index in the signed 1C invoice, independent of the current table order.
     # An explicit null marks a manual addition, which has no 1C identifiers.
     source_index: int | None = Field(strict=True, ge=0, lt=100)
+    fitted: bool = Field(default=False, strict=True)
     kind: str = Field(default="", max_length=30, pattern=r"^(?:[A-Z0-9][A-Z0-9_-]*)?$")
 
 
@@ -42,23 +43,37 @@ class Customs(Input):
                 raise HTTPException(409, f"Строка {pos}. Артикул расходится с 1С.")
             if source.origin and item.origin != source.origin:
                 raise HTTPException(409, f"Строка {pos}. Страна производства расходится с 1С.")
-            if index != pos - 1 or item.qty != source.qty or item.cents != source.cents:
+            if (index != pos - 1 or item.qty != source.qty or item.cents != source.cents
+                    or (ref.fitted and item.cents % item.qty)):
                 edited = True
         return edited
 
 
-def unit_usd(cents: int, qty: int) -> Decimal:
-    # A cent remainder need not divide evenly by quantity. The exact line
-    # value stays in integer cents even for a recurring unit price.
-    return (Decimal(cents) / (100 * qty)).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+def unit_usd(cents: int, qty: int, *, fitted: bool = False) -> Decimal:
+    # Fit directly to cents without first rounding at the legacy precision.
+    precision = Decimal("0.01" if fitted else "0.000001")
+    return (Decimal(cents) / (100 * qty)).quantize(precision, rounding=ROUND_HALF_UP)
+
+
+def unit_prices(parcel: Parcel, customs: Customs | None) -> list[Decimal]:
+    return [
+        unit_usd(item.cents, item.qty, fitted=customs is not None and customs.rows[i].fitted)
+        for i, item in enumerate(parcel.items)
+    ]
 
 
 def customs_snapshot(parcel: Parcel, edited: bool, customs: Customs | None = None) -> dict:
+    prices = unit_prices(parcel, customs)
     data: dict = {
         "customs_cents": parcel.total,
         "customs_edited": edited,
-        "unit_usd": [str(unit_usd(item.cents, item.qty)) for item in parcel.items],
+        "unit_usd": [str(price) for price in prices],
     }
     if customs is not None:
         data["source_indices"] = [ref.source_index for ref in customs.rows]
+        if any(ref.fitted for ref in customs.rows):
+            data["rounding_cents"] = [
+                item.cents - int(price * 100) * item.qty if ref.fitted else None
+                for item, price, ref in zip(parcel.items, prices, customs.rows, strict=True)
+            ]
     return data

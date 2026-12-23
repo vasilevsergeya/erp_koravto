@@ -140,6 +140,7 @@ class DeclaredItem(BaseModel):
     description: str
     qty: int
     unit_usd: Decimal
+    rounding_cents: int | None = Field(default=None, exclude_if=lambda value: value is None)
     cents: int
     grams: int
     hs: str
@@ -219,6 +220,7 @@ def declaration(data: dict, *, ems: bool = False) -> Declaration | None:
         if not rows or data.get("customs_cents", total) != total:
             return None
         prices = data.get("unit_usd")
+        rounding = data.get("rounding_cents")
         identifiers = data.get("product_ids")
         items = []
         for i, row in enumerate(rows):
@@ -226,6 +228,7 @@ def declaration(data: dict, *, ems: bool = False) -> Declaration | None:
             sku = identifiers[i]["mpid"] if isinstance(identifiers, list) else ""
             items.append(DeclaredItem(
                 part=row.part, description=row.description, qty=row.qty, unit_usd=price,
+                rounding_cents=rounding[i] if rounding is not None else None,
                 cents=row.cents, grams=row.grams, hs=row.hs, origin=row.origin, sku=sku,
             ))
         return Declaration(total_cents=total, items=items)

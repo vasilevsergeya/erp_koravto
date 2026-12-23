@@ -168,6 +168,7 @@
 .oc-declared-goods { color: #233750; font-size: 14px; font-variant-numeric: tabular-nums; }
 .oc-declared-scroll { max-height: 60dvh; overflow: auto; border-block: 1px solid #e3e9ee; }
 .oc-declared-goods td:first-child { width: 36%; }
+.oc-declared-goods .oc-num small { white-space: normal; color: #056451; }
 .oc-declared-goods td:nth-child(2) { white-space: nowrap; }
 .oc-declared-goods tfoot td { position: sticky; bottom: 0; background: #eff8f6; font-weight: 600; }
 .oc-declared-goods p, .oc-declared-goods span { font-size: 12px; color: #53667b; margin: 0; }

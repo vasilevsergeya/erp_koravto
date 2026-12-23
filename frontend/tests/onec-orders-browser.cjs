@@ -62,7 +62,7 @@ async function run() {
   const page = await browser.newPage({ viewport: { width: 1366, height: 850 } });
   page.setDefaultTimeout(7500);
   const errors = [], emsCalls = [], documents = [], submissions = [];
-  const statusReads = [];
+  const statusReads = [], articleReads = [];
   const emsId = "00000000-0000-4000-8000-000000000001";
   const fedexId = "00000000-0000-4000-8000-000000000002";
   const lines = Array.from({length: 15}, (_, n) => ({
@@ -72,7 +72,11 @@ async function run() {
   const fedexDocs = [], fedexRequests = [], lookups = [];
   function declaration(body) {
     return { total_cents: body.customs.total_cents,
-      items: body.parcel.items.map(item => ({ ...item, unit_usd: (item.cents / (100 * item.qty)).toFixed(6) })) };
+      items: body.parcel.items.map((item, i) => {
+        if (!body.customs.rows[i].fitted) return { ...item, unit_usd: (item.cents / (100 * item.qty)).toFixed(6) };
+        const unit = Math.round(item.cents / item.qty);
+        return { ...item, unit_usd: (unit / 100).toFixed(2), rounding_cents: item.cents - unit * item.qty };
+      }) };
   }
   function shippingReceipts(row) {
     if (row === rows[25]) {
@@ -120,6 +124,15 @@ async function run() {
       const url = new URL(route.request().url()), p = url.pathname, q = url.searchParams;
       const send = (json, status = 200) => route.fulfill({ json, status });
       if (url.origin === origin && (p.endsWith(".pdf") || p.endsWith("/pdf"))) return route.continue();
+      if (p === "/api/nomenclature/shipment-items") {
+        const prefix = q.get("q");
+        articleReads.push(prefix);
+        const items = [
+          {part: "PART-1", kind: "MOBS", description: "Filter kit", cents: 1090, grams: 85, hs: "001234", origin: ""},
+          {part: "PART-1", kind: "OEM", description: "Seal", cents: 235, grams: 15, hs: "401693", origin: ""},
+        ];
+        return send({items: items.filter(row => row.part.startsWith(prefix)), more: false});
+      }
       if (p === "/api/shipment-statuses") {
         statusReads.push(route.request().postDataJSON().ids);
         if (statusReads.length === 2) return send({}, 503);
@@ -479,8 +492,9 @@ async function run() {
         const open = sample.status === readyStatus;
         return route.fulfill({ json: {
           ...sample, carrier, services, sender: {}, revision: "same", issues: [], blocked: open ? [] : [closed],
+          item_kinds: ["MOBS"], product_ids: [{mpid: "PART-1_MOBS", nspid: "PART-1", spid: "NO"}],
           parcel: { recipient: { ...recipient, city: open ? "Melbourne" : "Sydney" }, country: "AU",
-            service: "31", tax_id: "", gross: 150, items: [lines[0]] },
+            service: "31", tax_id: "", gross: 150, items: [{...lines[0], origin:"DE"}] },
         } });
       });
       sample.status = "Доставлен";
@@ -502,10 +516,68 @@ async function run() {
       assert.ok(await fitValue.isDisabled());
       await target.fill("1,00");
       await fitValue.click();
-      assert.equal(await price(1).inputValue(), "0.333333");
+      assert.equal(await price(1).inputValue(), "0.33");
+      await page.getByText(/3 × 0.33 . 0.01 = 1.00 USD/).waitFor();
       assert.equal(await total.innerText(), "1.00 USD");
       await button("Добавить строку").click();
-      await field("Артикул позиции 2").fill("0009");
+      const article = field("Артикул позиции 2");
+      const extra = page.locator(".ems-lines tbody tr").nth(1);
+      const aligned = row => row.evaluate(el => {
+        const fields = el.querySelectorAll("td:not(:first-child) input, .shipment-part input");
+        const tops = Array.from(fields, input => input.getBoundingClientRect().top);
+        return tops.length === 7 && Math.max(...tops) - Math.min(...tops) <= 1;
+      });
+      assert.ok(await aligned(extra), "empty product fields should align");
+      const requestsBefore = articleReads.length;
+      await article.fill("part-");
+      await page.waitForTimeout(330);
+      assert.equal(articleReads.length, requestsBefore);
+      assert.equal(await page.getByRole("option", {name:/PART-1/}).count(), 0);
+      await article.fill("part-1");
+      const match = page.getByText("PART-1 (MOBS)", {exact:true});
+      await match.waitFor();
+      assert.equal(articleReads.at(-1), "PART-1");
+      assert.ok(await page.getByText("PART-1 (OEM)", {exact:true}).isVisible());
+      await match.click();
+      assert.equal(await article.inputValue(), "PART-1");
+      assert.equal(await field("Название позиции 2").inputValue(), "Filter kit");
+      assert.equal(await field("Нетто строки 2, г").inputValue(), "85");
+      assert.equal(await field("Страна производства позиции 2").inputValue(), "DE");
+      assert.equal(await extra.locator(".shipment-check-origin").count(), 0);
+      assert.equal(await field("HS-код позиции 2").inputValue(), "001234");
+      assert.equal(await price(2).inputValue(), "10.90");
+      if (backend === "fedex") assert.equal(await field("Тип товара позиции 2").inputValue(), "MOBS");
+      assert.ok(await aligned(extra), "fields should align after country and SKU");
+      await qty(2).fill("2");
+      assert.equal(await field("Нетто строки 2, г").inputValue(), "170");
+      assert.equal(await total.innerText(), "22.80 USD");
+      await field("Нетто строки 2, г").fill("95");
+      await qty(2).fill("1");
+      assert.equal(await field("Нетто строки 2, г").inputValue(), "95");
+      await article.click();
+      await page.getByText("PART-1 (OEM)", {exact:true}).click();
+      assert.equal(await field("Название позиции 2").inputValue(), "Seal");
+      assert.equal(await field("Страна производства позиции 2").inputValue(), "KR");
+      await extra.getByText(/Проверьте страну производства/).waitFor();
+      assert.equal(await price(2).inputValue(), "2.35");
+      if (backend === "fedex") assert.equal(await field("Тип товара позиции 2").inputValue(), "OEM");
+      for (const width of [1366, 1024, 390, 320]) {
+        await page.setViewportSize({width, height: 850});
+        assert.ok(await page.locator(".ems-scroll").evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+        if (process.env.PREVIEW_DIR) {
+          await fs.mkdir(process.env.PREVIEW_DIR, {recursive: true});
+          await page.locator(".ems-lines").screenshot({style: ".shipment-actions { visibility: hidden }", path: path.join(process.env.PREVIEW_DIR, "goods-" + backend + "-" + width + ".png")});
+        }
+      }
+      await page.setViewportSize({width:1366, height:850});
+      await field("Страна производства позиции 2").fill("jp");
+      assert.equal(await field("Страна производства позиции 2").inputValue(), "JP");
+      assert.equal(await extra.locator(".shipment-check-origin").count(), 0);
+      await article.fill("0009");
+      assert.equal(await field("Название позиции 2").inputValue(), "");
+      assert.equal(await price(2).inputValue(), "");
+      assert.equal(await field("HS-код позиции 2").inputValue(), "");
+      assert.equal(await field("Нетто строки 2, г").inputValue(), "");
       if (backend === "fedex") await field("Тип товара позиции 2").fill("RNKR");
       await field("Название позиции 2").fill("New part");
       await field("Нетто строки 2, г").fill("15");
@@ -532,6 +604,16 @@ async function run() {
       assert.ok(await issue.isDisabled());
       await price(1).fill("0.10");
       assert.ok(await issue.isEnabled());
+      await qty(1).fill("4");
+      await target.fill("133.33");
+      await fitValue.click();
+      assert.equal(await price(1).inputValue(), "33.33");
+      await page.getByText(/4 × 33.33 . 0.01 = 133.33 USD/).waitFor();
+      assert.equal(await page.locator(".ems-lines tbody tr").count(), 1);
+      assert.equal(await total.innerText(), "133.33 USD");
+      await fitValue.click();
+      assert.equal(await page.locator(".shipment-adjustment").count(), 1);
+      await qty(1).fill("2");
       await target.fill("20.50");
       assert.ok(await issue.isDisabled());
       await fitValue.click();
@@ -865,9 +947,12 @@ async function run() {
     await checkHistory("EMS");
     await button("Перевыпустить квитанцию EMS Premium").waitFor();
     await qty(1).fill("3");
+    await price(1).fill("13.00");
     await target.fill("71,39");
     await fitValue.click();
     assert.equal(await total.innerText(), "71.39 USD");
+    assert.equal(await price(1).inputValue(), "5.18");
+    await page.getByText(/Поправка −0.01 USD/).waitFor();
     await replace.click();
     await dialog.getByText("Перевыпустить квитанцию с новым треком?").waitFor();
     assert.equal(await dialog.locator(".delivery-badge").innerText(), "В пути");
@@ -895,6 +980,7 @@ async function run() {
     assert.equal(submissions[2].include_shipping, false);
     assert.equal(submissions[2].parcel.service, "32");
     assert.equal(submissions[2].customs.total_cents, 7139);
+    assert.ok(submissions[2].customs.rows.every(row => row.fitted === true));
     assert.equal(submissions[2].parcel.items.reduce((sum, row) => sum + row.cents, 0), 7139);
     assert.equal(submissions[2].parcel.items[0].qty, 3);
     assert.equal(submissions[2].parcel.export_number, "");
@@ -919,6 +1005,7 @@ async function run() {
     await receipts.getByText("EG000000002KR").waitFor();
     await receipts.first().getByRole("button", {name: /Customs value · 71.39 USD/}).click();
     await declared.getByText("PART-15", { exact: true }).waitFor();
+    await declared.getByText("Поправка −0.01 USD", { exact: true }).waitFor();
     assert.equal(await declared.locator("tbody tr").count(), 15);
     const viewport = page.viewportSize();
     for (const width of [viewport.width, 390, 320]) {

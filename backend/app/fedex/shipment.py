@@ -11,7 +11,7 @@ from iso3166 import countries_by_alpha2
 from pydantic import Field, field_validator
 
 from app.ems import valuation
-from app.ems.customs import Customs, CustomsRow, unit_usd
+from app.ems.customs import Customs, CustomsRow, unit_prices
 from app.ems.parcel import Address, Exporter, Input, Line, Parcel, Sender, check, goods_errors
 from app.ems.valuation import Mode
 from app.fedex.packaging import FedexPackaging
@@ -197,9 +197,8 @@ def with_part_numbers(p: Parcel) -> Parcel:
     return p.model_copy(update={"items": items})
 
 
-def commodity(line, ids, eu_pid):
+def commodity(line, ids, eu_pid, unit: Decimal):
     amount = Decimal(line.cents) / 100
-    unit = unit_usd(line.cents, line.qty)
     item = {
         "description": line.description, "partNumber": line.part,
         "countryOfManufacture": line.origin, "harmonizedCode": line.hs,
@@ -261,7 +260,10 @@ def shipment(p: Parcel, sender: Exporter, options: Issue, reference, invoice_no,
                 "termsOfSale": options.incoterms, "comments": comments,
                 "customerReferences": [{"customerReferenceType": "INVOICE_NUMBER", "value": invoice_no}],
             },
-            "commodities": [commodity(i, ids, eu_pid) for i, ids in zip(p.items, product_ids, strict=True)],
+            "commodities": [
+                commodity(item, ids, eu_pid, unit)
+                for item, ids, unit in zip(p.items, product_ids, unit_prices(p, options.customs), strict=True)
+            ],
             "totalCustomsValue": {"amount": p.total / 100, "currency": "USD"},
         },
     }

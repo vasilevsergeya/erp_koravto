@@ -1,5 +1,5 @@
-// The carrier and invoice totals are integer USD cents per line. FedEx also
-// takes a unit price rounded to six decimal places, not necessarily whole cents.
+// Line totals use integer USD cents. Keep the existing precision for manual
+// and 1C prices. A fitted price is always rounded to whole cents.
 export const MIN_UNIT_CENTS = 10;
 export const MAX_LINE_CENTS = 999_999_999;
 const MICROS_PER_CENT = 10_000;
@@ -48,8 +48,19 @@ export function formatUnit(cents: number, qty: number) {
   return digits.slice(0, -6) + "." + digits.slice(-6).replace(/0{1,4}$/, "");
 }
 
-type Amount = { qty: number; cents: number };
+type Amount = { qty: number; cents: number; fittedPrice?: boolean };
 type Fit = { cents: number[]; error?: never } | { error: string; cents?: never };
+
+// Keep the exact line value and show the difference from the rounded unit
+// price separately. Use the same half-up rounding as the carrier request.
+export function fittedUnit(cents: number, qty: number) {
+  const unit = validQty(qty) ? multiplyDivide(cents, 1, qty) : 0;
+  return { unit, adjustment: cents - unit * qty };
+}
+
+export function adjustmentText(cents: number) {
+  return `Поправка ${cents > 0 ? "+" : "−"}${(Math.abs(cents) / 100).toFixed(2)} USD`;
+}
 
 export function fitCustoms(items: Amount[], targetCents: number): Fit {
   if (!items.length || items.some(row => !validQty(row.qty) ||
@@ -62,6 +73,12 @@ export function fitCustoms(items: Amount[], targetCents: number): Fit {
     return { error: `Минимальная сумма — ${(lower / 100).toFixed(2)} USD (0,10 USD за штуку).` };
   }
   if (targetCents === lower) return { cents: minimum };
+  // A rounded-up neighbour can overtake the original maximum. Fitting the
+  // same declaration twice must not bounce the odd cent between two rows.
+  if (items.every((row, i) => row.fittedPrice && row.cents >= minimum[i]) &&
+      items.reduce((sum, row) => sum + row.cents, 0) === targetCents) {
+    return { cents: items.map(row => row.cents) };
+  }
   let basis = items.reduce((sum, row) => sum + BigInt(row.cents), 0n);
   if (!basis) return { error: "Укажите цену хотя бы одного товара для распределения." };
 
@@ -78,22 +95,23 @@ export function fitCustoms(items: Amount[], targetCents: number): Fit {
     basis -= row.amount;
   }
 
-  // Round other lines half up. Very close to the minimum, some upward
-  // roundings may have to be skipped to keep the highest-priced item legal.
+  // Round the price of one piece, then multiply back by its quantity. Reserve
+  // the minimum on the most expensive product even near the lower bound.
   let balance = remaining;
-  const roundUp: { i: number; fraction: bigint }[] = [];
-  for (const { i, amount } of rows) {
+  const roundUp: { i: number; fraction: bigint; qty: bigint }[] = [];
+  for (const { i, amount, qty } of rows) {
     const scaled = amount * BigInt(remaining);
-    cents[i] = Number(scaled / basis);
+    const divisor = basis * qty;
+    cents[i] = Number(scaled / divisor * qty);
     balance -= cents[i];
-    const fraction = scaled % basis;
-    if (2n * fraction >= basis) roundUp.push({ i, fraction });
+    const fraction = scaled % divisor;
+    if (2n * fraction >= divisor) roundUp.push({ i, fraction, qty });
   }
-  roundUp.sort((a, b) => Number(b.fraction - a.fraction));
-  for (const { i } of roundUp) {
-    if (balance <= minimum[highest.i]) break;
-    cents[i]++;
-    balance--;
+  roundUp.sort((a, b) => Number(b.fraction * a.qty - a.fraction * b.qty));
+  for (const { i, qty } of roundUp) {
+    if (balance - Number(qty) < minimum[highest.i]) continue;
+    cents[i] += Number(qty);
+    balance -= Number(qty);
   }
   cents[highest.i] = balance;
   if (cents.some(value => value > MAX_LINE_CENTS)) {

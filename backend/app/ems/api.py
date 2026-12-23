@@ -280,6 +280,7 @@ def order(db, ident):
         invoice_number=invoice_no,
         invoice_date=day.isoformat(),
         parcel=p,
+        item_kinds=[row.kind_name or row.kind for row in inv.items],
         blocked=blocked,
         demo=False,
         invoice_totals=valuation.invoice_totals(inv, amounts, p),
@@ -658,6 +659,10 @@ def regenerate(
         regenerated_from=str(ident),
         **customs_snapshot(p, edited),
     )
+    if edited:
+        for key in ("unit_usd", "rounding_cents", "source_indices"):
+            if key in previous_data:
+                data[key] = previous_data[key]
     if "shipping_cents" in previous_data:
         data["shipping_cents"] = valuation.checked_shipping(source, None, p)
         data["invoice_totals"] = source["invoice_totals"]

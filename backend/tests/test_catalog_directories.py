@@ -7,6 +7,7 @@ from contextlib import closing
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi import FastAPI
@@ -50,8 +51,63 @@ class CatalogDirectoryTests(unittest.TestCase):
 
     def test_requires_login(self):
         self.app.dependency_overrides.clear()
-        for suffix in ("types", "media", "media/1/image"):
+        for suffix in ("types", "media", "media/1/image", "shipment-items?q=123456"):
             self.assertEqual(self.client.get("/api/nomenclature/" + suffix).status_code, 401)
+
+    def test_shipment_lookup_requires_order_access_and_six_characters(self):
+        url = "/api/nomenclature/shipment-items"
+        user = SimpleNamespace(role="viewer")
+        self.app.dependency_overrides[self.directory.current_user] = lambda: user
+        with patch.object(self.directory.nomenclature, "connection") as connect:
+            self.assertEqual(self.client.get(url, params={"q": "123456"}).status_code, 403)
+            user.role = "admin"
+            for prefix in ("", "12345", " 12345 ", "12345\x00"):
+                self.assertEqual(
+                    self.client.get(url, params={"q": prefix}).json(), {"items": [], "more": False}
+                )
+            self.assertEqual(self.client.get(url, params={"q": "1" * 71}).status_code, 422)
+            connect.assert_not_called()
+        # A broken catalog should not be mistaken for an empty search result.
+        self.assertEqual(self.client.get(url, params={"q": "123456"}).status_code, 503)
+
+    def test_shipment_lookup_keeps_types_and_returns_only_per_unit_fields(self):
+        self.app.dependency_overrides[self.directory.current_user] = lambda: SimpleNamespace(
+            role="manager"
+        )
+        with closing(sqlite3.connect(self.directory.nomenclature.CATALOG)) as db, db:
+            db.executescript("""
+                CREATE TABLE articles(
+                    part_number TEXT COLLATE NOCASE, nomenclature_type TEXT, english_name TEXT,
+                    net_weight_kg REAL, sale_price_usd REAL, hs_code TEXT, price_krw INTEGER,
+                    PRIMARY KEY (part_number, nomenclature_type)
+                ) WITHOUT ROWID;
+                INSERT INTO articles VALUES
+                    ('00AB12', 'OEM', NULL, NULL, NULL, NULL, 1500),
+                    ('00AB12', 'MOBS', ' Seal & Ring ', 0.0215, 1.005, ' 001234 ', 800),
+                    ('00AB12XX!', 'USED', 'Clip', 0.001, 1, '123456', 400),
+                    ('00AB12%_!', 'USED', 'Seal', -1, 'bad', '123', 45);
+            """)
+            db.executemany(
+                "INSERT INTO articles(part_number, nomenclature_type) VALUES (?, 'MOBS')",
+                [(f"00AB12{i:02d}",) for i in range(25)],
+            )
+        url = "/api/nomenclature/shipment-items"
+        matches = self.client.get(url, params={"q": " 00ab12 "}).json()
+        self.assertTrue(matches["more"])
+        self.assertEqual(len(matches["items"]), 20)
+        self.assertEqual(matches["items"][0], {
+            "part": "00AB12", "kind": "MOBS", "description": "Seal AND Ring",
+            "grams": 22, "cents": 101, "hs": "001234", "origin": "",
+        })
+        self.assertEqual(matches["items"][1], {
+            "part": "00AB12", "kind": "OEM", "description": "",
+            "grams": 0, "cents": 0, "hs": "", "origin": "",
+        })
+        exact = self.client.get(url, params={"q": "00ab12%_!"}).json()
+        self.assertEqual(exact, {"items": [{
+            "part": "00AB12%_!", "kind": "USED", "description": "Seal",
+            "grams": 0, "cents": 0, "hs": "", "origin": "",
+        }], "more": False})
 
     def test_types_and_media(self):
         self.assertEqual(

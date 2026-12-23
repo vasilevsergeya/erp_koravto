@@ -1172,7 +1172,8 @@ def test_issue_ems_with_another_carrier_then_sync_after_upgrade(monkeypatch, ser
     inv = SimpleNamespace(number="00НФ-001234", channel="TEST", tracking="", carrier="Fedex",
                           currency="840", closed=False, returns=False, date="2026-01-01",
                           shipping=Decimal("8.15"), amount=Decimal("50.25"),
-                          items=[SimpleNamespace(amount=Decimal(i.cents) / 100) for i in parcel.items])
+                          items=[SimpleNamespace(amount=Decimal(i.cents) / 100, kind_name="MOBS", kind="01")
+                                 for i in parcel.items])
     cfg = api.Settings(sender=sender, credentials=koreapost.Credentials(
         key="test", customer="0011223344", security="0123456789ABCDEF", approval="TEST"
     ))
@@ -1204,6 +1205,7 @@ def test_issue_ems_with_another_carrier_then_sync_after_upgrade(monkeypatch, ser
         inv.closed = inv.returns = False
         form = api.invoice(ident, db, user)
         assert form["carrier_mismatch"] and not form["blocked"]
+        assert form["item_kinds"] == ["MOBS", "MOBS"]
         profile.assert_called_with(db, "fedex.exporter")
         assert form["invoice_number"] == invoices.invoice_number(inv.number, invoices.issue_date())
         assert form["sender"].registration == "000-00-00000"
