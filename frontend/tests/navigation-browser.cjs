@@ -145,6 +145,7 @@ async function run() {
     for (const [group, paths] of [
       ["Магазин", ["/store/settings", "/store/orders", "/store/ems"]],
       ["Отчеты", ["/reports/sales"]],
+      ["Финансы", ["/finance/paypal"]],
       ["Администрирование", ["/administration/proxies"]],
       ["Закупки", ["/procurement/suppliers", "/procurement/requests"]],
     ]) {
@@ -170,6 +171,7 @@ async function run() {
     role = "manager";
     await page.goto(origin + "/orders");
     await heading(page, "Заказы");
+    assert.equal(await nav.getByLabel("Финансы", { exact: true }).count(), 0);
     for (const [href, label, content] of directories) {
       const menu = await checkDirectories();
       await menu.locator('a[href="' + href + '"]').click();
@@ -215,7 +217,7 @@ async function run() {
     await page.goto(origin + "/directories/customer-tags");
     await heading(page, "Теги клиентов");
     await checkDirectories();
-    for (const href of ["/orders", "/procurement/suppliers", "/employees", "/reports/ai", "/store/settings",
+    for (const href of ["/orders", "/procurement/suppliers", "/employees", "/reports/ai", "/store/settings", "/finance/paypal",
       ...directories.slice(10).map(([url]) => url)]) {
       await page.goto(origin + href);
       await nav.locator('a.active[href="/"]').waitFor();

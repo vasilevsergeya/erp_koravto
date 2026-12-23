@@ -1,0 +1,102 @@
+.paypal-settings { grid-column: 1 / -1; scroll-margin-top: 72px; min-width: 0; }
+.paypal-settings .card-heading p { font-size: 13px; color: #536978; }
+.paypal-fields {
+  display: grid;
+  grid-template-columns: minmax(180px, 0.7fr) 1fr 1fr;
+  gap: 12px;
+  margin-top: 16px;
+}
+.paypal-row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: 13px;
+}
+.paypal-settings .paypal-row { margin-top: 16px; }
+.paypal-settings a { margin-left: auto; }
+.paypal-hint { color: #536978; font-size: 13px; margin: 0; }
+.paypal-settings .paypal-hint { margin-top: 8px; }
+.paypal-journal, .paypal-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+.paypal-filters { padding: 16px 20px; }
+.paypal-filters .paypal-row { align-items: end; }
+.paypal-filters a { margin-left: auto; }
+.paypal-search { flex: 1 1 280px; min-width: 0; }
+.paypal-count { justify-content: space-between; color: #42586a; margin-top: 5px; }
+.paypal-count strong { font-size: 15px; color: #24394b; }
+
+.paypal-summary dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 0.52fr repeat(3, 1fr) 1.2fr;
+  gap: 12px;
+  padding: 15px 20px;
+}
+.paypal-summary dl + dl { border-top: 1px solid #e6ecf0; }
+.paypal-summary dl > div:not(:first-child) { text-align: right; }
+.paypal-summary dt { font-size: 12px; color: #526977; }
+.paypal-summary dd {
+  margin: 2px 0 0;
+  font-size: clamp(16px, 1.5vw, 22px);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.paypal-journal .income { color: #097261; }
+.paypal-journal .expense { color: #af3a40; }
+.paypal-results { min-width: 0; overflow: hidden; }
+.paypal-scroll { overflow: auto; max-height: max(360px, calc(100dvh - 360px)); }
+.paypal-scroll table {
+  width: 100%;
+  border-spacing: 0;
+  font-size: 13px;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+.paypal-scroll th, .paypal-scroll td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #e7edf1;
+  vertical-align: top;
+}
+.paypal-scroll th {
+  position: sticky;
+  top: 0;
+  background: #f7f9fa;
+  color: #495e6d;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.paypal-scroll tbody tr:hover { background: #f4fbfa; }
+.paypal-scroll :is(th,td):nth-last-child(-n+3) { text-align: right; white-space: nowrap; }
+.paypal-scroll td:nth-child(2) { min-width: 142px; max-width: 240px; overflow-wrap: anywhere; }
+.paypal-scroll td:is(:nth-child(3),:nth-child(4)) { min-width: 158px; max-width: 250px; overflow-wrap: anywhere; }
+.paypal-scroll small { display: block; color: #536978; font-size: 12px; }
+.paypal-empty { text-align: center; padding: 36px 12px; color: #536978; margin: 0; }
+.paypal-paging { justify-content: center; padding: 12px; }
+
+@media (max-width: 1080px) {
+  .paypal-filters a { margin-left: 0; }
+  .paypal-summary dl { padding: 12px; gap: 6px; }
+}
+@media (max-width: 960px) {
+  .paypal-fields { grid-template-columns: minmax(0, 1fr); }
+  .paypal-settings a { margin-left: 0; }
+  .paypal-summary dl { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .paypal-summary dl > div:first-child { grid-column: 1 / -1; }
+  .paypal-summary dl > div:first-child dt { display: none; }
+  .paypal-summary dl > div:nth-child(even) { text-align: left; }
+}
+@media (max-width: 600px) {
+  .paypal-filters { padding: 12px; }
+  .paypal-filters .paypal-row { gap: 8px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .paypal-filters .paypal-search, .paypal-filters :is(button,a) { grid-column: 1 / -1; }
+  .paypal-filters input { padding-left: 8px; padding-right: 8px; }
+  .paypal-filters .paypal-search input { padding-left: 34px; }
+  .paypal-count { gap: 3px; }
+  .paypal-scroll th, .paypal-scroll td { padding: 9px; }
+}

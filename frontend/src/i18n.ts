@@ -64,6 +64,7 @@ i18n.addResourceBundle("en", "translation", {
 
 i18n.addResourceBundle("ru", "translation", {
   reportsMenu: "Отчеты", salesSummary: "Сводные продажи",
+  financeMenu: "Финансы", paypalJournal: "Журнал PayPal",
   salesFrom: "С", salesTo: "По", salesChannel: "Канал продаж", salesAll: "Все каналы",
   salesUnknown: "Без канала", salesCurrencyUnknown: "Валюта не указана",
   salesGroup: "Разбивка", salesDays: "Дни", salesWeeks: "Недели", salesMonths: "Месяцы",
@@ -73,6 +74,7 @@ i18n.addResourceBundle("ru", "translation", {
 }, true, true);
 i18n.addResourceBundle("en", "translation", {
   reportsMenu: "Reports", salesSummary: "Sales summary",
+  financeMenu: "Finance", paypalJournal: "PayPal journal",
   salesFrom: "From", salesTo: "To", salesChannel: "Sales channel", salesAll: "All channels",
   salesUnknown: "Unassigned channel", salesCurrencyUnknown: "Unspecified currency",
   salesGroup: "Group by", salesDays: "Days", salesWeeks: "Weeks", salesMonths: "Months",

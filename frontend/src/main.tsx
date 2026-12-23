@@ -35,6 +35,7 @@ import {
   UsersRound,
   ListChecks,
   Coins,
+  Wallet,
   Car,
   Contact,
   ShoppingBag,
@@ -71,6 +72,7 @@ import { Ems } from "./Ems";
 import { StoreAdmin } from "./StoreAdmin";
 import { ShopifyCheckouts } from "./ShopifyCheckouts";
 import { GmailSettings } from "./GmailSettings";
+import { PayPalJournal, PayPalSettings } from "./PayPal";
 
 import { Inbox } from "./Inbox";
 import "./inbox-i18n";
@@ -379,6 +381,8 @@ function SettingsPage({ catalog }: { catalog?: CatalogHealth }) {
   useEffect(() => {
     if (location.pathname === "/settings/gmail")
       document.getElementById("gmail")?.scrollIntoView();
+    if (location.pathname === "/settings/paypal")
+      document.getElementById("paypal")?.scrollIntoView();
   }, []);
   const settings = useQuery({
     queryKey: ["settings"],
@@ -434,6 +438,7 @@ function SettingsPage({ catalog }: { catalog?: CatalogHealth }) {
   }
   return (
     <div className="settings-page">
+      <PayPalSettings />
       <section className="surface settings-card">
         <h3>Каталог запчастей</h3>
         {catalog?.warning && <Alert color="red">{catalog.warning}</Alert>}
@@ -690,6 +695,7 @@ const pagePaths = {
   onecOrders: "/orders",
   suppliers: "/procurement/suppliers",
   supplyRequests: "/procurement/requests",
+  paypalJournal: "/finance/paypal",
   shopifyCheckouts: "/abandoned-checkouts",
   nomenclature: "/nomenclature",
   catalogModels: "/database/models",
@@ -747,6 +753,7 @@ const navigation: NavigationItem[] = [
     { id: "supplyRequests", icon: ClipboardList },
   ] },
   { id: "shopifyCheckouts", icon: ShoppingCart },
+  { id: "financeMenu", icon: Wallet, items: [{ id: "paypalJournal", icon: Coins }] },
   { id: "directories", icon: BookOpen, items: directoryGroups.flatMap(group => group.items) },
   { id: "customers", icon: Users },
   { id: "preferences", icon: Bell },
@@ -766,7 +773,7 @@ const navigation: NavigationItem[] = [
 
 function workspacePage(): Page {
   const path = location.pathname;
-  if (path === "/settings/gmail") return "settings";
+  if (path === "/settings/gmail" || path === "/settings/paypal") return "settings";
   if (path.startsWith("/customers/")) return "customers";
   if (path.startsWith("/tasks/")) return "boards";
   return (Object.keys(pagePaths) as Page[]).find(id => pagePaths[id] === path) ?? "inbox";
@@ -815,7 +822,7 @@ function Workspace({
     return stop;
   }, [position]);
   function canOpen(id: Page) {
-    if (["salesSummary", "proxies", "employees", "aiReport", "assistantTraining", "storeSettings"].includes(id))
+    if (["salesSummary", "paypalJournal", "proxies", "employees", "aiReport", "assistantTraining", "storeSettings"].includes(id))
       return user.role === "admin";
     if (["onecOrders", "suppliers", "supplyRequests", "salesChannels", "orderStatuses",
       "procurementStatuses", "requestStatuses", "currencies"].includes(id))
@@ -1229,6 +1236,8 @@ function Workspace({
             <PersonalNotifications />
           ) : page === "salesSummary" && user.role === "admin" ? (
             <SalesReport />
+          ) : page === "paypalJournal" && user.role === "admin" ? (
+            <PayPalJournal />
           ) : page === "inboxReport" ? (
             <InboxReport />
           ) : page === "employees" ? (

@@ -30,6 +30,7 @@ from app.api import (
     notifications,
     onec_orders,
     parts_pricing,
+    paypal,
     procurement,
     proxies,
     quick_replies,
@@ -54,6 +55,7 @@ from app.fedex import api as fedex
 from app.fedex.tracking import retry_loop as fedex_retry_loop
 from app.models import LoginSession, User, now
 from app.services.delivery_poll import delivery_loop
+from app.services.paypal_journal import journal_loop
 from app.shop import api as shop
 
 log = logging.getLogger("crm")
@@ -63,6 +65,7 @@ log = logging.getLogger("crm")
 async def lifespan(app):
     configure_logging("api")
     alerts = asyncio.create_task(proxies.alert_loop())
+    journal = asyncio.create_task(journal_loop())
     tracking = asyncio.create_task(retry_loop())
     fedex_tracking = asyncio.create_task(fedex_retry_loop())
     delivery = [asyncio.create_task(delivery_loop(name)) for name in ("ems", "fedex")]
@@ -70,11 +73,14 @@ async def lifespan(app):
         yield
     finally:
         alerts.cancel()
+        journal.cancel()
         tracking.cancel()
         fedex_tracking.cancel()
         for task in delivery:
             task.cancel()
-        await asyncio.gather(alerts, tracking, fedex_tracking, *delivery, return_exceptions=True)
+        await asyncio.gather(
+            alerts, journal, tracking, fedex_tracking, *delivery, return_exceptions=True
+        )
         engine.dispose()
 
 
@@ -94,6 +100,7 @@ for router in (
     auth.router,
     settings.router,
     parts_pricing.router,
+    paypal.router,
     procurement.router,
     proxies.router,
     webhooks.router,
