@@ -16,6 +16,7 @@ from app.core.security import decrypt, encrypt, token_hash
 from app.core.settings import direct_secret, put_setting
 from app.integrations import paypal
 from app.models import Setting, now
+from app.services.paypal_orders import attach_orders
 
 KST = ZoneInfo("Asia/Seoul")
 KEY = "paypal.journal.connection"
@@ -27,6 +28,7 @@ SEARCH = (
     "payer_name",
     "payer_email",
     "subject",
+    "order_number",
 )
 
 
@@ -192,6 +194,10 @@ def sync(db: Session, cfg: Connection, start: date, end: date) -> int:
     except paypal.PayPalError as exc:
         _save_days(db, cfg, start, end, at, paypal.Report([]), str(exc))
         raise
+    if cfg.environment == "live":
+        attach_orders(db, report.rows, start, end)
+    for row in report.rows:
+        row.pop("_paypal_invoice", None)
     return _save_days(db, cfg, start, end, at, report, None)
 
 
@@ -251,7 +257,7 @@ def journal(
         for row in rows
         if (not direction or row["direction"] == direction)
         and (not currency or row["currency"] == currency)
-        and (not needle or any(needle in row[k].casefold() for k in SEARCH))
+        and (not needle or any(needle in row.get(k, "").casefold() for k in SEARCH))
     ]
     rows.sort(
         key=lambda r: (r["occurred_at"], r["transaction_id"], r["event_code"], r["currency"]),
@@ -261,6 +267,7 @@ def journal(
     return dict(
         configured=bool(cfg),
         environment=cfg.environment if cfg else "live",
+        orders_unavailable=any(row.get("orders_unavailable") for row in rows),
         complete=len(timestamps) == (end - start).days + 1,
         synced_at=max(timestamps, default=None),
         error=error,

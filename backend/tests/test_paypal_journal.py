@@ -271,3 +271,30 @@ def test_older_paypal_snapshot_cannot_erase_a_release(api, monkeypatch):
     api.fetch.return_value = paypal.Report([], at - timedelta(hours=2))
     assert api.client.post(SYNC, json=DAY).json()["count"] == 1
     assert read(api) == previous
+
+
+def test_linked_payment_search_and_private_invoice_key(api, monkeypatch):
+    connect(api)
+    order_id = "12345678-4321-4521-aa88-123456789012"
+    attachment = Mock()
+
+    def attach(db, rows, start, end):
+        attachment(start, end)
+        assert rows[0]["_paypal_invoice"].startswith("INV2-")
+        rows[0].update(order_id=order_id, order_number="00НФ-001234")
+
+    monkeypatch.setattr(journal, "attach_orders", attach)
+    api.fetch.return_value = paypal.Report(
+        [
+            movement("ABC123", "T0006", "5.00", _paypal_invoice="INV2-AAAA-0000-BBBB-1111"),
+            movement("ABC124", "T1107", "-1.00"),
+        ]
+    )
+    assert api.client.post(SYNC, json=DAY).is_success
+    assert read(api)["total"] == 2
+    assert "_paypal_invoice" not in api.client.get(JOURNAL, params=DAY).text
+    result = read(api, q="нф-001234")
+    assert result["total"] == 1
+    assert result["items"][0]["order_id"] == order_id
+    assert result["items"][0]["order_number"] == "00НФ-001234"
+    attachment.assert_called_once()

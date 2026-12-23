@@ -143,6 +143,8 @@ def _movements(detail: dict) -> list[dict]:
                 "payer_name": full_name,
                 "payer_email": _text(payer.get("email_address")),
                 "invoice_id": _text(info.get("invoice_id")),
+                # The public invoice number is unrelated to the 1C invoice key.
+                "_paypal_invoice": _text((detail.get("cart_info") or {}).get("paypal_invoice_id")),
                 "reference_id": _text(info.get("paypal_reference_id")),
                 "subject": _text(info.get("transaction_subject")),
             }
@@ -154,7 +156,7 @@ async def _report(client: httpx.AsyncClient, token: str, start: datetime, end: d
     params = {
         "start_date": start.isoformat().replace("+00:00", "Z"),
         "end_date": end.isoformat().replace("+00:00", "Z"),
-        "fields": "transaction_info,payer_info",
+        "fields": "transaction_info,payer_info,cart_info",
         # A hold and its release can have statuses P and D. PayPal decides which
         # operations affect the balance, so do not narrow this to status S.
         "balance_affecting_records_only": "Y",

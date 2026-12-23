@@ -5,6 +5,7 @@ import { useDebouncedValue } from "@mantine/hooks";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link2, RefreshCw, Search, Settings, Wallet } from "lucide-react";
 import { api, ApiError } from "./api";
+import { DialogOrderDrawer, orderUuid } from "./OnecOrders";
 import "./paypal.css";
 
 type Environment = "live" | "sandbox";
@@ -137,6 +138,8 @@ type Row = {
   payer_name: string;
   payer_email: string;
   invoice_id: string;
+  order_id?: string | null;
+  order_number?: string | null;
   reference_id: string;
   subject: string;
 };
@@ -147,6 +150,7 @@ type Journal = {
   synced_at: string | null;
   error: string | null;
   complete: boolean;
+  orders_unavailable?: boolean;
   items: Row[];
   total: number;
   currencies: string[];
@@ -206,7 +210,21 @@ function Summary({ totals }: { totals: Total[] }) {
   </section>;
 }
 
-function Transactions({ rows }: { rows: Row[] }) {
+type LinkedOrder = { order_id: string; number: string };
+type OpenOrder = (order: LinkedOrder) => void;
+
+function OrderLink({ row, onOpen }: { row: Row; onOpen: OpenOrder }) {
+  const id = orderUuid(row.order_id);
+  const number = row.order_number?.trim();
+  if (row.direction !== "income" || !id || !number) return null;
+  return <div>
+    <button type="button" className="oc-open" aria-haspopup="dialog"
+      aria-label={"Открыть заказ 1С " + number}
+      onClick={() => onOpen({ order_id: id, number })}>Заказ 1С {number}</button>
+  </div>;
+}
+
+function Transactions({ rows, onOpen }: { rows: Row[]; onOpen: OpenOrder }) {
   return <div className="paypal-scroll">
     <table aria-label="Операции PayPal">
       <thead><tr>
@@ -222,6 +240,7 @@ function Transactions({ rows }: { rows: Row[] }) {
           {row.subject && <small>{row.subject}</small>}
         </td>
         <td>{row.transaction_id}
+          <OrderLink row={row} onOpen={onOpen} />
           {row.invoice_id && <small>Счёт {row.invoice_id}</small>}
           {row.reference_id && <small>Связано с {row.reference_id}</small>}
         </td>
@@ -255,6 +274,7 @@ export function PayPalJournal() {
   const [search, setSearch] = useState("");
   const [q] = useDebouncedValue(search.trim(), 300);
   const [page, setPage] = useState(1);
+  const [order, setOrder] = useState<LinkedOrder>();
   const invalid = rangeError(range);
   const params = new URLSearchParams({ ...range, page: String(page), page_size: String(PAGE_SIZE) });
   if (q) params.set("q", q);
@@ -327,6 +347,9 @@ export function PayPalJournal() {
       !data?.configured ? <Alert color="orange" role="status">Для загрузки операций <a href="/settings/paypal">настройте подключение PayPal</a>.</Alert> :
       <>
         {data.environment === "sandbox" && <Alert color="orange">Открыта тестовая среда PayPal (Sandbox).</Alert>}
+        {data.orders_unavailable && <Alert color="orange" role="status">
+          Не удалось получить все номера заказов из 1С. Операции PayPal доступны.
+        </Alert>}
         {(sync.error || data.error) && <Alert color="red" role="alert" title="Не удалось обновить операции PayPal">
           {sync.error ? message(sync.error) : data.error}
         </Alert>}
@@ -343,7 +366,7 @@ export function PayPalJournal() {
           <p className="paypal-hint">В итогах учтены все движения баланса, включая удержания и конвертацию. Поступления и расходы показаны до комиссий.</p>
         </>}
         {(!!data.items.length || data.complete || page > 1) && <div className="surface paypal-results">
-          {data.items.length ? <Transactions rows={data.items} /> :
+          {data.items.length ? <Transactions rows={data.items} onOpen={setOrder} /> :
             <p className="paypal-empty">По выбранным условиям операций нет.</p>}
           {(page > 1 || data.total > PAGE_SIZE) && <div className="paypal-row paypal-paging">
             <Button size="xs" variant="default" disabled={page === 1} onClick={() => setPage(page - 1)}>Назад</Button>
@@ -352,5 +375,6 @@ export function PayPalJournal() {
           </div>}
         </div>}
       </>}
+    {order && <DialogOrderDrawer order={order} backLabel="К журналу PayPal" onClose={() => setOrder(undefined)} />}
   </section>;
 }

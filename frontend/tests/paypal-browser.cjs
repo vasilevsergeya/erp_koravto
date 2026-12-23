@@ -5,6 +5,7 @@ const { chromium } = require("playwright");
 
 const settings = "/api/settings/paypal/connection";
 const journal = "/api/paypal/journal";
+const order = { order_id: "00112233-0000-4000-8000-0123456789ab", order_number: "00НФ-000012" };
 const row = {
   transaction_id: "EXAMPLETX00000001", subject: "", reference_id: "", event_code: "T0006", status: "S",
   occurred_at: "2026-01-02T18:45:00Z", updated_at: "2026-01-02T18:45:00Z", currency: "USD",
@@ -23,6 +24,7 @@ async function run() {
     await page.addInitScript(() => { window.WebSocket = class { addEventListener() {} close() {} }; });
     let role = "admin", complete = false, failCheck = true;
     const writes = [];
+    const orderRequests = [];
     let lastQuery;
     await page.route("**/*", route => {
       const request = route.request();
@@ -37,6 +39,15 @@ async function run() {
       if (p === "/api/me/notifications") return send({ preferences: {} });
       if (p === "/api/notifications") return send({ items: [], total: 0, unread: 0 });
       if (p === "/api/ai/settings") return send(null);
+      if (p.startsWith("/api/onec-orders") || p === "/api/ems/search") {
+        orderRequests.push([request.method(), p]);
+        if (p === "/api/onec-orders/" + order.order_id) return send({
+          id: order.order_id, number: order.order_number, channel: "CHANNEL-123", date: row.occurred_at,
+          client: "Test buyer", status: "Оплачен", amount: "100", currency: "USD", payment: row.transaction_id,
+          recipient: {}, items: [], receipt_status: "ok", shipping: "0", discount: "0", extra: "0", refunded: "0",
+        });
+        return route.fulfill({ status: 404, json: { detail: "Unexpected order lookup" } });
+      }
       if (p.includes("/paypal/") && request.method() !== "GET")
         writes.push([p, request.headers()["x-csrf-token"], request.postDataJSON()]);
       if (p === settings) return send({ configured: true, environment: "live", client_id_hint: "••••ABCD" });
@@ -50,11 +61,13 @@ async function run() {
       }
       if (p === journal) {
         lastQuery = Object.fromEntries(searchParams);
-        const items = lastQuery.page === "2" ? [{...row, transaction_id: "LAST-51"}] : [
-          row, {...row, event_code: "T1110", status: "P", gross: "-8", fee: "0", net: "-8", direction: "expense"},
+        const items = lastQuery.page === "2" ? [{...row, ...order, transaction_id: "LAST-51"}] : [
+          {...row, ...order, order_id: "invalid-id"},
+          {...row, ...order, event_code: "T1110", status: "P", gross: "-8", fee: "0", net: "-8", direction: "expense"},
           {...row, event_code: "T1111", status: "D", gross: "8", net: "8", fee: "0"},
         ];
         return send({ configured: true, environment: "live", complete, error: null, synced_at: row.updated_at,
+          orders_unavailable: !complete,
           items: lastQuery.q ? [] : items, total: lastQuery.q ? 0 : 51, currencies: ["USD", "EUR"],
           totals: lastQuery.q ? [] : [
             {currency: "USD", income: "108", expense: "8", fee: "-2.5", net: "97.5"},
@@ -69,6 +82,8 @@ async function run() {
     const text = value => page.getByText(value).first().waitFor();
     await page.goto("http://localhost/finance/paypal");
     await text("Период загружен не полностью");
+    await text("Не удалось получить все номера заказов из 1С");
+    assert.equal(await page.locator(".paypal-scroll .oc-open").count(), 0);
     assert.equal(writes.length, 0);
     assert.equal((Date.parse(lastQuery.date_to) - Date.parse(lastQuery.date_from)) / 86400000, 29);
     await text(/03[.]01[.](20)?26, 03:45/);
@@ -87,6 +102,22 @@ async function run() {
     assert.deepEqual(writes.pop(), ["/api/paypal/sync", "mock", dates]);
     await button("Далее").click();
     await text("LAST-51");
+    assert.deepEqual(orderRequests, []);
+    const orderButton = button("Открыть заказ 1С " + order.order_number);
+    assert.equal(await orderButton.innerText(), "Заказ 1С " + order.order_number);
+    await orderButton.click();
+    const drawer = page.getByRole("dialog");
+    await drawer.getByText("Накладная 1С").waitFor();
+    await drawer.getByText(order.order_number, {exact: true}).waitFor();
+    await drawer.getByText("CHANNEL-123").waitFor();
+    assert.deepEqual(orderRequests, [["GET", "/api/onec-orders/" + order.order_id]]);
+    await button("К журналу PayPal").click();
+    await drawer.waitFor({state: "hidden"});
+    await text("LAST-51");
+    assert.equal(await label("С").inputValue(), dates.date_from);
+    assert.equal(await label("По").inputValue(), dates.date_to);
+    assert.equal(lastQuery.page, "2");
+    assert.equal(new URL(page.url()).pathname, "/finance/paypal");
     await label("Направление").selectOption("expense");
     await text("Удержано · T1110");
     await label("Валюта").selectOption("USD");

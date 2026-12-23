@@ -596,10 +596,14 @@ function OrderCard({ id }: { id: string }) {
 
 type InvoiceMatch = Pick<Order, "id" | "number" | "channel" | "project" | "date" | "country">;
 
+export function orderUuid(value?: string | null) {
+  return value?.match(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i)?.[0];
+}
+
 function DialogInvoice({ order }: { order: DialogOrder }) {
   const [picked, setPicked] = useState<string>();
   const number = order.number_1c?.trim() || order.number.trim();
-  const id = order.order_id?.match(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i)?.[0];
+  const id = orderUuid(order.order_id);
   const search = useQuery({
     queryKey: ["dialog-invoice", number],
     queryFn: () => api<{ invoices: InvoiceMatch[] }>("/api/ems/search", "POST", { number }),
@@ -639,13 +643,15 @@ function DialogInvoice({ order }: { order: DialogOrder }) {
   );
 }
 
-export function DialogOrderDrawer({ order, onClose }: { order: DialogOrder; onClose: () => void }) {
+export function DialogOrderDrawer({ order, onClose, backLabel = "К диалогу" }: {
+  order: DialogOrder; onClose: () => void; backLabel?: string;
+}) {
   return (
     <Drawer opened position="right" onClose={onClose} size="min(1080px, 100vw)"
       closeButtonProps={{ "aria-label": "Закрыть заказ" }}
       title={<Group gap="sm">
         <Button size="xs" variant="light" color="teal" leftSection={<ArrowLeft size={15} />} onClick={onClose}>
-          К диалогу
+          {backLabel}
         </Button>
         <b>Заказ {order.number}</b>
       </Group>}>
