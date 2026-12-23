@@ -17,6 +17,8 @@ from starlette.responses import JSONResponse
 from app.api import (
     ai,
     auth,
+    business_directories,
+    catalog_directories,
     customers,
     inbox,
     inbox_report,
@@ -105,6 +107,8 @@ for router in (
     customers.router,
     ai.router,
     nomenclature.router,
+    catalog_directories.router,
+    business_directories.router,
     onec_orders.router,
     notifications.router,
     team_admin.router,

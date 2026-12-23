@@ -92,7 +92,7 @@ function refresh(query: ReturnType<typeof useQueryClient>) {
   ])
     void query.invalidateQueries({ queryKey: [key] });
 }
-const segments = ["retail", "small_wholesale", "wholesale"];
+export const segments = ["retail", "small_wholesale", "wholesale"];
 
 function ProfileForm({
   customer,

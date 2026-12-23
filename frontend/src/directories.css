@@ -1,0 +1,91 @@
+.directory-menu.mantine-Menu-dropdown {
+  max-width: calc(100vw - 24px);
+  max-height: min(660px, calc(100dvh - 94px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+  border-radius: 12px;
+  box-shadow: 0 10px 32px #13223124;
+}
+.directory-groups {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+}
+.directory-groups [role="group"] { padding: 3px 7px; }
+.directory-groups [role="group"] + [role="group"] { border-left: 1px solid #e6ecef; }
+.directory-groups .mantine-Menu-label { font-size: 13px; font-weight: 650; color: #11776c; }
+.directory-groups .mantine-Menu-item { padding: 9px 10px; font-size: 13px; color: #253947; }
+.directory-groups .mantine-Menu-item svg { color: #668393; }
+.directory-groups .mantine-Menu-item:is(:hover, :focus-visible, [data-hovered], [aria-current]) {
+  background: #eaf6f3;
+  color: #12675e;
+}
+
+.directory-list { overflow: hidden; max-width: 1060px; }
+.directory-tools, .directory-paging {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 16px 20px;
+  font-size: 13px;
+  color: #667886;
+}
+.directory-tools .mantine-TextInput-root { flex: 1 1 240px; max-width: 400px; min-width: 0; }
+.directory-tools button, .directory-paging span { margin-left: auto; }
+.directory-note { margin: -4px 20px 16px; font-size: 13px; color: #566a79; }
+.directory-empty { text-align: center; padding: 36px 16px; color: #657887; }
+.directory-table { max-height: max(220px, calc(100dvh - 320px)); overflow: auto; }
+.directory-table table { width: 100%; text-align: left; border-collapse: separate; border-spacing: 0; font-size: 14px; }
+.directory-table th, .directory-table td { border-top: 1px solid #e7ecef; padding: 11px 20px; overflow-wrap: anywhere; }
+.directory-table th { position: sticky; top: 0; background: #f6f9fa; color: #506471; font-size: 12px; }
+.directory-table td:first-child { font-weight: 600; min-width: 7em; }
+.directory-table td:not(:first-child) { font-variant-numeric: tabular-nums; color: #455867; }
+.directory-table tbody tr:hover { background: #f5faf9; }
+
+.directory-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(176px, 100%), 1fr));
+  padding: 0 20px;
+  gap: 12px;
+}
+.directory-gallery button {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  border-radius: 10px;
+  border: 1px solid #e1e9ed;
+  background: white;
+  padding: 10px;
+  cursor: zoom-in;
+  overflow-wrap: anywhere;
+  color: #263443;
+}
+.directory-gallery button:hover { border-color: #3a998d; box-shadow: 0 3px 8px #13223112; }
+.directory-gallery strong { margin-top: 10px; font-size: 14px; }
+.directory-gallery small, .directory-unavailable { color: #586e7d; font-size: 12px; }
+.directory-preview { display: grid; place-items: center; height: 140px; width: 100%; }
+.directory-preview img { width: 100%; height: 140px; object-fit: contain; }
+.directory-unavailable { text-align: center; display: grid; gap: 6px; justify-items: center; }
+.directory-viewer { max-height: 74dvh; overflow: auto; }
+.directory-viewer button { background: white; border: 0; padding: 0; width: 100%; display: block; cursor: zoom-in; }
+.directory-viewer img { width: 100%; display: block; max-height: 74dvh; object-fit: contain; }
+.directory-viewer button[aria-pressed="true"] { width: 200%; cursor: zoom-out; }
+.directory-viewer button[aria-pressed="true"] img { max-height: none; }
+
+@media (max-width: 1080px) {
+  .directory-groups { display: block; min-width: min(270px, calc(100vw - 44px)); }
+  .directory-groups [role="group"] + [role="group"] { border-left: 0; border-top: 1px solid #e6ecef; }
+  .directory-groups .mantine-Menu-item { padding: 7px; }
+}
+@media (max-width: 600px) {
+  .directory-tools, .directory-paging { padding: 12px; gap: 8px; }
+  .directory-gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 0 10px; }
+  .directory-preview, .directory-preview img { height: 110px; }
+  .directory-table th, .directory-table td { padding: 10px 9px; }
+  .directory-table table { font-size: 13px; }
+  .directory-table td:first-child { min-width: 4.5em; }
+  .directory-note { margin: 0 12px 12px; }
+}

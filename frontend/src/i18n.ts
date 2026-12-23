@@ -35,7 +35,12 @@ i18n.addResourceBundle("en","translation",{preferences:"My notifications",prefer
 
 i18n.addResourceBundle("ru", "translation", {
   procurement: "Закупки", suppliers: "Поставщики", supplyRequests: "Заявка на поставку",
-  onecOrders: "Заказы", storeMenu:"Магазин",storeOrders:"Заказы",storeSettings:"Настройки магазина",databaseMenu: "БД", catalogModels: "Марки/Модели",
+  onecOrders: "Заказы", storeMenu:"Магазин",storeOrders:"Заказы",storeSettings:"Настройки магазина",
+  directories: "Справочники", goodsGroup: "Товары и автомобили", partiesGroup: "Контрагенты", directoryTrade: "Продажи и закупки",
+  partTypes: "Типы номенклатуры", carBrands: "Марки автомобилей", catalogModels: "Модели автомобилей", partMedia: "Фотографии и схемы",
+  customerTypes: "Типы клиентов", customerSegments: "Сегменты клиентов", customerTags: "Теги клиентов",
+  salesChannels: "Каналы продаж", orderStatuses: "Статусы заказов покупателей", procurementStatuses: "Статусы закупок",
+  requestStatuses: "Статусы заявок поставщикам", currencies: "Валюты и курсы валют",
   nomenclature: "Номенклатура", mail: "Почта", shopifyCheckouts: "Брошенные корзины", "shopify.fuelparts_token": "Токен Shopify Admin API",
   "gmail.credentials": "Токен Gmail",
   partsPricing: "Ценообразование",
@@ -44,7 +49,12 @@ i18n.addResourceBundle("ru", "translation", {
 }, true, true);
 i18n.addResourceBundle("en", "translation", {
   procurement: "Purchasing", suppliers: "Suppliers", supplyRequests: "Supply request",
-  onecOrders: "Orders", storeMenu:"Shop",storeOrders:"Orders",storeSettings:"Shop settings",databaseMenu: "Database", catalogModels: "Makes/Models",
+  onecOrders: "Orders", storeMenu:"Shop",storeOrders:"Orders",storeSettings:"Shop settings",
+  directories: "Directories", goodsGroup: "Products and vehicles", partiesGroup: "Counterparties", directoryTrade: "Sales and purchasing",
+  partTypes: "Product types", carBrands: "Vehicle makes", catalogModels: "Vehicle models", partMedia: "Photos and diagrams",
+  customerTypes: "Customer types", customerSegments: "Customer segments", customerTags: "Customer tags",
+  salesChannels: "Sales channels", orderStatuses: "Customer order statuses", procurementStatuses: "Procurement statuses",
+  requestStatuses: "Supplier request statuses", currencies: "Currencies and exchange rates",
   nomenclature: "Parts catalog", mail: "Mail", shopifyCheckouts: "Abandoned checkouts", "shopify.fuelparts_token": "Shopify Admin API token",
   "gmail.credentials": "Gmail token",
   partsPricing: "Pricing",

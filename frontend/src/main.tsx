@@ -21,13 +21,24 @@ import {
   Popover,
 } from "@mantine/core";
 import { useTranslation } from "react-i18next";
+import { useMediaQuery } from "@mantine/hooks";
 import {
   ChartColumn,
   ClipboardList,
   Truck,
   Store,
   CarFront,
-  Database,
+  BookOpen,
+  Boxes,
+  Images,
+  Tags,
+  UsersRound,
+  ListChecks,
+  Coins,
+  Car,
+  Contact,
+  ShoppingBag,
+  ClipboardCheck,
   ChevronDown,
   MessageSquare,
   ShoppingCart,
@@ -52,6 +63,7 @@ import "@mantine/core/styles.css";
 import "./i18n";
 import "./style.css";
 import { CatalogModels, Nomenclature, NomenclatureCount } from "./Nomenclature";
+import { Directory, directoryPaths, isDirectory } from "./Directories";
 import { Proxies } from "./Proxies";
 import { Procurement } from "./Procurement";
 import { OnecOrders } from "./OnecOrders";
@@ -671,6 +683,7 @@ function ProfileSettings({
 }
 
 const pagePaths = {
+  ...directoryPaths,
   inbox: "/",
   mail: "/mail",
   boards: "/tasks",
@@ -700,6 +713,30 @@ type NavigationItem = { icon: typeof Store } & (
   { id: Page } | { id: string; items: MenuPage[] }
 );
 
+const directoryGroups: { title: string; items: MenuPage[] }[] = [
+  { title: "goodsGroup", items: [
+    { id: "nomenclature", icon: PackageSearch },
+    { id: "partTypes", icon: Boxes },
+    { id: "carBrands", icon: Car },
+    { id: "catalogModels", icon: CarFront },
+    { id: "partMedia", icon: Images },
+  ] },
+  { title: "partiesGroup", items: [
+    { id: "customers", icon: Users },
+    { id: "suppliers", icon: Store },
+    { id: "customerTypes", icon: Contact },
+    { id: "customerSegments", icon: UsersRound },
+    { id: "customerTags", icon: Tags },
+  ] },
+  { title: "directoryTrade", items: [
+    { id: "salesChannels", icon: ShoppingBag },
+    { id: "orderStatuses", icon: ClipboardList },
+    { id: "procurementStatuses", icon: ListChecks },
+    { id: "requestStatuses", icon: ClipboardCheck },
+    { id: "currencies", icon: Coins },
+  ] },
+];
+
 const navigation: NavigationItem[] = [
   { id: "inbox", icon: MessageSquare },
   { id: "mail", icon: Mail },
@@ -710,10 +747,7 @@ const navigation: NavigationItem[] = [
     { id: "supplyRequests", icon: ClipboardList },
   ] },
   { id: "shopifyCheckouts", icon: ShoppingCart },
-  { id: "databaseMenu", icon: Database, items: [
-    { id: "nomenclature", icon: PackageSearch },
-    { id: "catalogModels", icon: CarFront },
-  ] },
+  { id: "directories", icon: BookOpen, items: directoryGroups.flatMap(group => group.items) },
   { id: "customers", icon: Users },
   { id: "preferences", icon: Bell },
   { id: "inboxReport", icon: LayoutDashboard },
@@ -753,6 +787,7 @@ function Workspace({
 }) {
   const { t } = useTranslation();
   const [requestedPage, setPage] = useState(workspacePage);
+  const narrowMenu = useMediaQuery("(max-width: 760px)");
   const sidebar = React.useRef<HTMLElement>(null);
   const position = useReloadPosition(user.id, "workspace", () => ({
     y: window.scrollY, navY: sidebar.current?.scrollTop ?? 0, navX: sidebar.current?.scrollLeft ?? 0,
@@ -782,7 +817,8 @@ function Workspace({
   function canOpen(id: Page) {
     if (["salesSummary", "proxies", "employees", "aiReport", "assistantTraining", "storeSettings"].includes(id))
       return user.role === "admin";
-    if (["onecOrders", "suppliers", "supplyRequests"].includes(id))
+    if (["onecOrders", "suppliers", "supplyRequests", "salesChannels", "orderStatuses",
+      "procurementStatuses", "requestStatuses", "currencies"].includes(id))
       return user.role === "admin" || user.role === "manager";
     if (id === "inboxReport") return user.role !== "staff";
     return true;
@@ -1029,9 +1065,19 @@ function Workspace({
             if ("items" in p) {
               const items = p.items.filter(item => canOpen(item.id));
               if (!items.length) return null;
-              const active = items.find(item => item.id === page);
+              const directories = p.id === "directories";
+              // Keep the original Customers and Purchasing links highlighted on their own pages.
+              const active = items.find(item => item.id === page &&
+                !(directories && (page === "customers" || page === "suppliers")));
+              const menuLink = (item: MenuPage) => (
+                <Menu.Item key={item.id} component="a" href={pagePaths[item.id]} onClick={navigate}
+                  leftSection={item.icon && <item.icon size={16} />}
+                  aria-current={page === item.id ? "page" : undefined}>
+                  {t(item.label ?? item.id)}
+                </Menu.Item>
+              );
               return (
-                <Menu key={p.id} position="right-start" withinPortal shadow="sm">
+                <Menu key={p.id} position={directories && narrowMenu ? "bottom" : "right-start"} withinPortal shadow="sm">
                   <Menu.Target>
                     <a role="button" className={"sales-nav-trigger" + (active ? " active" : "")}
                       href={pagePaths[(active ?? items[0]).id]} aria-label={t(p.id)} title={t(p.id)}
@@ -1046,14 +1092,18 @@ function Workspace({
                       <p.icon size={19} /><span className="nav-text">{t(p.id)}</span><ChevronDown size={15} />
                     </a>
                   </Menu.Target>
-                  <Menu.Dropdown>
-                    {items.map(item => (
-                      <Menu.Item key={item.id} component="a" href={pagePaths[item.id]} onClick={navigate}
-                        leftSection={item.icon && <item.icon size={16} />}
-                        aria-current={page === item.id ? "page" : undefined}>
-                        {t(item.label ?? item.id)}
-                      </Menu.Item>
-                    ))}
+                  <Menu.Dropdown className={directories ? "directory-menu" : undefined}>
+                    {directories ? <div className="directory-groups">
+                      {directoryGroups.map(group => {
+                        const links = group.items.filter(item => canOpen(item.id));
+                        return links.length > 0 && (
+                          <div key={group.title} role="group" aria-label={t(group.title)}>
+                            <Menu.Label>{t(group.title)}</Menu.Label>
+                            {links.map(menuLink)}
+                          </div>
+                        );
+                      })}
+                    </div> : items.map(menuLink)}
                   </Menu.Dropdown>
                 </Menu>
               );
@@ -1167,6 +1217,8 @@ function Workspace({
             <Nomenclature />
           ) : page === "catalogModels" ? (
             <CatalogModels />
+          ) : isDirectory(page) ? (
+            <Directory key={page} page={page} />
           ) : page === "shopifyCheckouts" ? (
             <ShopifyCheckouts />
           ) : page === "boards" ? (

@@ -170,14 +170,23 @@ function totals(rows: Line[]): Totals {
     received: sum(rows, (r) => r.received),
   };
 }
+export const requestStatuses = {
+  draft: ["Черновик", "Заявка создана, отправка ещё не отмечена."],
+  waiting: ["Ждём ответа", "Отправка отмечена, ответа поставщика пока нет."],
+  answered: ["Есть ответ", "Поставщик подтвердил количество или частично отказал. Приёмка ещё не началась."],
+  refused: ["Отказ", "Поставщик отказал по всей заявке."],
+  partial: ["Частичная поставка", "Получена часть запрошенного количества."],
+  received: ["Получено", "Получено всё запрошенное количество."],
+  cancelled: ["Отменена", "Заявка отменена и больше не учитывается в закупках."],
+} as const;
 function status(stage: string, t: Totals) {
-  if (stage === "draft") return "Черновик";
-  if (stage === "cancelled") return "Отменена";
-  if (t.refused === t.asked) return "Отказ";
-  if (t.received === t.asked) return "Получено";
-  if (t.received) return "Частичная поставка";
-  if (t.promised || t.refused) return "Есть ответ";
-  return "Ждём ответа";
+  if (stage === "draft") return requestStatuses.draft[0];
+  if (stage === "cancelled") return requestStatuses.cancelled[0];
+  if (t.refused === t.asked) return requestStatuses.refused[0];
+  if (t.received === t.asked) return requestStatuses.received[0];
+  if (t.received) return requestStatuses.partial[0];
+  if (t.promised || t.refused) return requestStatuses.answered[0];
+  return requestStatuses.waiting[0];
 }
 function Badge({ stage, values }: { stage: string; values: Totals }) {
   const name = status(stage, values);
