@@ -447,6 +447,45 @@ def test_latest_tracking_follows_issue_time_not_sync_or_scan(
         assert client.get(url + "/" + manual["id"]).json()["shipping_receipts"] == []
 
 
+def test_order_declared_goods_per_tracking_number(client, tracking_session):
+    from app.core.security import encrypt
+    from app.fedex.model import FedexDocument
+    from app.models import EmsDocument
+
+    order = detail()
+    issued = datetime(2026, 2, 3, 10, tzinfo=UTC)
+    first, second = str(uuid4()), str(uuid4())
+    item = dict(part="001-NEW", qty=3, description="Seal", cents=100, grams=70,
+                hs="012345", origin="KR")
+    saved = {"parcel": {"items": [item], "recipient": {"email": "hidden@test.invalid"}},
+             "itemized": True, "shipping_cents": 555}
+    old = encrypt(saved, first)  # Existing itemized receipt, without explicit unit prices.
+    new = encrypt({**saved, "parcel": {"items": [item | {"qty": 2, "cents": 245}]},
+                   "customs_cents": 245, "unit_usd": ["1.225000"],
+                   "product_ids": [{"mpid": "001-NEW_MOBS"}]}, second)
+    with tracking_session.begin() as db:
+        db.add(EmsDocument(id=first, invoice_id=order["id"], mode="production", state="ready",
+                           fingerprint="ems", snapshot=old, created_at=issued,
+                           receipt={"tracking": "EG000000011KR", "prcpaymethcd": "12",
+                                    "replaced_by": second}))
+        db.add(FedexDocument(id=second, invoice_id=order["id"], state="ready", snapshot=new,
+                             tracking="123456789012", service="INTERNATIONAL_ECONOMY",
+                             duties="DAP", invoice="ETD", created_at=issued + timedelta(days=1)))
+    with patch.object(orders, "fetch", return_value=order):
+        response = client.get(f"{url}/{order['id']}")
+    assert response.status_code == 200 and "hidden@test.invalid" not in response.text
+    assert response.json()["items"][0]["part"] == "A"
+    current, previous = response.json()["shipping_receipts"]
+    assert current["customs"] == {"total_cents": 245, "items": [
+        item | {"qty": 2, "cents": 245, "unit_usd": "1.225000", "sku": "001-NEW_MOBS"}
+    ]}
+    assert previous["customs"] == {"total_cents": 100, "items": [
+        item | {"unit_usd": "0.333333", "sku": ""}
+    ]}
+    assert orders.declaration(saved | {"itemized": False}, ems=True) is None
+    assert orders.declaration(saved | {"customs_cents": 101}) is None
+
+
 def test_carrier_currency_fallback_and_rounding(monkeypatch):
     from app.ems.money import converted_charge
 

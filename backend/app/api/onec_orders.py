@@ -16,8 +16,10 @@ from sqlalchemy.orm import Session
 from app.api.auth import current_user
 from app.core.db import get_db
 from app.core.security import decrypt
+from app.ems.customs import unit_usd
 from app.ems.hs_codes import rejected_hs, rejected_lines
 from app.ems.money import amounts, converted_charge
+from app.ems.parcel import Line
 from app.ems.tracking import confirmed_track
 from app.fedex.model import FedexDocument
 from app.fedex.packaging import FedexPackaging, standard_packaging
@@ -133,6 +135,23 @@ class ExtraReceipt(BaseModel):
     received_qty: Decimal
 
 
+class DeclaredItem(BaseModel):
+    part: str
+    description: str
+    qty: int
+    unit_usd: Decimal
+    cents: int
+    grams: int
+    hs: str
+    origin: str
+    sku: str = ""
+
+
+class Declaration(BaseModel):
+    total_cents: int
+    items: list[DeclaredItem]
+
+
 class ShippingReceipt(BaseModel):
     id: str
     carrier: Literal["ems", "fedex"]
@@ -142,6 +161,7 @@ class ShippingReceipt(BaseModel):
     archived: Literal["", "cancelled", "replaced"] = ""
     has_invoice: bool
     fees: dict[str, str] = Field(default_factory=dict)
+    customs: Declaration | None = None
 
 
 class Detail(Summary):
@@ -175,12 +195,42 @@ class Detail(Summary):
         return standard_packaging(self.fedex_package_type, self.length, self.width, self.height)
 
 
-def fedex_charge(snapshot: str, document_id: str) -> dict[str, str]:
+def receipt_data(snapshot: str, document_id: str) -> dict:
     try:
-        return decrypt(snapshot, document_id).get("carrier_charge", {})
+        data = decrypt(snapshot, document_id)
+        return data if isinstance(data, dict) else {}
     except (InvalidTag, ValueError):
-        # A missing price must not hide a valid label or its PDF.
+        # A missing snapshot must not hide a valid label or its PDF.
         return {}
+
+
+def fedex_charge(snapshot: str, document_id: str) -> dict[str, str]:
+    return receipt_data(snapshot, document_id).get("carrier_charge", {})
+
+
+def declaration(data: dict, *, ems: bool = False) -> Declaration | None:
+    """Expose only the issued goods. Never use today's order or its recipient."""
+    if ems and not data.get("itemized"):
+        # Early Korea Post bookings declared one consolidated line.
+        return None
+    try:
+        rows = [Line.model_validate(row) for row in data["parcel"]["items"]]
+        total = sum(row.cents for row in rows)
+        if not rows or data.get("customs_cents", total) != total:
+            return None
+        prices = data.get("unit_usd")
+        identifiers = data.get("product_ids")
+        items = []
+        for i, row in enumerate(rows):
+            price = prices[i] if prices is not None else unit_usd(row.cents, row.qty)
+            sku = identifiers[i]["mpid"] if isinstance(identifiers, list) else ""
+            items.append(DeclaredItem(
+                part=row.part, description=row.description, qty=row.qty, unit_usd=price,
+                cents=row.cents, grams=row.grams, hs=row.hs, origin=row.origin, sku=sku,
+            ))
+        return Declaration(total_cents=total, items=items)
+    except (ValueError, KeyError, TypeError, IndexError):
+        return None
 
 
 def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
@@ -228,10 +278,12 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
         if len(track) != 12 or not track.isascii() or not track.isdigit():
             continue
         if invoice_id in details:
+            saved = receipt_data(doc.snapshot, doc.id)
             details[invoice_id].shipping_receipts.append(ShippingReceipt(
                 id=doc.id, carrier="fedex", created=doc.created_at, tracking=track,
                 archived="cancelled" if doc.state == "cancelled" else "",
-                has_invoice=doc.has_invoice, fees=fedex_charge(doc.snapshot, doc.id),
+                has_invoice=doc.has_invoice, fees=saved.get("carrier_charge", {}),
+                customs=declaration(saved),
             ))
         if row.fedex_tracking or doc.state == "cancelled":
             continue
@@ -249,7 +301,9 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
         EmsDocument.mode == "production",
         EmsDocument.state.in_(("saving", "ready")),
     ).order_by(EmsDocument.created_at.desc(), EmsDocument.id.desc())
-    for invoice_id, receipt, document_id, created_at in db.execute(stmt):
+    if details:
+        stmt = stmt.add_columns(EmsDocument.snapshot)
+    for invoice_id, receipt, document_id, created_at, *snapshot_values in db.execute(stmt):
         track = confirmed_track(receipt)
         if not track:
             continue
@@ -264,7 +318,7 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
             details[invoice_id].shipping_receipts.append(ShippingReceipt(
                 id=document_id, carrier="ems", created=created_at, tracking=track,
                 archived="replaced" if replaced else "", has_invoice=True,
-                fees=prices,
+                fees=prices, customs=declaration(receipt_data(snapshot_values[0], document_id), ems=True),
             ))
         if replaced or order.ems_tracking:
             continue

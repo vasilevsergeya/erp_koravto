@@ -107,6 +107,63 @@
   font-weight: 650;
   background: #f3f6fa;
 }
+.shipment-customs {
+  margin: 10px 0;
+  padding: 8px 10px;
+  background: #f0f6f5;
+  border-radius: 8px;
+}
+.shipment-customs .mantine-TextInput-root {
+  width: min(152px, 100%);
+}
+.shipment-customs .mantine-Input-section {
+  color: #486179;
+  font-size: 12px;
+}
+.shipment-customs .mantine-Button-root {
+  max-width: 100%;
+}
+.shipment-customs .mantine-Button-root[data-variant="light"]:not(:disabled) {
+  color: #056451;
+  background: #d3eee4;
+}
+.shipment-customs .mantine-Button-root[data-variant="light"]:not(:disabled):hover {
+  background: #c5e8dc;
+}
+.shipment-form .ems-lines tbody td:nth-child(8) {
+  font-weight: 600;
+  text-align: right;
+}
+.shipment-form .ems-lines tbody td:nth-child(8) small {
+  font-weight: 400;
+}
+@container shipment (min-width: 861px) {
+  .shipment-form .ems-scroll .ems-lines {
+    table-layout: fixed;
+    min-width: 0;
+  }
+  .shipment-form .ems-scroll .ems-lines th:first-child { width: 15%; }
+  .shipment-form .ems-scroll .ems-lines th:nth-child(3) { width: 8%; }
+  .shipment-form .ems-scroll .ems-lines th:nth-child(4) { width: 9%; }
+  .shipment-form .ems-scroll .ems-lines th:nth-child(5) { width: 13%; }
+  .shipment-form .ems-scroll .ems-lines th:nth-child(6) { width: 10%; }
+  .shipment-form .ems-scroll .ems-lines th:nth-child(7) { width: 12%; }
+  .shipment-form .ems-scroll .ems-lines th:nth-child(8) { width: 10%; text-align: right; }
+  .shipment-form .ems-scroll .ems-lines th:last-child { width: 38px; }
+  .shipment-form .ems-scroll .ems-lines tfoot td:last-child { white-space: normal; }
+}
+@container shipment (max-width: 1100px) {
+  .shipment-form .ems-scroll .ems-lines input { padding-inline: 5px; }
+}
+@container shipment (max-width: 860px) {
+  .shipment-form .ems-scroll .ems-lines tbody td:nth-child(3)::after { content: none; }
+  .shipment-form .ems-scroll .ems-lines tbody td:last-child {
+    grid-column: auto;
+    align-self: end;
+    padding-bottom: 4px;
+  }
+  .shipment-form .ems-scroll .ems-lines tbody td:nth-child(8) { align-self: center; }
+}
 .ems-lines tr.ems-hs-rejected td,
 .oc-items .oc-table tr.ems-hs-rejected td:not(.oc-received) {
   background: #fff1e9;

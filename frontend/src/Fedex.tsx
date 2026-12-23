@@ -7,7 +7,8 @@ import { FileText, PackageCheck } from "lucide-react";
 import { api } from "./api";
 import { TrackingNumber, type Delivery } from "./TrackingNumber";
 import {
-  checkGoods, countryText, InvoiceLines, shippingItems, usd, type Address, type Line, type Sender,
+  checkGoods, countryText, customsDeclaration, customsPending, InvoiceLines, shippingItems, sourceLines, usd,
+  type Address, type Line, type ProductIds, type Sender,
   AmountSummary, CarrierWarning, useInvoiceShipping, type InvoiceTotals, type AmountMode, type Valuation,
 } from "./ShippingFields";
 import "./ems.css";
@@ -22,7 +23,7 @@ const hasMeasurements = (p: Parcel) => !!(p.length || p.width || p.height);
 type Order = {
   packaging?: FedexPackaging;
   invoice_number: string; invoice_date: string;
-  product_ids: { mpid: string; nspid: string; spid: string }[];
+  product_ids: ProductIds;
   valuation?: Valuation;
   invoice_totals?: InvoiceTotals;
   manual_invoice?: { signature: boolean; letterhead: boolean } | null;
@@ -76,6 +77,7 @@ function Confirm({ order, parcel, service, previous, close, issue, amountMode }:
           onClick={() => issue({
             service, duties, invoice, shipment_purpose: purpose,
             parcel: { ...parcel, items: shippingItems(parcel.items) },
+            customs: customsDeclaration(parcel.items),
             revision: order.revision, confirm: true, amount_mode: amountMode,
             include_shipping: shipping.included,
             confirm_mismatch: mismatch, reissue_of: previous?.id, confirm_reissue: !!previous,
@@ -83,7 +85,7 @@ function Confirm({ order, parcel, service, previous, close, issue, amountMode }:
     }>
       <Text size="sm">Тариф · <b>{order.services[service]}</b></Text>
       <Text size="sm">Заказ {order.channel || order.number} · {parcel.recipient.name} · {countryText(parcel.country)}
-        <br />1 место · {parcel.gross} г · {parcel.items.length} поз. · {usd(parcel.items.reduce((v, i) => v + i.cents, 0))}
+        <br />1 место · {parcel.gross} г · {parcel.items.length} поз. · Customs value <b>{usd(parcel.items.reduce((v, i) => v + i.cents, 0))}</b>
         {order.packaging && <><br />Упаковка · {hasMeasurements(parcel)
           ? `Своя, ${parcel.length} × ${parcel.width} × ${parcel.height} см` : order.packaging.name}</>}
       </Text>
@@ -132,7 +134,7 @@ export function Fedex({ id, service, back, source }: {
 }) {
   const queries = useQueryClient();
   const url = "/api/fedex/invoices/" + id;
-  const [changes, setChanges] = useState<{ parcel: Parcel; amountMode?: AmountMode }>();
+  const [changes, setChanges] = useState<{ parcel: Parcel; amountMode?: AmountMode; target?: string }>();
   const [confirm, setConfirm] = useState(false);
   const [revision, setRevision] = useState("");
   const options = { retry: false, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false };
@@ -140,7 +142,7 @@ export function Fedex({ id, service, back, source }: {
     queryFn: async () => {
       const o = await api<Order>(url);
       if (o.id !== id) throw new Error("Проверьте номер накладной.");
-      return o;
+      return { ...o, parcel: { ...o.parcel, items: sourceLines(o.parcel.items, o.product_ids) } };
     } });
   const history = useQuery({ ...options, queryKey: ["fedex-documents", id],
     queryFn: () => api<Doc[]>(url + "/documents") });
@@ -168,11 +170,11 @@ export function Fedex({ id, service, back, source }: {
   const p = edits?.parcel ?? o?.parcel;
   const partial = !!(o?.packaging && p && hasMeasurements(p) && !(p.length && p.width && p.height));
   const busy = action.isPending || order.isFetching || history.isFetching || source.refreshing;
-  const update = (patch: Partial<Parcel>, amountMode = edits?.amountMode) => {
+  const update = (patch: Partial<Parcel>, amountMode = edits?.amountMode, target = patch.items ? undefined : edits?.target) => {
     if (!o || !p) return;
     action.reset();
     setRevision(o.revision);
-    setChanges({ parcel: { ...p, ...patch }, amountMode });
+    setChanges({ parcel: { ...p, ...patch }, amountMode, target });
   };
   return <section className="ems-panel shipment-panel">
     <ShipmentBar service={serviceName || (service ? "FedEx" : "Документы FedEx")} back={back}
@@ -254,7 +256,7 @@ export function Fedex({ id, service, back, source }: {
         actions={
           <Button color="teal.8" leftSection={<PackageCheck size={16} />}
             disabled={busy || !!source.error || partial || !history.isSuccess || !order.isSuccess || waiting || !!o.blocked.length ||
-              (!!o.valuation && !edits?.amountMode) ||
+              (!!o.valuation && !edits?.amountMode) || customsPending(p.items, edits?.target) ||
               previous?.state === "saving" || previous?.onec_sync === "pending" || checkGoods(p.items, p.gross).itemsBlocked}
             onClick={() => setConfirm(true)}>
             {previous ? "Перевыпустить квитанцию FedEx" : "Оформить FedEx с трек-номером"}
@@ -263,8 +265,8 @@ export function Fedex({ id, service, back, source }: {
         <InvoiceHint order={o} />
         <InvoiceLines items={p.items} original={o.parcel.items} gross={p.gross} carrier="FedEx"
           productIds={o.product_ids}
-          valuation={o.valuation} mode={edits?.amountMode}
-          changeItems={(lines, mode) => update({ items: lines }, mode)} />
+          valuation={o.valuation} mode={edits?.amountMode} target={edits?.target}
+          changeItems={(items, mode, target) => update({ items }, mode, target)} />
         <CarrierWarning invoice={o} service="FedEx" />
         {o.blocked.length > 0 && <Alert color="orange" mb="sm">{o.blocked.join(" ")}</Alert>}
         {previous && (previous.state === "saving" || previous.onec_sync === "pending") &&

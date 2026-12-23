@@ -102,7 +102,12 @@ def rejected_lines(saved, code):
     # in the actual declaration, never an old parcel-wide default.
     if not code or not saved.get("itemized"):
         return []
+    items = saved["parcel"]["items"]
+    # A removed or manually added line must not move this warning to a
+    # different 1C position, even when the same part occurs several times.
+    indices = saved.get("source_indices", range(len(items)))
     return [
-        {"index": i, "part": item["part"]}
-        for i, item in enumerate(saved["parcel"]["items"]) if item.get("hs") == code
+        {"index": index, "part": item["part"]}
+        for index, item in zip(indices, items, strict=True)
+        if index is not None and item.get("hs") == code
     ]

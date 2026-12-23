@@ -21,7 +21,7 @@ import { api } from "./api";
 import { EmsFee, type PostalFee } from "./EmsFee";
 import { TrackingNumber, type Delivery } from "./TrackingNumber";
 import {
-  checkGoods, countryText, InvoiceLines, shippingItems, usd,
+  checkGoods, countryText, customsDeclaration, customsPending, InvoiceLines, shippingItems, sourceLines, usd,
   AmountSummary, CarrierWarning, useInvoiceShipping, type InvoiceTotals, type Address, type AmountMode, type Line, type Sender, type Valuation,
 } from "./ShippingFields";
 import "./ems.css";
@@ -58,6 +58,7 @@ type Invoice = {
   valuation?: Valuation;
   invoice_totals?: InvoiceTotals;
   amountMode?: AmountMode;
+  target?: string;
   id: string;
   number: string;
   channel: string;
@@ -223,7 +224,7 @@ function ShippingDialog({ request, invoice, selectedService, close, submit }: {
         <CarrierWarning invoice={invoice} service={emsName(service)} />
         <Text size="sm">
           В комплекте бланк EMS и Commercial Invoice. В инвойс и заявку Korea Post попадут
-          все позиции ({invoice.parcel.items.length}) на сумму {usd(invoice.parcel.items.reduce((v, i) => v + i.cents, 0))}.
+          все позиции ({invoice.parcel.items.length}). Customs value <b>{usd(invoice.parcel.items.reduce((v, i) => v + i.cents, 0))}</b>.
         </Text>
         <Text size="sm" style={{ overflowWrap: "anywhere" }}>
           HS-коды по порядку строк · {invoice.parcel.items.map(item => item.hs).join(", ")}
@@ -295,9 +296,11 @@ const documentsPath = (id?: string) =>
 async function readInvoice(id: string) {
   const result = await api<Invoice>(endpoint + "/invoices/" + id);
   if (result.id !== id) throw new Error("Не совпадает идентификатор накладной.");
+  const originalItems = sourceLines(result.parcel.items);
   return {
     ...result,
-    originalItems: result.parcel.items,
+    parcel: { ...result.parcel, items: originalItems },
+    originalItems,
   };
 }
 
@@ -403,7 +406,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
   };
   const p = invoice?.parcel;
   const items = p?.items ?? [];
-  const itemsBlocked = checkGoods(items, p?.gross ?? 0).itemsBlocked ||
+  const itemsBlocked = checkGoods(items, p?.gross ?? 0).itemsBlocked || customsPending(items, invoice?.target) ||
     (!!invoice?.valuation && !invoice.amountMode);
   const live = cfg?.mode === "production";
   const addressId = invoice?.id;
@@ -415,11 +418,12 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
     if (d.state === "ready" || d.state === "saving") break;
     if (d.country !== country || d.state !== "rejected" || !d.rejected_hs) continue;
     rejectedHs.add(d.rejected_hs);
-    for (const {index, part} of d.rejected_lines ?? []) {
-      if (items[index]?.part !== part) continue;
-      const codes = byLine.get(index) ?? new Set<string>();
+    for (const [i, row] of items.entries()) {
+      if (row.sourceIndex === null ? row.hs !== d.rejected_hs :
+        !d.rejected_lines?.some(({ index, part }) => row.sourceIndex === index && row.part === part)) continue;
+      const codes = byLine.get(i) ?? new Set<string>();
       codes.add(d.rejected_hs);
-      byLine.set(index, codes);
+      byLine.set(i, codes);
     }
   }
   const postal = p?.recipient.postal;
@@ -452,7 +456,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
   const view = useShipmentHistory(!!waiting || registered?.state === "saving" || registered?.onec_sync === "pending");
   const mismatch = live && invoice && !invoice.blocked.length && !waiting &&
     registered?.onec_sync !== "pending" && tracksDiffer(invoice, registered);
-  const update = (patch: Partial<Parcel>, amountMode = invoice?.amountMode) => {
+  const update = (patch: Partial<Parcel>, amountMode = invoice?.amountMode, target = patch.items ? undefined : invoice?.target) => {
     if (invoice) {
       const before = invoice.parcel;
       const parcel = { ...before, ...patch };
@@ -468,6 +472,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
       setInvoice({
         ...invoice,
         amountMode,
+        target,
         region_source: source,
         parcel,
         issues: [],
@@ -489,12 +494,14 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
   const issue = async ({ mode, previous }: Request, options: Options, format: LabelFormat,
                        includeShipping: boolean) => {
     if (!invoice || !p) return;
-    const parcel = { ...p, ...options, items: shippingItems(p.items) };
+    const parcel = { ...p, ...options };
     update(options);
     const d = await api<Doc>(
       endpoint + "/invoices/" + invoice.id + "/documents",
       "POST",
-      { mode, parcel, revision: invoice.revision, confirm: true, amount_mode: invoice.amountMode,
+      { mode, parcel: { ...parcel, items: shippingItems(p.items) },
+        customs: invoice.demo ? undefined : customsDeclaration(p.items),
+        revision: invoice.revision, confirm: true, amount_mode: invoice.amountMode,
         include_shipping: includeShipping,
         ...(mode === "production" && tracksDiffer(invoice, previous) && { confirm_mismatch: true }),
         ...(previous && { reissue_of: previous.id, confirm_reissue: true }) },
@@ -873,10 +880,10 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
                 </Button>
             }>
               <small>Бланк EMS содержит {items.length > 4 ? "первые 4 позиции" : "все позиции"} и ссылку на инвойс.
-                В инвойс и Korea Post попадут все строки накладной.</small>
+                В инвойс и Korea Post попадут все строки из таблицы ниже.</small>
               <InvoiceLines items={items} original={invoice.originalItems} gross={p.gross}
-                valuation={invoice.valuation} mode={invoice.amountMode}
-                changeItems={(lines, mode) => update({items: lines}, mode)}
+                valuation={invoice.valuation} mode={invoice.amountMode} target={invoice.target} demo={invoice.demo}
+                changeItems={(lines, mode, target) => update({items: lines}, mode, target)}
                 carrier="EMS" rejectedHs={byLine}
                 focusHs={!busy && focusHs && items[focusHs.index]?.part === focusHs.part ? focusHs.index : undefined}
                 onHsFocused={() => setFocusHs(undefined)} />

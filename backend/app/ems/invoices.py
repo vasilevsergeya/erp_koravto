@@ -14,6 +14,7 @@ from pydantic import Field
 
 from app.api.nomenclature import connection
 from app.ems import valuation
+from app.ems.customs import Customs
 from app.ems.parcel import (
     CONTENTS_PATTERN,
     HS_PATTERN,
@@ -212,15 +213,19 @@ def load(db, ident):
     return inv, parcel
 
 
-def check_lines(p: Parcel, original: Parcel):
+def check_lines(p: Parcel, original: Parcel, customs: Customs | None = None) -> bool:
+    if p.gross != original.gross:
+        raise HTTPException(409, "Полный вес должен совпадать с накладной 1С.")
+    if customs is not None:
+        return customs.check(p, original)
+    # Older clients do not explicitly submit a declaration. Keep the 1C lock.
     if [(i.part, i.qty, i.cents) for i in p.items] != [
         (i.part, i.qty, i.cents) for i in original.items
     ]:
         raise HTTPException(409, "Артикулы, количества и суммы должны совпадать с 1С.")
-    if p.gross != original.gross:
-        raise HTTPException(409, "Полный вес должен совпадать с накладной 1С.")
     # Net grams, descriptions and HS codes may be corrected for this issue.
     # The carrier validators still require positive grams on every line.
     for pos, (row, expected) in enumerate(zip(p.items, original.items), 1):
         if expected.origin and row.origin != expected.origin:
             raise HTTPException(409, f"Строка {pos}. Страна производства расходится с 1С.")
+    return False

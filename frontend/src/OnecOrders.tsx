@@ -1,7 +1,7 @@
 import { useReloadPosition } from "./reloadPosition";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
-  ActionIcon, Alert, Button, Drawer, Group, Loader, NativeSelect, Pagination, Select, TextInput,
+  ActionIcon, Alert, Button, Drawer, Group, Loader, Modal, NativeSelect, Pagination, Select, TextInput,
 } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, Calculator, ChevronDown, ChevronRight, Download, Ellipsis, ListFilter, PackageCheck, RefreshCw, RotateCcw, Search, X } from "lucide-react";
@@ -10,6 +10,7 @@ import { ChannelLink } from "./CustomerMarks";
 import type { DialogOrder } from "./OneCCustomerDetails";
 import { Fedex, type FedexPackaging } from "./Fedex";
 import { Ems } from "./Ems";
+import { usd } from "./ShippingFields";
 import type { ShipmentOrder } from "./ShipmentForm";
 import { TrackingNumber, type Delivery } from "./TrackingNumber";
 import { PurchaseStatus, type PurchaseProgress } from "./ProcurementProgress";
@@ -111,6 +112,13 @@ type ShippingReceipt = {
   archived: "" | "cancelled" | "replaced";
   has_invoice: boolean;
   fees: Record<string, string>;
+  customs?: {
+    total_cents: number;
+    items: {
+      part: string; sku: string; description: string; qty: number; unit_usd: string;
+      cents: number; grams: number; hs: string; origin: string;
+    }[];
+  } | null;
 };
 type Detail = Order & {
   shipping_receipts?: ShippingReceipt[];
@@ -288,6 +296,53 @@ function LatestReceiptFee({ fees = {} }: { fees?: Order["latest_fees"] }) {
   );
 }
 
+const unitPrice = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+
+function DeclaredGoods({ doc, carrier }: { doc: ShippingReceipt; carrier: string }) {
+  const [opened, setOpened] = useState(false);
+  const goods = doc.customs;
+  if (!goods) return <small>Нет сохранённых данных о товарах</small>;
+  return <>
+    <button className="oc-declaration" type="button" aria-haspopup="dialog" onClick={() => setOpened(true)}>
+      <span>Customs value · {usd(goods.total_cents)}</span>
+      <span>Товары · {goods.items.length}<ChevronRight size={14} aria-hidden /></span>
+    </button>
+    {opened && <Modal opened onClose={() => setOpened(false)} size="min(900px, 100vw)" centered zIndex={1200}
+      title={`Товары в квитанции · ${carrier} · ${doc.tracking}`} closeButtonProps={{ "aria-label": "Закрыть товары" }}>
+      <div className="oc-declared-goods">
+        <Group justify="space-between" mb="sm" gap="xs">
+          <strong>Customs value · {usd(goods.total_cents)}</strong>
+          <span>Передано {issuedAt.format(new Date(doc.created))}</span>
+        </Group>
+        <div className="oc-declared-scroll">
+          <table className="oc-table" aria-label="Товары, переданные перевозчику">
+            <thead><tr>
+              <th>Артикул / наименование</th><th>HS / страна</th><th className="oc-num">Нетто, г</th>
+              <th className="oc-num">Шт.</th><th className="oc-num">Цена, USD</th><th className="oc-num">Сумма, USD</th>
+            </tr></thead>
+            <tbody>{goods.items.map((row, i) => <tr key={i}>
+              <td><b>{row.sku || row.part}</b><small>{row.description}</small></td>
+              <td data-label="HS / страна">{row.hs}<small>{row.origin}</small></td>
+              <td className="oc-num" data-label="Нетто, г">{row.grams}</td>
+              <td className="oc-num" data-label="Шт.">{row.qty}</td>
+              <td className="oc-num" data-label="Цена, USD">{unitPrice.format(Number(row.unit_usd))}</td>
+              <td className="oc-num" data-label="Сумма, USD"><b>{moneyFormat.format(row.cents / 100)}</b></td>
+            </tr>)}</tbody>
+            <tfoot><tr>
+              <td colSpan={2}>Всего позиций · {goods.items.length}</td>
+              <td className="oc-num">{goods.items.reduce((sum, item) => sum + item.grams, 0)}</td>
+              <td className="oc-num">{goods.items.reduce((sum, item) => sum + item.qty, 0)}</td>
+              <td colSpan={2} className="oc-num">{usd(goods.total_cents)}</td>
+            </tr></tfoot>
+          </table>
+        </div>
+        <p>Доставка в Customs value не входит. Цена за штуку показана с точностью до шести знаков.
+          {doc.carrier === "ems" && " В EMS передана сумма каждой строки."}</p>
+      </div>
+    </Modal>}
+  </>;
+}
+
 function ShippingReceipts({ receipts, open }: {
   receipts: ShippingReceipt[]; open: (panel: ShippingPanel) => void;
 }) {
@@ -319,6 +374,7 @@ function ShippingReceipts({ receipts, open }: {
           {Object.entries(doc.fees).map(([code, value]) => <span key={code}>{receiptPrice(code, value)}</span>)}
           {!Object.keys(doc.fees).length && <small>Тариф не сохранён</small>}
         </div>
+        <DeclaredGoods doc={doc} carrier={name} />
         <div className="oc-receipt-files">
           <a download href={base + (fedex ? "/label.pdf" : "/pdf?label_only=true")}
             title={(fedex ? "Скачать квитанцию PDF" : "Скачать бланк A4 в PDF") + " · " + doc.tracking}>

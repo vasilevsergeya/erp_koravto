@@ -77,6 +77,9 @@ def test_rejections_follow_submitted_lines_until_success():
         {"part": "A", "hs": code}, {"part": "OLD", "hs": code},
     ]}}
     assert hs_codes.rejected_lines({"itemized": False}, code) == []
+    assert hs_codes.rejected_lines(saved | {"source_indices": [2, 1, None, 4]}, code) == [
+        {"index": 2, "part": "A"}, {"index": 4, "part": "OLD"},
+    ]
     record = SimpleNamespace(id="r", state="rejected", snapshot="saved",
                              error="ERR-223. Проверьте HS-код 012345 в таблице товаров EMS.")
     ready = SimpleNamespace(state="ready")

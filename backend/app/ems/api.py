@@ -22,6 +22,7 @@ from app.core.db import get_db
 from app.core.security import decrypt, encrypt
 from app.core.settings import direct_secret, put_setting
 from app.ems import hs_codes, invoices, koreapost, money, regions, registration_mode, valuation
+from app.ems.customs import Customs, customs_snapshot
 from app.ems.documents import render
 from app.ems.hs_codes import rejected_hs
 from app.ems.label import LabelFormat
@@ -333,6 +334,7 @@ def invoice(ident: UUID, db: DB, user=Depends(writer)):
 
 
 class Issue(Input):
+    customs: Customs | None = None
     include_shipping: bool = Field(default=False, strict=True)
     amount_mode: valuation.Mode | None = None
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -446,7 +448,9 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         raise HTTPException(409, "Заменять трек можно только при рабочем оформлении EMS.")
     original = valuation.selected(source["parcel"], source.get("valuation"), body.amount_mode)
     p = body.parcel.for_shipping()
-    invoices.check_lines(p, original)
+    if ident == DEMO and body.customs is not None:
+        raise HTTPException(422, "В учебной накладной нельзя менять состав и стоимость товаров.")
+    edited = invoices.check_lines(p, original, body.customs)
     sender = source["sender"]
     validation = errors(p, sender)
     creds = settings(db).credentials
@@ -460,7 +464,8 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     data = dict(
         itemized=True, product_ids=True, number=source["number"],
         invoice_number=source["invoice_number"],
-        sender=sender.model_dump(), parcel=p.model_dump()
+        sender=sender.model_dump(), parcel=p.model_dump(),
+        **customs_snapshot(p, edited, body.customs),
     )
     if body.include_shipping:
         data["shipping_cents"] = valuation.checked_shipping(source, body.amount_mode, p)
@@ -626,6 +631,9 @@ def regenerate(
     if source.get("valuation"):
         raise HTTPException(409, "Откройте накладную заново и проверьте суммы в USD.")
     p = source["parcel"].model_copy(update=options.model_dump() if options else before.options())
+    edited = previous_data.get("customs_edited", False)
+    if edited:
+        p.items = before.items
     # A missing region was sometimes supplied by the manager. Keep it only
     # while the destination is unchanged. 1C wins when it supplies a region.
     dest = p.recipient
@@ -648,6 +656,7 @@ def regenerate(
         itemized=True,
         product_ids=True,
         regenerated_from=str(ident),
+        **customs_snapshot(p, edited),
     )
     if "shipping_cents" in previous_data:
         data["shipping_cents"] = valuation.checked_shipping(source, None, p)

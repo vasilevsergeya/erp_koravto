@@ -16,6 +16,7 @@ from app.core.db import get_db
 from app.core.security import decrypt, encrypt
 from app.ems import invoices, regions, valuation
 from app.ems.api import DEMO, bucket, exporter, order_reference, signature
+from app.ems.customs import customs_snapshot
 from app.ems.documents import render
 from app.fedex.model import FedexDocument as Doc
 from app.fedex.packaging import standard_packaging
@@ -31,6 +32,7 @@ from app.fedex.shipment import (
     receipt,
     shipment,
     shipment_charge,
+    shipment_ids,
     with_part_numbers,
 )
 from app.fedex.tracking import sync
@@ -54,12 +56,17 @@ def source(db, ident):
     day = invoices.issue_date()
     blocked = []
     invoice_no = ""
-    product_ids = []
     try:
         invoice_no = invoices.invoice_number(inv.number, day)
-        product_ids = [identifiers(row, pos) for pos, row in enumerate(inv.items, 1)]
     except ValueError as exc:
         blocked.append(str(exc))
+    # Preserve the signed index of every line. Only retained rows need a SKU.
+    product_ids: list[dict[str, str] | None] = []
+    for pos, row in enumerate(inv.items, 1):
+        try:
+            product_ids.append(identifiers(row, pos))
+        except ValueError:
+            product_ids.append(None)
     if inv.closed or inv.returns:
         blocked.append("Накладная закрыта или есть возвраты. Проверьте заказ в 1С.")
     result = dict(number=inv.number, channel=inv.channel, carrier=inv.carrier,
@@ -157,7 +164,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         raise HTTPException(409, "Страна доставки должна совпадать с 1С.")
     if body.invoice == "ETD" and manual_invoice_requirements(p.country):
         raise HTTPException(422, "Для этой страны FedEx не создаёт инвойс. Выберите Manual Invoice.")
-    invoices.check_lines(p, original)
+    edited = invoices.check_lines(p, original, body.customs)
     shipping_cents = valuation.checked_shipping(info, body.amount_mode, p) if body.include_shipping else None
     sender = info["sender"]
     # A complete manual measurement overrides the catalog. A partial one
@@ -173,8 +180,9 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     doc_id = uid()
     ref = order_reference(doc_id)
     try:
+        product_ids = shipment_ids(p, info["product_ids"], body.customs)
         request = shipment(p, sender, body, ref, info["invoice_number"],
-                           info["invoice_date"], info["product_ids"], shipping_cents=shipping_cents,
+                           info["invoice_date"], product_ids, shipping_cents=shipping_cents,
                            packaging=packaging)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
@@ -193,7 +201,8 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     snapshot = dict(
         number=info["number"], current_tracking=current, confirm_mismatch=body.confirm_mismatch,
         carrier_mismatch=info["carrier_mismatch"],
-        invoice_number=info["invoice_number"], product_ids=info["product_ids"], incoterms=body.incoterms,
+        invoice_number=info["invoice_number"], product_ids=product_ids, incoterms=body.incoterms,
+        **customs_snapshot(p, edited, body.customs),
         shipment_purpose=body.shipment_purpose, sender=sender.model_dump(),
         packaging_type=request["packagingType"],
         parcel=p.model_dump(include=set(Package.model_fields)), stamp=request["shipDateStamp"],
@@ -240,7 +249,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     if body.invoice == "MANUAL":
         try:
             manual = render(p, sender, ref, request["shipDateStamp"], {"tracking": track},
-                            invoice_number=info["invoice_number"], fedex_products=info["product_ids"],
+                            invoice_number=info["invoice_number"], fedex_products=product_ids,
                             production=True, postpaid=False, fedex_terms=body.incoterms,
                             fedex_packaging=packaging.name if packaging else "",
                             fedex_purpose=body.shipment_purpose,

@@ -3,7 +3,7 @@
 import base64
 import re
 import textwrap
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
@@ -11,6 +11,7 @@ from iso3166 import countries_by_alpha2
 from pydantic import Field, field_validator
 
 from app.ems import valuation
+from app.ems.customs import Customs, CustomsRow, unit_usd
 from app.ems.parcel import Address, Exporter, Input, Line, Parcel, Sender, check, goods_errors
 from app.ems.valuation import Mode
 from app.fedex.packaging import FedexPackaging
@@ -42,7 +43,29 @@ def identifiers(row, position: int) -> dict[str, str]:
         kind = row.kind.upper()
     if not row.part or not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]*", kind):
         raise ValueError(f"Строка {position}. Проверьте артикул и тип товара в 1С для SKU FedEx.")
-    return {"mpid": f"{row.part}_{kind}", "nspid": row.part, "spid": "NO"}
+    return _product_ids(row.part, kind)
+
+
+def _product_ids(part: str, kind: str) -> dict[str, str]:
+    return {"mpid": f"{part}_{kind}", "nspid": part, "spid": "NO"}
+
+
+def shipment_ids(
+    p: Parcel, original: list[dict[str, str] | None], customs: Customs | None,
+) -> list[dict[str, str]]:
+    refs = customs.rows if customs else [CustomsRow(source_index=i) for i in range(len(p.items))]
+    result = []
+    for pos, (item, ref) in enumerate(zip(p.items, refs, strict=True), 1):
+        if ref.source_index is not None:
+            ids = original[ref.source_index]
+            if ids is None:
+                raise ValueError(f"Строка {pos}. Проверьте артикул и тип товара в 1С для SKU FedEx.")
+            result.append(ids)
+        elif ref.kind:
+            result.append(_product_ids(item.part, ref.kind))
+        else:
+            raise ValueError(f"Строка {pos}. Укажите тип добавленного товара для SKU FedEx.")
+    return result
 
 
 def eu_pid_details(p: Parcel) -> bool:
@@ -91,6 +114,7 @@ class Package(Input):
 
 
 class Issue(Input):
+    customs: Customs | None = None
     include_shipping: bool = Field(default=False, strict=True)
     amount_mode: Mode | None = None
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
@@ -175,7 +199,7 @@ def with_part_numbers(p: Parcel) -> Parcel:
 
 def commodity(line, ids, eu_pid):
     amount = Decimal(line.cents) / 100
-    unit = (amount / line.qty).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+    unit = unit_usd(line.cents, line.qty)
     item = {
         "description": line.description, "partNumber": line.part,
         "countryOfManufacture": line.origin, "harmonizedCode": line.hs,

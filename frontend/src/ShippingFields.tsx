@@ -1,6 +1,10 @@
-import { useState } from "react";
-import { Alert, Button, Checkbox, Group, Radio, Stack, Text, TextInput } from "@mantine/core";
+import { useRef, useState } from "react";
+import { ActionIcon, Alert, Button, Checkbox, Group, Radio, Stack, Text, TextInput } from "@mantine/core";
+import { Plus, Trash2 } from "lucide-react";
 import { EmsHsField } from "./EmsHsField";
+import {
+  fitCustoms, formatUnit, lineCents, MAX_LINE_CENTS, MIN_UNIT_CENTS, parseCents, resizeLine, validUnit,
+} from "./customs";
 import { fitWeights } from "./shippingWeights";
 
 export type Address = {
@@ -13,7 +17,7 @@ export type Address = {
   email: string;
 };
 export type Sender = Address & { mobile: string };
-export type Line = {
+type Goods = {
   part: string;
   qty: number;
   description: string;
@@ -22,6 +26,29 @@ export type Line = {
   origin: string;
   cents: number;
 };
+export type Line = Goods & {
+  sourceIndex: number | null;
+  invalidSku?: boolean;
+  addedId?: number;
+  kind?: string;
+  priceInput?: string;
+  // Keep the exact ratio across intermediate edits, including clearing qty.
+  basis?: { qty: number; cents: number };
+};
+export type ProductIds = ({ mpid: string; nspid: string; spid: string } | null)[];
+export const sourceLines = (items: Goods[], ids?: ProductIds): Line[] => items.map((row, sourceIndex) => ({
+  ...row, sourceIndex, invalidSku: ids?.[sourceIndex] === null,
+}));
+const goodsTotal = (items: Line[]) => items.reduce((sum, item) => sum + item.cents, 0);
+export const customsPending = (items: Line[], target?: string) =>
+  target !== undefined && parseCents(target) !== goodsTotal(items);
+
+export function customsDeclaration(items: Line[]) {
+  return {
+    total_cents: goodsTotal(items),
+    rows: items.map(({ sourceIndex, kind }) => ({ source_index: sourceIndex, kind })),
+  };
+}
 const regionNames = new Intl.DisplayNames(["ru"], { type: "region", fallback: "none" });
 export function countryName(code: string) {
   const iso = code.trim().toUpperCase();
@@ -145,7 +172,9 @@ function shippingDescription(value: string) {
 }
 
 export function shippingItems(items: Line[]) {
-  return items.map(row => ({ ...row, description: shippingDescription(row.description) }));
+  return items.map(({ part, qty, description, grams, hs, origin, cents }) => ({
+    part: part.trim(), qty, description: shippingDescription(description), grams, hs, origin, cents,
+  }));
 }
 
 function nameError(name: string) {
@@ -162,11 +191,28 @@ function descriptionProps(value: string) {
 }
 
 const validHs = (hs: string) => /^[0-9]{6,10}$/.test(hs);
+const validPart = (part: string) => /^(?!.*[;=&])[ -~]{1,70}$/.test(part.trim());
+const validKind = (kind?: string) => kind === undefined || /^[A-Z0-9][A-Z0-9_-]{0,29}$/.test(kind);
 
-export function checkGoods(items: Line[], gross: number) {
+function priceError(row: Line) {
+  if (!row.qty) return false;
+  if (row.priceInput !== undefined && !validUnit(row.priceInput)) return "Цена от 0,10 USD, до 6 знаков после запятой";
+  if (row.cents > MAX_LINE_CENTS || (row.priceInput !== undefined && !row.cents)) return "Сумма до 9 999 999,99 USD";
+  if (row.cents < MIN_UNIT_CENTS * row.qty) return "От 0,10 USD за штуку";
+  return false;
+}
+
+function changeQty(row: Line, qty: number): Partial<Line> {
+  if (row.priceInput !== undefined) return { qty, cents: lineCents(row.priceInput, qty) ?? 0 };
+  const basis = row.basis ?? { qty: row.qty, cents: row.cents };
+  return { qty, basis, cents: resizeLine(basis.cents, basis.qty, qty) };
+}
+
+export function checkGoods(items: Line[], gross: number, pending = false) {
   const net = items.reduce((v, r) => v + r.grams, 0);
   const invalidRows = items.map((row, i) => (
     nameError(shippingDescription(row.description)) || !validHs(row.hs) || !row.grams || !row.origin || !countryName(row.origin)
+    || row.invalidSku || !validPart(row.part) || !validKind(row.kind) || !row.qty || (!pending && priceError(row))
       ? i + 1 : 0
   )).filter(Boolean);
   const itemsBlocked = !items.length || items.length > 30 || !!invalidRows.length || !(gross > 0);
@@ -174,29 +220,53 @@ export function checkGoods(items: Line[], gross: number) {
   return { net, invalidRows, itemsBlocked, weightMismatch };
 }
 
-export function InvoiceLines({ items, original, gross, carrier, changeItems, valuation, mode, productIds,
+export function InvoiceLines({ items, original, gross, carrier, changeItems, valuation, mode, productIds, target, demo,
   rejectedHs, focusHs, onHsFocused }: {
   items: Line[];
   original: Line[];
   gross: number;
   carrier: "EMS" | "FedEx";
-  productIds?: { mpid: string; nspid: string; spid: string }[];
+  productIds?: ProductIds;
   rejectedHs?: Map<number, Set<string>>;
   focusHs?: number;
   onHsFocused?: () => void;
-  changeItems: (items: Line[], mode?: AmountMode) => void;
+  changeItems: (items: Line[], mode?: AmountMode, target?: string) => void;
+  target?: string;
+  demo?: boolean;
   valuation?: Valuation;
   mode?: AmountMode;
 }) {
-  const { net, invalidRows, itemsBlocked, weightMismatch } = checkGoods(items, gross);
   const pending = !!valuation && !mode;
+  const { net, invalidRows, itemsBlocked, weightMismatch } = checkGoods(items, gross, pending);
+  const addedId = useRef(0);
+  const addLine = () => changeItems([...items, {
+    sourceIndex: null, addedId: ++addedId.current, kind: carrier === "FedEx" ? "" : undefined,
+    part: "", description: "", qty: 1, cents: 0, priceInput: "", grams: 0, origin: "", hs: "",
+  }]);
   const editLine = (index: number, patch: Partial<Line>) =>
-    changeItems(items.map((row, i) => i === index ? { ...row, ...patch } : row));
+    changeItems(items.map((row, i) => i === index ? { ...row, ...patch } : row), mode,
+      patch.cents === undefined ? target : undefined);
   const applyWeights = (weights: number[]) =>
-    changeItems(items.map((row, i) => ({ ...row, grams: weights[i] })));
-  const modified = items.some((row, i) => row.grams !== original[i].grams);
+    changeItems(items.map((row, i) => ({ ...row, grams: weights[i] })), mode, target);
+  const originalWeights = items.map(row => row.sourceIndex === null ? row.grams : original[row.sourceIndex].grams);
+  const modified = items.some((row, i) => row.grams !== originalWeights[i]);
   const missing = items.some(row => !row.grams);
-  const fitted = fitWeights(items, gross);
+  const fitted = items.every(row => row.qty > 0) ? fitWeights(items, gross) : undefined;
+  const total = goodsTotal(items);
+  const value = target ?? (total / 100).toFixed(2);
+  const requested = parseCents(value);
+  const adjustment = items.some(row => row.priceInput !== undefined && priceError(row))
+    ? { error: "Укажите корректные цены для распределения." }
+    : requested === undefined
+    ? { error: "Введите сумму в USD с точностью до цента." }
+    : fitCustoms(items, requested);
+  const outstanding = customsPending(items, target);
+  const fitPrices = () => {
+    const amounts = adjustment.cents;
+    if (amounts) changeItems(items.map((row, i) => ({
+      ...row, cents: amounts[i], priceInput: undefined, basis: undefined,
+    })));
+  };
   return (
     <>
       {valuation && <Alert className="shipment-valuation" role="group" color="blue" mb={6}>
@@ -204,7 +274,12 @@ export function InvoiceLines({ items, original, gross, carrier, changeItems, val
           value={mode ?? ""} onChange={(v) => {
             const selected = v as AmountMode;
             const cents = valuation[selected];
-            if (cents) changeItems(items.map((item, i) => ({...item, cents: cents[i]})), selected);
+            if (cents) changeItems(items.map(item => {
+              const i = item.sourceIndex;
+              if (i === null) return item;
+              const basis = { qty: original[i].qty, cents: cents[i] };
+              return { ...item, basis, priceInput: undefined, cents: resizeLine(basis.cents, basis.qty, item.qty) };
+            }), selected);
           }}>
           <div className="shipment-choices">
             {valuation.convert ? <Radio value="convert"
@@ -222,15 +297,16 @@ export function InvoiceLines({ items, original, gross, carrier, changeItems, val
           <Text size="sm" fw={600} aria-live="polite">
             Товары · {net} г · Посылка · {gross} г
           </Text>
-          <Button size="xs" variant="light" color="teal.9" type="button" disabled={!fitted || (!missing && net === gross)}
+          <Button size="xs" variant="light" color="teal.9" type="button" disabled={demo || !fitted || (!missing && net === gross)}
             onClick={() => fitted && applyWeights(fitted)}>Подогнать под общий вес</Button>
           {modified && <Button size="xs" variant="subtle" color="gray" type="button"
-            onClick={() => applyWeights(original.map(row => row.grams))}>Вернуть исходные веса</Button>}
+            onClick={() => applyWeights(originalWeights)}>Вернуть исходные веса</Button>}
         </Group>
         <Text size="xs" c="dimmed">
           Вес в граммах указан за всю строку с учётом количества.{" "}
           {!gross ? "Укажите общий вес в 1С." :
             gross < items.length ? "На каждую строку нужен хотя бы 1 г. Проверьте общий вес." :
+            items.some(row => !row.qty) ? "Для распределения укажите количество в каждой строке." :
             !fitted ? "На пустые строки не хватает веса. Уточните вес каждой позиции вручную." :
             missing ? "Остаток распределится только между пустыми строками по количеству штук." :
             "Подгонка распределит общий вес пропорционально текущим весам строк."}
@@ -239,22 +315,68 @@ export function InvoiceLines({ items, original, gross, carrier, changeItems, val
           Проверьте вес товаров без упаковки. Правки действуют только для этих документов. Вес в 1С не изменится.
         </Text>}
       </Stack>}
-      <div className="ems-scroll">
+      {!demo && <div className="shipment-customs">
+        <Group align="end" gap="xs">
+          <TextInput label="Customs value" aria-label="Customs value" size="xs" inputMode="decimal"
+            autoComplete="off" maxLength={14} rightSection="USD" rightSectionWidth={42}
+            disabled={pending || !items.length} value={pending ? "" : value}
+            onChange={event => changeItems(items, mode, event.currentTarget.value)}
+            error={outstanding && !!adjustment.error}
+            onKeyDown={event => {
+              if (event.key === "Enter") { event.preventDefault(); fitPrices(); }
+            }} />
+          <Button size="xs" type="button" color="teal.9" variant="light" onClick={fitPrices}
+            disabled={pending || !adjustment.cents}>Подогнать</Button>
+          <Text size="sm" fw={600} aria-live="polite" mb={4}>Товары · {pending ? "—" : usd(total)}</Text>
+          <Button size="xs" type="button" variant="default" ml="auto" leftSection={<Plus size={14} />}
+            onClick={addLine} disabled={pending || items.length >= 30}>Добавить строку</Button>
+        </Group>
+        {outstanding && <Group gap={6} role="alert">
+          <Text size="xs">{adjustment.error || "Нажмите «Подогнать», чтобы распределить сумму по товарам."}</Text>
+          <Button size="compact-xs" variant="subtle" color="gray.8" type="button" onClick={() => changeItems(items)}>
+            Вернуть сумму товаров
+          </Button>
+        </Group>}
+        <Text size="xs" c="#486179" mt={4}>
+          {pending ? "Сначала выберите способ расчёта в USD." :
+            "От 0,10 USD за штуку. Сумма без доставки распределяется пропорционально стоимости строк."}
+          {" "}Правки не меняют 1С. «Обновить» вернёт исходные данные.
+        </Text>
+      </div>}
+      <fieldset disabled={demo} className="ems-scroll">
         <table className="ems-lines">
           <thead>
             <tr>
-              {["№ · Артикул", "Название на английском", "Шт.", "Нетто, г", "HS-код", "Страна", "Сумма"].map((t) => (
+              {["№ · Артикул", "Название на английском", "Шт.", "Нетто, г", "HS-код", "Страна", "Цена, USD", "Сумма, USD", ""].map((t) => (
                 <th key={t}>{t}</th>
               ))}
             </tr>
           </thead>
           <tbody>
-            {items.map((row, i) => (
-              <tr key={i} className={rejectedHs?.get(i)?.has(row.hs) ? "ems-hs-rejected" : undefined}>
-                <td>{i + 1} · {row.part}
-                  {productIds?.[i] && <Text component="div" size="xs" c="dimmed">
-                    M-PID {productIds[i].mpid}<br />
-                    NS-PID {productIds[i].nspid} · S-PID {productIds[i].spid}
+            {items.map((row, i) => {
+              const idx = row.sourceIndex;
+              const source = idx === null ? undefined : original[idx];
+              const ids = idx !== null ? productIds?.[idx] :
+                row.kind && validKind(row.kind) && validPart(row.part)
+                  ? { mpid: row.part.trim() + "_" + row.kind, nspid: row.part.trim(), spid: "NO" } : undefined;
+              const price = (row.qty && row.cents <= MAX_LINE_CENTS ? row : row.basis) ?? row;
+              return <tr key={idx ?? "new-" + row.addedId} className={rejectedHs?.get(i)?.has(row.hs) ? "ems-hs-rejected" : undefined}>
+                <td>{source ? <>{i + 1} · {row.part}</> : <Stack gap={4}>
+                  <TextInput size="xs" aria-label={`Артикул позиции ${i+1}`} label={`${i+1} · Артикул`}
+                    maxLength={70} value={row.part} autoFocus error={!validPart(row.part) && "Укажите артикул латиницей без символов «;», «=», «&»"}
+                    onChange={event => editLine(i, { part: event.currentTarget.value })} />
+                  {carrier === "FedEx" && <TextInput aria-label={`Тип товара позиции ${i+1}`} size="xs"
+                    label="Тип для SKU" maxLength={30} value={row.kind}
+                    error={!validKind(row.kind) && "Укажите тип для SKU, например MOBS"}
+                    onChange={event => editLine(i, { kind: event.currentTarget.value.trim().toUpperCase() })} />}
+                </Stack>}
+                  {source && (row.invalidSku || !validPart(row.part)) && <Text size="xs" c="red.8">
+                    {row.invalidSku ? "Проверьте артикул и тип товара для SKU FedEx." : "Проверьте артикул."}
+                    {" "}Исправьте данные в 1С или замените строку вручную.
+                  </Text>}
+                  {ids && <Text component="div" size="xs" c="dimmed">
+                    M-PID {ids.mpid}<br />
+                    NS-PID {ids.nspid} · S-PID {ids.spid}
                   </Text>}
                 </td>
                 <td data-label="Название на английском">
@@ -263,11 +385,18 @@ export function InvoiceLines({ items, original, gross, carrier, changeItems, val
                     {...descriptionProps(row.description)}
                     onChange={e => editLine(i, { description: e.currentTarget.value })} />
                 </td>
-                <td>{row.qty}</td>
+                <td data-label="Шт.">
+                  <TextInput size="xs" aria-label={`Количество позиции ${i+1}`} inputMode="numeric"
+                    maxLength={7} disabled={pending} value={row.qty || ""} error={!row.qty && "От 1"}
+                    onChange={event => {
+                      const v = event.currentTarget.value.trim();
+                      if (/^[0-9]{0,7}$/.test(v)) editLine(i, changeQty(row, Number(v)));
+                    }} />
+                </td>
                 <td data-label="Нетто, г">
                   <TextInput size="xs" aria-label={`Нетто строки ${i+1}, г`} inputMode="numeric"
-                    description={original[i].grams !== row.grams && original[i].grams
-                      ? `Было ${original[i].grams} г` : undefined}
+                    description={source?.grams && source.grams !== row.grams
+                      ? `Было ${source.grams} г` : undefined}
                     maxLength={7} placeholder="Граммы" value={row.grams || ""} error={!row.grams}
                     onChange={e => {
                       const v = e.currentTarget.value.trim();
@@ -284,29 +413,50 @@ export function InvoiceLines({ items, original, gross, carrier, changeItems, val
                     error={!validHs(row.hs) && (row.hs ? "6–10 цифр" : "Укажите код")}
                     onChange={e => editLine(i, { hs: e.currentTarget.value.trim() })} />}
                 </td>
-                <td data-label="Страна">{original[i].origin ? countryText(row.origin) : (
+                <td data-label="Страна">{source?.origin ? countryText(row.origin) : (
                   <TextInput size="xs" aria-label={`Страна производства позиции ${i+1}`}
                     maxLength={2} placeholder="Код" value={row.origin}
                     description={countryName(row.origin)} error={!countryName(row.origin)}
                     onChange={e => editLine(i, { origin: e.currentTarget.value.toUpperCase() })} />
                 )}</td>
-                <td>{!pending && usd(row.cents)}
-                  {valuation && <div><small>1С · {valuation.source[i]}</small></div>}
+                <td data-label="Цена, USD">
+                  <TextInput size="xs" aria-label={`Цена позиции ${i+1}, USD`} inputMode="decimal"
+                    maxLength={16} disabled={pending} placeholder={pending ? "" : "0.10"} autoComplete="off"
+                    value={pending ? "" : row.priceInput ?? formatUnit(price.cents, price.qty)}
+                    error={!pending && priceError(row)}
+                    onChange={event => {
+                      const priceInput = event.currentTarget.value;
+                      editLine(i, { priceInput, basis: undefined, cents: lineCents(priceInput, row.qty) ?? 0 });
+                    }}
+                    onBlur={() => {
+                      if (row.priceInput !== undefined && row.qty && !priceError(row)) editLine(i, { priceInput: undefined });
+                    }} />
                 </td>
-              </tr>
-            ))}
+                <td data-label="Сумма, USD">
+                  {pending || !row.qty || !row.cents || row.cents > MAX_LINE_CENTS ? "—" : (row.cents / 100).toFixed(2)}
+                  {valuation && idx !== null && <small>1С · {valuation.source[idx]}</small>}
+                </td>
+                <td>
+                  {!demo && <ActionIcon size="sm" color="red.8" type="button" variant="subtle"
+                    aria-label={`Удалить строку ${i+1}`} title="Удалить строку" disabled={pending}
+                    onClick={() => changeItems(items.filter((_, n) => n !== i))}>
+                    <Trash2 size={15} />
+                  </ActionIcon>}
+                </td>
+              </tr>;
+            })}
           </tbody>
           <tfoot>
             <tr>
               <td colSpan={2}>Всего позиций · {items.length}</td>
               <td>{items.reduce((v, r) => v + r.qty, 0)}</td>
               <td>{net}</td>
-              <td colSpan={2}>Брутто · {gross} г</td>
-              <td>{pending ? "—" : usd(items.reduce((v, r) => v + r.cents, 0))}</td>
+              <td colSpan={3}>Брутто · {gross} г</td>
+              <td colSpan={2}>{pending ? "—" : usd(total)}</td>
             </tr>
           </tfoot>
         </table>
-      </div>
+      </fieldset>
       {weightMismatch && <Alert color="orange" mt="xs" title="Вес посылки отличается от веса товаров">
         Посылка весит {gross} г, товары — {net} г. Посылка {gross > net ? "тяжелее" : "легче"} на {Math.abs(gross - net)} г.
         {" "}Оформление доступно без изменения веса.
