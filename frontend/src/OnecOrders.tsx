@@ -15,6 +15,7 @@ import { usd } from "./ShippingFields";
 import type { ShipmentOrder } from "./ShipmentForm";
 import { TrackingNumber, type Delivery } from "./TrackingNumber";
 import { PurchaseStatus, type PurchaseProgress } from "./ProcurementProgress";
+import { OrderSupplement } from "./OrderSupplement";
 import "./order-register.css";
 
 type Order = {
@@ -146,6 +147,8 @@ type Detail = Order & {
   receipt_status?: "ok" | "forbidden" | "unavailable" | "legacy";
   extra_received?: {part: string; kind: string; description: string; received_qty: string}[];
   payment: string;
+  supplement_status?: string;
+  supplement_amount?: string;
   shipping: string;
   discount: string;
   extra: string;
@@ -445,6 +448,7 @@ function OrderDetails({ order: o, source }: { order: Detail; source: ShipmentOrd
           <span>{[o.client_code, o.project, o.status].filter(Boolean).join(" · ")}</span>
         </div>
         <div className="oc-grand"><span>Итого</span><strong>{total(o)}</strong></div>
+        <OrderSupplement orderId={o.id} number={o.number} refresh={source.refresh} />
         <Button size="sm" variant="default" leftSection={<Calculator size={17} />}
           loading={quote.isPending} onClick={() => quote.mutate()}>
           {quote.isSuccess || quote.isError ? "Повторить расчёт" : "Рассчитать доставку"}
@@ -468,6 +472,12 @@ function OrderDetails({ order: o, source }: { order: Detail; source: ShipmentOrd
             <dt>Статус</dt><dd>{display(o.status)}<PurchaseStatus data={o.procurement} /></dd>
             <dt>Документ</dt><dd>{o.posted ? "Проведён" : "Не проведён"}{o.closed && " · Закрыт"}</dd>
             <dt>PayPal</dt><dd>{display(o.payment)}</dd>
+            {(o.supplement_status || Number(o.supplement_amount) > 0) && <>
+              <dt>Счёт на доплату</dt><dd>{[
+                Number(o.supplement_amount) > 0 && money(o.supplement_amount!) + " USD",
+                o.supplement_status,
+              ].filter(Boolean).join(" · ")}</dd>
+            </>}
           </dl>
         </section>
         <section>

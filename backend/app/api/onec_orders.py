@@ -186,6 +186,8 @@ class Detail(Summary):
     shipping: Decimal
     discount: Decimal
     extra: Decimal
+    supplement_status: str = ""
+    supplement_amount: Decimal = Decimal(0)
     refunded: Decimal
     comment: str
     client_comment: str

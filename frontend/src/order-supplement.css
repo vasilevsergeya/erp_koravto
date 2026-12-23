@@ -1,0 +1,13 @@
+.os-body, .os-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; color: #233750; font-size: 14px; overflow-wrap: anywhere; }
+.os-existing { border-radius: 10px; padding: 14px; margin-bottom: 16px; background: #f3f6f9; }
+.os-recipient, .os-invoice dt, .os-existing small { color: #52657a; font-size: 13px; }
+.os-invoice { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; margin: 0; }
+.os-existing .os-invoice { font-size: 13px; margin: 9px 0; }
+.os-invoice dd { margin: 0; white-space: pre-wrap; }
+.os-invoice strong { color: #087867; font-size: 17px; }
+.os-row { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 12px; }
+.os-letter { margin-top: 6px; white-space: pre-wrap; background: #f3f6f9; border-radius: 9px; padding: 12px; overflow: auto; max-height: 28dvh; }
+@media (max-width: 500px) {
+  .os-row { grid-template-columns: minmax(0, 1fr); }
+  .os-body .mantine-Group-root > .mantine-Button-root { width: 100%; }
+}
