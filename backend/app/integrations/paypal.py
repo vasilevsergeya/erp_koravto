@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -15,6 +16,12 @@ _TOO_MANY = "Слишком много операций PayPal. Выберите
 _INCOMPLETE = "PayPal вернул неполный или изменившийся отчёт. Повторите загрузку."
 # https://developer.paypal.com/reports/reference/t-codes (fees and fee reversals)
 _FEE_EVENTS = {f"T{i:04d}" for i in range(100, 119)} | {"T0121", "T1108", "T1109"}
+
+
+@dataclass(frozen=True, repr=False)
+class Report:
+    rows: list[dict]
+    refreshed_at: datetime | None = None
 
 
 class PayPalError(RuntimeError):
@@ -88,11 +95,13 @@ def _movements(detail: dict) -> list[dict]:
         or not re.fullmatch("[A-Z0-9]", status)
     ):
         raise ValueError
-    occurred = _time(info["transaction_initiation_date"])
+    # Search orders movements by posting time. In particular T1111 has the
+    # original hold's initiation date, even if it is released weeks later.
+    initiated = _time(info["transaction_initiation_date"])
     updated = (
         _time(info["transaction_updated_date"])
         if info.get("transaction_updated_date")
-        else occurred
+        else initiated
     )
     payer = detail.get("payer_info") or {}
     name = payer.get("payer_name") or {}
@@ -124,7 +133,7 @@ def _movements(detail: dict) -> list[dict]:
                 "transaction_id": txid,
                 "event_code": event,
                 "status": status,
-                "occurred_at": occurred,
+                "occurred_at": updated,
                 "updated_at": updated,
                 "currency": code,
                 "gross": gross,
@@ -141,9 +150,7 @@ def _movements(detail: dict) -> list[dict]:
     return rows
 
 
-async def _report(
-    client: httpx.AsyncClient, token: str, start: datetime, end: datetime
-) -> list[dict]:
+async def _report(client: httpx.AsyncClient, token: str, start: datetime, end: datetime) -> Report:
     params = {
         "start_date": start.isoformat().replace("+00:00", "Z"),
         "end_date": end.isoformat().replace("+00:00", "Z"),
@@ -155,6 +162,7 @@ async def _report(
     }
     rows: dict[tuple, dict] = {}
     received = 0
+    refreshed_at = None
     # Use page numbers on the fixed origin. Do not follow links from the response.
     for page in range(1, _MAX_ITEMS // _PAGE_SIZE + 1):
         async with client.stream(
@@ -164,6 +172,11 @@ async def _report(
             params={**params, "page": str(page)},
         ) as response:
             data = await _json(response)
+        if data.get("last_refreshed_datetime"):
+            refreshed = _time(data["last_refreshed_datetime"])
+            if refreshed_at is not None and refreshed_at != refreshed:
+                raise PayPalError(_INCOMPLETE)
+            refreshed_at = refreshed
         if page == 1:
             total, pages = data["total_items"], data["total_pages"]
             if type(total) is not int or type(pages) is not int or min(total, pages) < 0:
@@ -203,7 +216,7 @@ async def _report(
         if page >= pages:
             if received != total:
                 raise PayPalError(_INCOMPLETE)
-            return list(rows.values())
+            return Report(list(rows.values()), refreshed_at)
     raise PayPalError(_TOO_MANY)
 
 
@@ -215,7 +228,7 @@ async def fetch_transactions(
     end: datetime,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
-) -> list[dict]:
+) -> Report:
     """Return all balance transactions in [start, end), or fail without partial results."""
     if environment not in _HOSTS or not client_id or not secret:
         raise PayPalError("Заполните настройки подключения PayPal.")

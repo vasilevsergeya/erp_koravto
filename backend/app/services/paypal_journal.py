@@ -57,7 +57,7 @@ class Connection:
     def account(self) -> str:
         return token_hash(self.environment + ":" + self.client_id)
 
-    def fetch(self, start: datetime, end: datetime) -> list[dict]:
+    def fetch(self, start: datetime, end: datetime) -> paypal.Report:
         # Called from a sync FastAPI endpoint or background thread, never the main loop.
         return asyncio.run(
             paypal.fetch_transactions(
@@ -120,21 +120,31 @@ def _utc(value: datetime) -> datetime:
     return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
 
 
+def _unpack(record: PayPalDay) -> paypal.Report:
+    if not record.payload:
+        return paypal.Report([])
+    data = decrypt(record.payload, record.context)
+    if isinstance(data, list):  # Initial reports had no provider timestamp.
+        return paypal.Report(data)
+    stamp = data.get("refreshed_at")
+    return paypal.Report(data["rows"], datetime.fromisoformat(stamp) if stamp else None)
+
+
 def _save_days(
     db: Session,
     cfg: Connection,
     start: date,
     end: date,
     at: datetime,
-    rows: list[dict],
+    report: paypal.Report,
     error: str | None,
-) -> None:
+) -> int:
     # Serialize overlapping refreshes by locking only for this short write.
     lock_connection(db, cfg)
     grouped: dict[date, list[dict]] = {
         start + timedelta(days=i): [] for i in range((end - start).days + 1)
     }
-    for row in rows:
+    for row in report.rows:
         day = row["occurred_at"].astimezone(KST).date()
         grouped[day].append(
             {
@@ -144,18 +154,33 @@ def _save_days(
                 **{field: format(row[field], "f") for field in ("gross", "fee", "net")},
             }
         )
+    count = 0
+    stamp = report.refreshed_at
     for day, entries in grouped.items():
         record = db.get(PayPalDay, (cfg.account, day))
         if record is None:
             record = PayPalDay(account=cfg.account, day=day)
             db.add(record)
-        elif _utc(record.attempted_at) > at:
-            continue
+        else:
+            previous = _unpack(record)
+            if _utc(record.attempted_at) > at:
+                count += len(previous.rows)
+                continue
+            # PayPal replicas can return different refresh times for identical
+            # requests. Never roll a day back to an older provider snapshot.
+            if not error and previous.refreshed_at and (not stamp or stamp < previous.refreshed_at):
+                count += len(previous.rows)
+                continue
         record.attempted_at, record.error = at, error
         if error is None:
-            record.payload = encrypt(entries, record.context)
+            record.payload = encrypt(
+                {"rows": entries, "refreshed_at": stamp.isoformat() if stamp else None},
+                record.context,
+            )
             record.synced_at = at
+            count += len(entries)
     db.commit()
+    return count
 
 
 def sync(db: Session, cfg: Connection, start: date, end: date) -> int:
@@ -163,12 +188,11 @@ def sync(db: Session, cfg: Connection, start: date, end: date) -> int:
     until = min(midnight(end + timedelta(days=1)), at.replace(microsecond=0))
     db.commit()
     try:
-        rows = cfg.fetch(midnight(start), until)
+        report = cfg.fetch(midnight(start), until)
     except paypal.PayPalError as exc:
-        _save_days(db, cfg, start, end, at, [], str(exc))
+        _save_days(db, cfg, start, end, at, paypal.Report([]), str(exc))
         raise
-    _save_days(db, cfg, start, end, at, rows, None)
-    return len(rows)
+    return _save_days(db, cfg, start, end, at, report, None)
 
 
 def _totals(rows: list[dict]) -> list[dict]:
@@ -219,7 +243,7 @@ def journal(
             error = day.error
         if day.payload and day.synced_at:
             timestamps.append(_utc(day.synced_at))
-            rows.extend(decrypt(day.payload, day.context))
+            rows.extend(_unpack(day).rows)
     currencies = sorted({row["currency"] for row in rows})
     needle = q.strip().casefold()
     rows = [

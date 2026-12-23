@@ -54,13 +54,29 @@ class PayPalClientTests(unittest.IsolatedAsyncioTestCase):
                 raise reply
             return reply
 
-        return await fetch_transactions(
+        result = await fetch_transactions(
             "client",
             "private-secret",
             environment,
             start,
             end,
             transport=httpx.MockTransport(handle),
+        )
+
+        return result.rows
+
+    async def test_release_follows_posting_time_not_the_original_hold(self):
+        release = detail(
+            transaction_event_code="T1111",
+            transaction_status="D",
+            transaction_initiation_date="2026-02-13T04:30:00Z",
+            transaction_updated_date="2026-03-01T04:30:00Z",
+        )
+        rows = await self.read(report(release, last_refreshed_datetime="2026-03-02T00:00:00Z"))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["occurred_at"], datetime(2026, 3, 1, 4, 30, tzinfo=UTC))
+        self.assertEqual(
+            await self.read(report(release), start=START - timedelta(days=20), end=START), []
         )
 
     async def test_pagination_hosts_and_timezone_boundaries(self):

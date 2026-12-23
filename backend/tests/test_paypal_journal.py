@@ -61,7 +61,7 @@ def api(monkeypatch):
     app.dependency_overrides[get_db] = database
     user = SimpleNamespace(role="admin", id="test-admin")
     app.dependency_overrides[current_user] = lambda: user
-    fetch = AsyncMock(return_value=[])
+    fetch = AsyncMock(return_value=paypal.Report([]))
     monkeypatch.setattr(paypal, "fetch_transactions", fetch)
     monkeypatch.setattr(settings, "redis_client", Mock())
     monkeypatch.setattr(journal, "SessionLocal", sessions)
@@ -170,14 +170,16 @@ def test_settings_are_masked_and_failed_rotation_keeps_working_credentials(api):
 
 def test_sync_boundaries_pagination_currency_totals_and_filtering(api):
     connect(api)
-    api.fetch.return_value = [
-        movement("SALE", "T0006", "10.11", fee="-0.51", payer_email="test@example.test"),
-        movement("HOLD", "T1110", "-2", seconds=5, status="P"),
-        movement("RELEASE", "T1111", "1.25", seconds=8, status="D"),
-        movement("FX", "T0200", "-3.03", seconds=9),
-        movement("FX", "T0200", "4050", seconds=9, currency="KRW"),
-        movement("REFUND", "T1107", "-1.05", seconds=86399, reference_id="ORIGINAL"),
-    ]
+    api.fetch.return_value = paypal.Report(
+        [
+            movement("SALE", "T0006", "10.11", fee="-0.51", payer_email="test@example.test"),
+            movement("HOLD", "T1110", "-2", seconds=5, status="P"),
+            movement("RELEASE", "T1111", "1.25", seconds=8, status="D"),
+            movement("FX", "T0200", "-3.03", seconds=9),
+            movement("FX", "T0200", "4050", seconds=9, currency="KRW"),
+            movement("REFUND", "T1107", "-1.05", seconds=86399, reference_id="ORIGINAL"),
+        ]
+    )
     for _ in range(2):
         result = api.client.post(SYNC, json=DAY).json()
         assert result["ok"] and result["count"] == 6
@@ -203,7 +205,7 @@ def test_sync_boundaries_pagination_currency_totals_and_filtering(api):
 
 def test_errors_preserve_rows_and_new_account_cannot_read_them(api):
     connect(api)
-    api.fetch.return_value = [movement("A", "T0006", "0.01")]
+    api.fetch.return_value = paypal.Report([movement("A", "T0006", "0.01")])
     assert api.client.post(SYNC, json=DAY).is_success
     before = read(api)
     api.fetch.side_effect = paypal.PayPalError("Unavailable", 503)
@@ -212,7 +214,7 @@ def test_errors_preserve_rows_and_new_account_cannot_read_them(api):
     assert after["error"] and after["items"] == before["items"]
     assert after["synced_at"] == before["synced_at"]
     api.fetch.side_effect = None
-    api.fetch.return_value = []
+    api.fetch.return_value = paypal.Report([])
     assert api.client.put(CONNECTION, json=KEYS | {"client_id": "different-client"}).is_success
     assert not read(api)["items"] and not read(api)["complete"]
     assert api.client.post(SYNC, json=DAY).is_success
@@ -224,7 +226,9 @@ def test_background_refresh_and_overlap_in_database_timezone(api, monkeypatch):
     api.fetch.assert_not_awaited()
     connect(api)
     at = journal.now()
-    api.fetch.return_value = [movement("A", "T0006", "0.01", payer_name="Test Counterparty")]
+    api.fetch.return_value = paypal.Report(
+        [movement("A", "T0006", "0.01", payer_name="Test Counterparty")]
+    )
     journal.refresh_recent()
     assert api.fetch.await_args.args[-2:] == (at - timedelta(days=29), at)
     assert api.client.get(JOURNAL).json()["complete"]
@@ -237,12 +241,12 @@ def test_background_refresh_and_overlap_in_database_timezone(api, monkeypatch):
         # PostgreSQL may return timestamptz in Seoul time, while SQLite strips offsets.
         day.attempted_at = at.astimezone(journal.KST)
         monkeypatch.setattr(journal, "now", lambda: at + timedelta(minutes=30))
-        api.fetch.return_value = [movement("B", "T0006", "0.02")]
+        api.fetch.return_value = paypal.Report([movement("B", "T0006", "0.02")])
         journal.sync(db, cfg, date, date)
     assert read(api)["items"][0]["transaction_id"] == "B"
     # A slow request started before the newer sync must not overwrite it.
     monkeypatch.setattr(journal, "now", lambda: at + timedelta(minutes=29))
-    api.fetch.return_value = []
+    api.fetch.return_value = paypal.Report([])
     assert api.client.post(SYNC, json=DAY).is_success
     assert read(api)["items"][0]["transaction_id"] == "B"
 
@@ -254,3 +258,16 @@ def test_invalid_dates_never_reach_paypal(api):
         assert api.client.post(SYNC, json=period).status_code == 422
         assert api.client.get(JOURNAL, params=period).status_code == 422
     api.fetch.assert_not_awaited()
+
+
+def test_older_paypal_snapshot_cannot_erase_a_release(api, monkeypatch):
+    connect(api)
+    at = journal.now()
+    release = movement("HOLD", "T1111", "3.20", status="D")
+    api.fetch.return_value = paypal.Report([release], at - timedelta(hours=1))
+    assert api.client.post(SYNC, json=DAY).is_success
+    previous = read(api)
+    monkeypatch.setattr(journal, "now", lambda: at + timedelta(minutes=5))
+    api.fetch.return_value = paypal.Report([], at - timedelta(hours=2))
+    assert api.client.post(SYNC, json=DAY).json()["count"] == 1
+    assert read(api) == previous
