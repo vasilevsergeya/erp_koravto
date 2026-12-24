@@ -40,6 +40,7 @@ def render(
     receipt: dict,
     *,
     label_only: bool = False,
+    invoice_only: bool = False,
     label_format: LabelFormat = "a4",
     hide_postage: bool = False,
     fedex_terms: str = "",
@@ -54,6 +55,8 @@ def render(
     postpaid: bool = True,
     production: bool = False,
 ) -> bytes:
+    if label_only and invoice_only:
+        raise ValueError("Select either a standalone EMS label or a standalone invoice")
     if label_format != "a4" and not label_only:
         raise ValueError("Custom paper sizes require a standalone EMS label")
     # Earlier EMS snapshots have a Sender and keep their original, compact layout.
@@ -74,6 +77,8 @@ def render(
     title = "EMS / CN23" if production else "TEST - EMS / CN23"
     if fedex_terms:
         title = "FedEx " + fedex_terms
+    elif invoice_only:
+        title = "EMS" if production else "TEST - EMS"
     elif label_format == "small_label":
         title = "EMS Small Label" if production else "TEST - EMS Small Label"
     c.setTitle(title + ("" if label_only else " / Commercial invoice"))
@@ -307,14 +312,10 @@ def render(
             legacy_hs, p.quantity, (p.gross + p.quantity // 2) // p.quantity if p.quantity else 0,
             p.total, next(iter(origins)) if len(origins) == 1 else "",
         )
-    if not fedex_terms:
-        # Omit the amount from the waybill and all detachable slips without
-        # changing the carrier receipt used for the original PDF and accounting.
-        if hide_postage:
-            receipt = receipt | {"fee": ""}
+    if not fedex_terms and not invoice_only:
         draw_label(c, p, sender, reference, stamp, receipt, destination, postpaid, production,
                    legacy=legacy, link_invoice=not label_only, label_format=label_format,
-                   invoice_number=invoice_number)
+                   invoice_number=invoice_number, hide_postage=hide_postage)
     if label_only:
         c.save()
         return data.getvalue()

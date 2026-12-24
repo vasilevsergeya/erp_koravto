@@ -18,6 +18,7 @@ from app.ems import invoices, regions, valuation
 from app.ems.api import DEMO, bucket, exporter, order_reference, signature
 from app.ems.customs import customs_snapshot
 from app.ems.documents import render
+from app.fedex.address import ADDRESS_CHARS, FedexExporter, form_street, street_lines
 from app.fedex.model import FedexDocument as Doc
 from app.fedex.packaging import UNSUPPORTED, standard_packaging
 from app.fedex.shipment import (
@@ -33,7 +34,6 @@ from app.fedex.shipment import (
     shipment,
     shipment_charge,
     shipment_ids,
-    street_lines,
     with_part_numbers,
 )
 from app.fedex.tracking import sync
@@ -53,7 +53,7 @@ def source(db, ident):
         raise HTTPException(422, "Для FedEx нужна расходная накладная 1С.")
     inv, p = invoices.load(db, ident)
     amounts = valuation.options(inv)
-    sender = exporter(db)
+    sender = exporter(db, model=FedexExporter)
     day = invoices.issue_date()
     blocked = []
     invoice_no = ""
@@ -82,8 +82,7 @@ def source(db, ident):
                   current_tracking=inv.tracking.strip(), sender=sender, blocked=blocked,
                   parcel=p.model_dump(include=set(Package.model_fields)))
     # Older 1C extensions only return the merged recipient.street. Keep EMS untouched.
-    street = "\n".join(inv.fedex_street_lines).strip() or p.recipient.street
-    result["parcel"]["recipient"]["street"] = "\n".join(street_lines(street))
+    result["parcel"]["recipient"]["street"] = form_street(inv.fedex_street_lines, p.recipient.street)
     result["invoice_totals"] = valuation.invoice_totals(inv, amounts, p)
     if packaging:
         result["packaging"] = packaging
@@ -101,6 +100,7 @@ def invoice(ident: UUID, db: DB, user=Depends(writer)):
     if suggestion:
         info["parcel"]["recipient"]["region"] = suggestion
     return dict(info, id=ident, services=SERVICES, suggested=bool(suggestion),
+                address_chars=ADDRESS_CHARS, sender_street_lines=street_lines(info["sender"].street),
                 current_delivery=current_delivery(db, ident, info["current_tracking"]),
                 manual_invoice=manual_invoice_requirements(p.country))
 

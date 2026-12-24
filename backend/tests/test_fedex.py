@@ -110,7 +110,7 @@ def case(monkeypatch):
         return dict(parcel=data["parcel"], revision=data["revision"], service="INTERNATIONAL_ECONOMY",
                     duties="DDP", invoice="ETD", confirm=True)
     return SimpleNamespace(client=client, url=url + "/documents", user=user, body=body, inv=inv,
-                           provider=provider, write=write, storage=storage, session=session, parcel=p)
+                           provider=provider, write=write, storage=storage, session=session, parcel=p, exporter=exporter)
 
 
 @pytest.mark.parametrize("manual", [False, True])
@@ -151,7 +151,7 @@ def test_fedex_legacy_address_and_stale_line_breaks(case):
     assert case.client.post(case.url, json=body).status_code == 409
     case.provider.assert_not_called()
     case.inv.fedex_street_lines = ["12 Great North Road", "", "Suite 123"]
-    assert case.body()["parcel"]["recipient"]["street"] == "12 Great North Road\nSuite 123"
+    assert case.body()["parcel"]["recipient"]["street"] == "12 Great North Road\n\nSuite 123"
 
 
 def test_fedex_street_boundaries_no_silent_truncation(case):
@@ -159,12 +159,70 @@ def test_fedex_street_boundaries_no_silent_truncation(case):
     long = "One " * 12 + "\nUnit B\nBuilding C"
     assert " ".join(shipment.street_lines(long)) == " ".join(long.split())
     assert len(shipment.street_lines(long)) <= 3
-    for bad in ("A" * 106, "One\nTwo\nThree\nFour", "Улица 1"):
+    for bad in ("A" * 36, "One\n" + "B" * 36, "A" * 106, "One\nTwo\nThree\nFour", "Улица 1"):
         body = case.body()
         body["parcel"]["recipient"]["street"] = bad
         response = case.client.post(case.url, json=body)
         assert response.status_code == 422 and "адрес" in response.json()["detail"]
     case.provider.assert_not_called()
+
+
+def test_fedex_manager_sees_full_overflow_and_can_fix_it(case):
+    case.parcel.recipient.street = "X" * 110
+    assert case.body()["parcel"]["recipient"]["street"].split("\n") == ["X" * 35, "X" * 35, "X" * 40]
+    case.inv.fedex_street_lines = ["A" * 36, "", "Door C"]
+    case.exporter["street"] = "Long Road " * 5 + "Floor 1"
+    info = case.client.get(case.url.removesuffix("/documents")).json()
+    assert info["sender_street_lines"] == shipment.street_lines(case.exporter["street"])
+    assert "@" in info["address_chars"]["email"] and "@" not in info["address_chars"]["name"]
+    body = case.body()
+    assert body["parcel"]["recipient"]["street"] == "A" * 36 + "\n\nDoor C"
+    result = case.client.post(case.url, json=body)
+    assert result.status_code == 422 and "35" in result.json()["detail"]
+    case.provider.assert_not_called()
+    body["parcel"]["recipient"].update(street="A" * 35 + "\n\nDoor C", name="A & B O'Connor", email="test+2@example.com")
+    assert case.client.post(case.url, json=body).json()["state"] == "ready"
+    request = case.provider.call_args.args[1]["shipment"]
+    assert request["recipients"][0]["address"]["streetLines"] == ["A" * 35, "Door C"]
+    assert request["shipper"]["address"]["streetLines"] == info["sender_street_lines"]
+
+
+@pytest.mark.parametrize("role,key,bad", [
+    ("recipient", "name", "Тest"), ("recipient", "city", "München"), ("recipient", "street", "A;B"),
+    ("recipient", "region", "서울"), ("recipient", "postal", "A#5"), ("recipient", "phone", "1234567x"),
+    ("recipient", "email", "тest@example.org"), ("parcel", "tax_id", "1№2"),
+    ("sender", "name", "Example—Ltd"), ("sender", "street", "10\u200bStreet"),
+    ("sender", "city", "서울"), ("sender", "mobile", "1234567х"), ("sender", "registration", "123;"),
+    ("sender", "email", "a@한글.kr"),
+])
+def test_fedex_bad_characters_block_before_registration(case, role, key, bad):
+    if role == "sender":
+        case.exporter[key] = bad
+        assert case.client.get(case.url.removesuffix("/documents")).json()["sender"][key] == bad
+    body = case.body()
+    if role == "recipient":
+        body["parcel"]["recipient"][key] = bad
+    elif role == "parcel":
+        body["parcel"][key] = bad
+    result = case.client.post(case.url, json=body)
+    assert result.status_code == 422 and "недопустимые символы" in result.json()["detail"]
+    assert ("Отправитель" if role == "sender" else "Получатель") in result.json()["detail"]
+    case.provider.assert_not_called()
+    case.write.assert_not_called()
+
+
+def test_fedex_sender_overflow_and_region_rejected_before_reissue(case):
+    case.exporter["street"] = "A" * 106
+    case.parcel.country = "US"
+    body = case.body()
+    body.update(reissue_of=str(uuid4()), confirm_reissue=True)
+    body["parcel"]["recipient"]["region"] = "N1"
+    result = case.client.post(case.url, json=body)
+    assert result.status_code == 422
+    assert "Отправитель · укажите адрес" in result.json()["detail"]
+    assert "Получатель · регион · недопустимые" in result.json()["detail"]
+    case.provider.assert_not_called()
+    case.write.assert_not_called()
 
 
 @pytest.mark.parametrize("code,label", [

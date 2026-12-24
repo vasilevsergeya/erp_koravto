@@ -4,6 +4,7 @@ import { ArrowLeft, ChevronDown, Files, MapPin, Package, RefreshCw } from "lucid
 import {
   AddressFields, checkGoods, countryName, usd, type Address, type Line, type Sender,
 } from "./ShippingFields";
+import { FedexFields, type FedexCheck } from "./FedexAddress";
 import "./shipment.css";
 
 export function useShipmentHistory(needsAttention: boolean) {
@@ -59,12 +60,13 @@ export function ShipmentBar({ back, service, test, busy, refresh, history, count
   </div>;
 }
 
-export function ExporterDetails({ sender }: { sender: Sender & { registration: string } }) {
+export function ExporterDetails({ sender, lines }: { sender: Sender & { registration: string }; lines?: string[] }) {
   const { name, registration, street, city, region, postal, phone, mobile, email } = sender;
-  const place = [postal, city, region?.toLowerCase() !== city?.toLowerCase() && region, street, "KR"];
+  const place = [postal, city, region?.toLowerCase() !== city?.toLowerCase() && region, !lines && street, "KR"];
   return <p>
     Отправитель · <b>{name}</b>{registration && <> · REG NO {registration}</>}<br />
     {place.filter(Boolean).join(", ")}<br />
+    {lines?.map((line, i) => <span key={i}>Адрес {i + 1} · {line} · {Array.from(line).length} / 35<br /></span>)}
     {[phone, mobile !== phone && mobile, email].filter(Boolean).join(" · ")}
   </p>;
 }
@@ -83,7 +85,7 @@ type ShipmentInvoice = {
 export function ShipmentForm({ invoice, parcel, update, countryEditable, addressNote, packaging, fedex,
   children, actions, pendingCurrency, tracking, sync }: {
   invoice: ShipmentInvoice; parcel: ShipmentParcel; update: (patch: Partial<ShipmentParcel>) => void;
-  countryEditable?: boolean; addressNote?: ReactNode; packaging?: ReactNode; fedex?: boolean;
+  countryEditable?: boolean; addressNote?: ReactNode; packaging?: ReactNode; fedex?: FedexCheck;
   children: ReactNode; actions: ReactNode; pendingCurrency: boolean; tracking?: ReactNode; sync?: string;
 }) {
   const form = useRef<HTMLDivElement>(null);
@@ -105,7 +107,7 @@ export function ShipmentForm({ invoice, parcel, update, countryEditable, address
       <span>Перевозчик в 1С · {invoice.carrier || "не указан"}</span>
       <details>
         <summary>Отправитель <ChevronDown size={14} /></summary>
-        <ExporterDetails sender={invoice.sender} />
+        <ExporterDetails sender={invoice.sender} lines={fedex?.senderLines} />
       </details>
     </div>
 
@@ -113,10 +115,12 @@ export function ShipmentForm({ invoice, parcel, update, countryEditable, address
       <section>
         <h3><MapPin size={16} />Получатель</h3>
         <div className="shipment-address">
-          <AddressFields fedex={fedex} value={parcel.recipient} regionLabel="Регион (Province code)"
-            change={recipient => update({ recipient })} />
-          <TextInput label="Налоговый номер" size="xs" value={parcel.tax_id}
-            onChange={e => update({ tax_id: e.currentTarget.value })} />
+          {fedex ? <FedexFields parcel={parcel} update={update} check={fedex} /> : <>
+            <AddressFields value={parcel.recipient} regionLabel="Регион (Province code)"
+              change={recipient => update({ recipient })} />
+            <TextInput label="Налоговый номер" size="xs" value={parcel.tax_id}
+              onChange={e => update({ tax_id: e.currentTarget.value })} />
+          </>}
         </div>
         {addressNote}
       </section>
@@ -125,7 +129,7 @@ export function ShipmentForm({ invoice, parcel, update, countryEditable, address
         <div className="shipment-parcel">
           <TextInput label="Страна получателя" size="xs" readOnly value={countryName(parcel.country)}
             placeholder="Укажите код страны" />
-          <TextInput label="Код страны" size="xs" readOnly={!countryEditable} maxLength={2}
+          <TextInput label="Код страны" size="xs" error={fedex?.errors.country} readOnly={!countryEditable} maxLength={2}
             value={parcel.country} onChange={e => update({ country: e.currentTarget.value.toUpperCase() })} />
           <TextInput label={invoice.demo ? "Общий вес, г" : "Общий вес из 1С, г"} size="xs"
             value={parcel.gross || ""} readOnly />
@@ -135,6 +139,7 @@ export function ShipmentForm({ invoice, parcel, update, countryEditable, address
         </div>
       </section>
     </div>
+    {fedex?.warning}
     {packaging}
     <div className="shipment-goods">
       <h3>Товары и инвойс <span>· {parcel.items.length}</span></h3>
@@ -144,6 +149,11 @@ export function ShipmentForm({ invoice, parcel, update, countryEditable, address
     {children}
     <div className="shipment-actions">
       <div className="shipment-summary" aria-live="polite">
+        {fedex?.reason && <button type="button" className="fedex-reason" onClick={() => {
+          const field = form.current?.querySelector<HTMLInputElement>('.shipment-fields input[aria-invalid="true"], .shipment-fields input[data-error]');
+          (field ?? form.current?.querySelector(".fedex-warning"))?.scrollIntoView({ block: "center" });
+          field?.focus({ preventScroll: true });
+        }}>{fedex.reason}</button>}
         {pendingCurrency || firstError
           ? <button type="button" onClick={jump}>{pendingCurrency
             ? "Выберите способ расчёта в USD" : "Заполните строку " + firstError}</button>

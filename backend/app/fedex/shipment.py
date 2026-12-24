@@ -2,7 +2,6 @@
 
 import base64
 import re
-import textwrap
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
@@ -14,6 +13,7 @@ from app.ems import valuation
 from app.ems.customs import Customs, CustomsRow, unit_prices
 from app.ems.parcel import Address, Exporter, Input, Line, Parcel, Sender, check, goods_errors
 from app.ems.valuation import Mode
+from app.fedex.address import address_problems, street_lines
 from app.fedex.packaging import FedexPackaging
 
 SERVICES = {
@@ -141,27 +141,14 @@ class Issue(Input):
         return "DDP" if self.duties == "DDP" else "DAP"
 
 
-def street_lines(value: str) -> list[str]:
-    """Keep 1C and manually entered breaks. Wrap long lines without dropping text."""
-    lines = [" ".join(line.split()) for line in value.split("\n") if line.strip()]
-    wrapped = [part for line in lines for part in textwrap.wrap(line, width=35, break_on_hyphens=False)]
-    if len(wrapped) > 3 and len(lines) <= 3:
-        # A long 1C field can overflow even though the entire address still fits.
-        wrapped = textwrap.wrap(" ".join(lines), width=35, break_on_hyphens=False)
-    return wrapped
-
-
 def errors(p: Parcel, sender: Sender, *, packaging: FedexPackaging | None = None):
     problems = goods_errors(p, "FedEx", require_dimensions=packaging is None)
+    problems.extend(address_problems(p, sender))
     if p.country not in countries_by_alpha2 or p.country == "KR":
         problems.append("Проверьте страну международной доставки.")
     for title, a in (("Отправитель", sender), ("Получатель", p.recipient)):
         for field, value, size in (("имя", a.name, 70), ("город", a.city, 35)):
             check(problems, value, title + " · " + field, size, r"[ -~]+")
-        if not a.street or not re.fullmatch(r"[ -~\r\n]+", a.street):
-            problems.append(title + " · укажите адрес латиницей")
-        elif len(street_lines(a.street)) > 3:
-            problems.append(title + " · сократите адрес до трёх строк по 35 знаков")
         if not re.fullmatch(r"[0-9]{6,15}", re.sub(r"[ +().-]", "", a.phone)):
             problems.append(title + " · телефон")
         if a.email:

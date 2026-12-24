@@ -188,7 +188,8 @@ class Sheet:
         if not legacy:
             self.text(10, 358, f"See Commercial Invoice {invoice_no}   /   {len(p.items)} lines", 8, 263)
         self.line(10, 363, 273, 363)
-        self.text(10, 374, "Postage   " + fee, 8, 111)
+        if fee is not None:
+            self.text(10, 374, "Postage   " + fee, 8, 111)
         if postpaid:
             self.text(124, 374, "POSTPAID / 요금후납", 8, 105)
         self.text(10, 385, f"Office   {receipt.get('office_code', '')}  {receipt.get('office', '')}", 7, 170)
@@ -336,9 +337,10 @@ class Sheet:
         self.center(383, 288, "Actual Weight", 6, 48)
         self.center(383, 296, "실제중량", 6, 48)
         self.center(434, 293, gross, 10, 46)
-        self.center(481, 288, "Postage", 6, 37)
-        self.center(481, 296, "우편요금", 6, 37)
-        self.center(534, 293, fee, 8, 62)
+        if fee is not None:
+            self.center(481, 288, "Postage", 6, 37)
+            self.center(481, 296, "우편요금", 6, 37)
+            self.center(534, 293, fee, 8, 62)
         self.center(383, 306, "Volume Weight", 6, 48)
         self.center(383, 313.5, "부피중량", 6, 48)
         self.center(514, 306, "가로*세로*높이(cm)", 6, 100)
@@ -531,6 +533,7 @@ def draw_label(
     link_invoice=False,
     label_format: LabelFormat = "a4",
     invoice_number: str = "",
+    hide_postage: bool = False,
 ):
     track = receipt.get("tracking", "")
     if not valid_track(p.service, track, production=production):
@@ -542,8 +545,10 @@ def draw_label(
     date = date.replace("-", ".") + "."
     created = f"{date}  {time[:5]}".strip()
     gross = f"{p.gross} g" if p.gross else "PENDING"
-    amount = str(receipt.get("fee", ""))
+    amount = "" if hide_postage else str(receipt.get("fee", ""))
     fee = f"{int(amount):,} 원" if re.fullmatch(r"[0-9]{1,15}", amount) else ""
+    # Only the main AWB omits the field names too. Detachable slips keep their captions.
+    main_fee = None if hide_postage else fee
     service = "EMS Premium" if p.service == "32" else "EMS"
     missing = not legacy.grams if legacy else any(not i.grams for i in p.items)
     if label_format == "small_label":
@@ -555,7 +560,7 @@ def draw_label(
         canvas.translate(-137.8 * mm, 56.5 * mm)
         sheet = SmallLabel(canvas, production, height=0)
         sheet.main(sender, p, country, service, reference, created, receipt, track,
-                   gross, fee, postpaid, legacy, missing, invoice_no)
+                   gross, main_fee, postpaid, legacy, missing, invoice_no)
         for top in (7.2, 57.8):
             sheet.slip(top, created, track, sender, country, gross, fee, p.recipient)
         sheet.side_stub(date, time[:5], track, sender, p.recipient, country, gross, fee)
@@ -564,7 +569,7 @@ def draw_label(
     if label_format == "label_printer":
         sheet = Sheet(canvas, production, height=LABEL_SIZE[1])
         sheet.thermal(sender, p, country, service, reference, created, receipt, track,
-                      gross, fee, postpaid, legacy, missing, invoice_no)
+                      gross, main_fee, postpaid, legacy, missing, invoice_no)
         canvas.showPage()
         return
     sheet = Sheet(canvas, production)
@@ -594,7 +599,7 @@ def draw_label(
     sheet.center(503, 105.5, receipt.get("office_code", ""), 8, 124)
     sheet.parties(sender, p, country)
     sheet.customs(p, sender, invoice_no, link_invoice, legacy)
-    sheet.postage(p, gross, fee, receipt.get("office", ""), postpaid, receipt.get("exchange", ""))
+    sheet.postage(p, gross, main_fee, receipt.get("office", ""), postpaid, receipt.get("exchange", ""))
     canvas.saveState()
     canvas.setDash(2, 2)
     sheet.line(21, 416, 574, 416)

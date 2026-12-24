@@ -129,14 +129,10 @@ const states: Record<string, string> = {
 };
 type IssueMode = Config["mode"];
 type Request = { mode: IssueMode; previous?: Doc };
-const labelButtons = {
-  a4: "Бланк EMS · A4",
-  label_printer: "Бланк EMS · Label Printer",
-  small_label: "Бланк · EMS Small Label",
-};
-type LabelFormat = keyof typeof labelButtons;
+type LabelFormat = "a4" | "label_printer" | "small_label";
 
-export const postageFreeTitle = "Квитанция без ст-ти доставки";
+export const postageFreeTitle = "AWB EMS без доставки";
+export const postageTitle = "AWB EMS с доставкой";
 
 export function emsLabelUrl(id: string, hidePostage?: boolean, format: LabelFormat = "a4") {
   const params = new URLSearchParams({ label_only: "true" });
@@ -159,7 +155,7 @@ function LabelFormatPicker({ value, onChange }: {
       </Group>
       {value === "label_printer" && (
         <Text size="xs" mt={6}>
-          Этикетка 101,6 × 152,4 мм. Печатайте в масштабе 100 %. PDF с инвойсом останется на A4.
+          Этикетка 101,6 × 152,4 мм. Печатайте в масштабе 100 %. Инвойс печатается отдельно на A4.
         </Text>
       )}
       {value === "small_label" && (
@@ -234,7 +230,7 @@ function ShippingDialog({ request, invoice, selectedService, close, submit }: {
         <LabelFormatPicker value={format} onChange={setFormat} />
         <CarrierWarning invoice={invoice} service={emsName(service)} />
         <Text size="sm">
-          В комплекте бланк EMS и Commercial Invoice. В инвойс и заявку Korea Post попадут
+          AWB EMS и инвойс будут доступны отдельными PDF. В инвойс и заявку Korea Post попадут
           все позиции ({invoice.parcel.items.length}). Customs value <b>{usd(invoice.parcel.items.reduce((v, i) => v + i.cents, 0))}</b>.
         </Text>
         <Text size="sm" style={{ overflowWrap: "anywhere" }}>
@@ -796,7 +792,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
                       rel="noopener noreferrer"
                       href={emsLabelUrl(d.id, d.has_postage_free_label ? false : undefined, labelFormat)}
                     >
-                      {labelButtons[labelFormat]}
+                      {postageTitle}
                     </Button>
                     <Button
                       size="xs"
@@ -804,9 +800,9 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
                       component="a"
                       target="_blank"
                       rel="noopener noreferrer"
-                      href={endpoint + "/documents/" + d.id + "/pdf"}
+                      href={endpoint + "/documents/" + d.id + "/invoice.pdf"}
                     >
-                      PDF с инвойсом
+                      Инвойс
                     </Button>
                   </>
                 )}
@@ -894,7 +890,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
                   {live ? "Оформить " + emsName(selectedService ?? p.service) + " с трек-номером" : "Тест EMS с трек-номером"}
                 </Button>
             }>
-              <small>Бланк EMS содержит {items.length > 4 ? "первые 4 позиции" : "все позиции"} и ссылку на инвойс.
+              <small>AWB EMS содержит {items.length > 4 ? "первые 4 позиции" : "все позиции"}.
                 В инвойс и Korea Post попадут все строки из таблицы ниже.</small>
               <InvoiceLines items={items} original={invoice.originalItems} gross={p.gross}
                 valuation={invoice.valuation} mode={invoice.amountMode} target={invoice.target} demo={invoice.demo}

@@ -85,6 +85,36 @@ def test_commercial_invoice_pages_and_postal_data(parcel, shipping, per_page):
     assert sum("Invoice No. KRV26010200000001" in c.args[3] for c in right.call_args_list) == 4
 
 
+@pytest.mark.parametrize("service,track", [("31", "EG000000019KR"), ("32", "UP000000019KR")])
+@pytest.mark.parametrize("shipping", [None, 815])
+def test_standalone_invoice_preserves_every_invoice_page(parcel, service, track, shipping):
+    s, p = parcel
+    p.service = service
+    p.items = [p.items[0].model_copy(update={"part": f"Part-{i}"}) for i in range(18)]
+    sender = api.Exporter(**s.model_dump(), registration="TEST-123")
+    receipt = {"tracking": track, "prcpaymethcd": "12", "fee": "44000"}
+
+    def printed(invoice_only):
+        with (
+            patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw,
+            patch("reportlab.pdfgen.canvas.Canvas.drawRightString", autospec=True) as right,
+        ):
+            pdf = render(p, sender, "DEMO", "2026-01-02", receipt, invoice_only=invoice_only,
+                         production=True, invoice_number="KRV26010200000001", shipping_cents=shipping)
+        return pdf, [c.args[3] for c in draw.call_args_list], [c.args[3] for c in right.call_args_list]
+
+    bundle, full, full_right = printed(False)
+    invoice, labels, right = printed(True)
+    pages = 3 if shipping is not None else 2
+    assert bundle.count(b"/Type /Page\n") == pages + 1
+    assert invoice.count(b"/Type /Page\n") == pages
+    assert b"/Subtype /Link" not in invoice and "CN23" not in labels
+    assert labels == full[full.index("COMMERCIAL INVOICE"):] and full_right == right
+    assert labels.count("AWB " + track) == pages
+    assert labels.count("INVOICE TOTAL") == int(shipping is not None)
+    assert [t for t in labels if t.startswith("Part-")] == [i.part for i in p.items for _ in range(2)]
+
+
 def test_order_reference_preserves_full_uuid_within_dev_limit():
     record_id = str(uuid4())
     ref = api.order_reference(record_id)
@@ -377,6 +407,12 @@ def test_bad_options_and_legacy_snapshot(parcel):
             api.render_record(record)
             texts = [c.args[3] for c in draw.call_args_list]
             assert "654321" in texts and "8421231000" not in texts
+            draw.reset_mock()
+            with patch("reportlab.pdfgen.canvas.Canvas.drawRightString", autospec=True) as right:
+                api.render_record(record, invoice_only=True)
+            invoice_texts = [c.args[3] for c in draw.call_args_list + right.call_args_list]
+            assert "CN23" not in invoice_texts and "COMMERCIAL INVOICE" in invoice_texts
+            assert "CAR PARTS" in invoice_texts and "654321" in invoice_texts
         boxes = {(c.args[1], c.args[2]): c.args[3] for c in check.call_args_list}
         assert boxes[131, 375] and not boxes[30, 375] and not boxes[371, 358]
 
@@ -537,6 +573,11 @@ def test_api_duplicate_storage_and_auth():
         assert client.post(base + "/save").json()["state"] == "ready"
         assert client.get(base + "/pdf").content == next(iter(s3.items.values()))
         with patch.object(s3, "get_object", side_effect=AssertionError):
+            invoice = client.get(base + "/invoice.pdf")
+            assert invoice.status_code == 200 and invoice.content.count(b"/Type /Page\n") == 1
+            assert "EMS-INVOICE-TEST" in invoice.headers["Content-Disposition"]
+            assert invoice.headers["content-type"] == "application/pdf"
+            assert invoice.headers["Cache-Control"] == "private, no-store"
             label = client.get(base + "/pdf?label_only=true")
             assert label.status_code == 200 and label.content.count(b"/Type /Page\n") == 1
             assert "EMS-LABEL-NO-POSTAGE-TEST" in label.headers["Content-Disposition"]
@@ -555,6 +596,7 @@ def test_api_duplicate_storage_and_auth():
             with session.begin() as db:
                 db.get(EmsDocument, row["id"]).receipt = {}
             assert not client.get("/api/ems/documents").json()[0]["has_postage_free_label"]
+            assert client.get(base + "/invoice.pdf").status_code == 200
             for fmt in ("a4", "label_printer", "small_label"):
                 path = base + "/pdf?label_only=true&label_format=" + fmt
                 assert "NO-POSTAGE" not in client.get(path).headers["Content-Disposition"]
@@ -633,6 +675,7 @@ def test_api_duplicate_storage_and_auth():
         del app.dependency_overrides[current_user]
         assert client.post(dev_url + "/regenerate").status_code == 401
         assert client.get(base + "/pdf").status_code == 401
+        assert client.get(base + "/invoice.pdf").status_code == 401
         assert client.get(base + "/pdf?label_only=true").status_code == 401
         assert client.get(base + "/pdf?label_only=true&label_format=label_printer").status_code == 401
         assert client.get(base + "/pdf?label_only=true&label_format=small_label").status_code == 401
@@ -716,7 +759,7 @@ def test_form_receipts_barcodes_and_preview(parcel, track, label_format, size):
 
 @pytest.mark.parametrize("service,track", [("31", "EG000000019KR"), ("32", "UP000000019KR")])
 @pytest.mark.parametrize("paper,copies", [("a4", 4), ("small_label", 4), ("label_printer", 1)])
-def test_postage_free_label_only_omits_fee_on_every_slip(parcel, service, track, paper, copies):
+def test_postage_free_label_blanks_main_field_and_keeps_slip_captions(parcel, service, track, paper, copies):
     sender, p = parcel
     p.service = service
     receipt = {"tracking": track, "fee": "44000", "prcpaymethcd": "12"}
@@ -731,11 +774,17 @@ def test_postage_free_label_only_omits_fee_on_every_slip(parcel, service, track,
     hidden = printed(hide_postage=True)
     original = printed()
     assert receipt["fee"] == "44000"
-    assert hidden.count(track) == copies and "Postage" in hidden and "CN23" in hidden
+    assert hidden.count(track) == copies and "CN23" in hidden
     assert sum("44000" in s.replace(",", "") for s in original) == copies
-    # 4×6 prints the fee inline. The A4 stub prints it without a separator.
-    assert hidden == [s.removesuffix("   44,000 원") for s in original
-                      if s not in ("44,000 원", "44000 원")]
+    if paper == "label_printer":
+        assert hidden == [s for s in original if s != "Postage   44,000 원"]
+    else:
+        # Only the main cell is cleared completely, not the two slip headings or stub.
+        index = original.index("Postage")
+        assert original[index:index+3] == ["Postage", "우편요금", "44,000 원"]
+        expected = original[:index] + original[index+3:]
+        assert hidden == [s for s in expected if s not in ("44,000 원", "44000 원")]
+        assert hidden.count("우편요금") == 2 and hidden.count("Postage") == 1
 
 
 def test_small_label_perforations_and_legacy_snapshot(parcel):
@@ -1004,6 +1053,9 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         assert submit(changed).json()["existing"]
         s3.blocked = False
         base = "/api/ems/documents/" + issued["id"]
+        invoice = client.get(base + "/invoice.pdf")
+        assert invoice.status_code == 200 and "TEST" not in invoice.headers["Content-Disposition"]
+        assert invoice.content.count(b"/Type /Page\n") == 1 and not s3.items
         assert client.post(base + "/save").json()["state"] == "ready"
         assert list(s3.items) == ["pdf_ems/production/" + issued["id"] + ".pdf"]
         assert issued["has_postage_free_label"]
@@ -1039,6 +1091,7 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         assert send.call_count == 3 and sync.call_count == 2
         for d in (unknown, rejected):
             assert client.post("/api/ems/documents/" + d["id"] + "/sync-tracking").status_code == 409
+            assert client.get("/api/ems/documents/" + d["id"] + "/invoice.pdf").status_code == 404
         assert sync.call_count == 2
         dev.assert_not_called()
 

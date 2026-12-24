@@ -58,13 +58,13 @@ def settings(db):
     return Settings.model_validate(direct_secret(db, SETTINGS) or {})
 
 
-def exporter(db, *, postal_defaults: Sender | None = None) -> Exporter:
+def exporter(db, *, postal_defaults: Sender | None = None, model: type[Exporter] = Exporter) -> Exporter:
     """Share company details but prefer each carrier's own sender email."""
     profile = direct_secret(db, "fedex.exporter")
     if not profile:
         raise HTTPException(503, "Настройте реквизиты экспортёра Koravto в ERP.")
     try:
-        sender = Exporter.model_validate(profile)
+        sender = model.model_validate(profile)
     except ValueError:
         raise HTTPException(503, "Проверьте реквизиты экспортёра Koravto в ERP.") from None
     if postal_defaults is not None:
@@ -356,7 +356,7 @@ def saved_parcel(data):
 
 
 def render_record(record, *, label_only: bool = False, label_format: LabelFormat = "a4",
-                  hide_postage: bool = False):
+                  hide_postage: bool = False, invoice_only: bool = False):
     data = decrypt(record.snapshot, record.id)
     # The international label uses Latin text. Prefer the sales order when the
     # internal invoice prefix cannot be printed, keeping both IDs in the snapshot.
@@ -375,6 +375,7 @@ def render_record(record, *, label_only: bool = False, label_format: LabelFormat
         stamp,
         record.receipt,
         label_only=label_only,
+        invoice_only=invoice_only,
         label_format=label_format,
         hide_postage=hide_postage,
         invoice_number=data.get("invoice_number", ""),
@@ -696,6 +697,35 @@ def retry_storage(ident: UUID, db: DB, user=Depends(writer)):
     return save(db, record)
 
 
+def _printable_record(ident: UUID, db: Session, user, *, hide_postage: bool | None = None):
+    record = db.get(EmsDocument, str(ident))
+    if not record or record.state not in ("ready", "saving"):
+        raise HTTPException(404, "Документ недоступен.")
+    if hide_postage and record.receipt.get("has_postage_free_label") is not True:
+        raise HTTPException(404, "AWB EMS без доставки недоступна для этого выпуска.")
+    db.add(AuditEvent(user_id=user.id, action="ems.open_pdf", target=record.id))
+    db.commit()
+    return record
+
+
+def _pdf_response(ident: UUID, record: EmsDocument, form: str, content: bytes):
+    mark = "" if record.mode == "production" else "TEST-"
+    return Response(
+        content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="EMS-{form}{mark}{ident}.pdf"',
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@router.get("/documents/{ident}/invoice.pdf")
+def invoice_pdf(ident: UUID, db: DB, user=Depends(writer)):
+    record = _printable_record(ident, db, user)
+    return _pdf_response(ident, record, "INVOICE-", render_record(record, invoice_only=True))
+
+
 @router.get("/documents/{ident}/pdf")
 def pdf(
     ident: UUID, db: DB, user=Depends(writer), label_only: bool = False,
@@ -703,16 +733,9 @@ def pdf(
 ):
     if (label_format != "a4" or hide_postage) and not label_only:
         raise HTTPException(422, "Для выбранного формата откройте отдельный бланк EMS.")
-    record = db.get(EmsDocument, str(ident))
-    if not record or record.state not in ("ready", "saving"):
-        raise HTTPException(404, "Документ недоступен.")
-    available = record.receipt.get("has_postage_free_label") is True
-    if hide_postage and not available:
-        raise HTTPException(404, "Квитанция без стоимости доставки недоступна для этого выпуска.")
+    record = _printable_record(ident, db, user, hide_postage=hide_postage)
     if hide_postage is None:
-        hide_postage = label_only and available
-    db.add(AuditEvent(user_id=user.id, action="ems.open_pdf", target=record.id))
-    db.commit()
+        hide_postage = label_only and record.receipt.get("has_postage_free_label") is True
     if label_only:
         # Keep archived PDFs immutable. Even old snapshots can use the current form.
         content = render_record(record, label_only=True, label_format=label_format,
@@ -736,12 +759,4 @@ def pdf(
     form = prefixes[label_format] if label_only else ""
     if hide_postage:
         form += "NO-POSTAGE-"
-    mark = "" if record.mode == "production" else "TEST-"
-    return Response(
-        content,
-        media_type="application/pdf",
-        headers={
-            "Content-Disposition": f'inline; filename="EMS-{form}{mark}{ident}.pdf"',
-            "Cache-Control": "private, no-store",
-        },
-    )
+    return _pdf_response(ident, record, form, content)

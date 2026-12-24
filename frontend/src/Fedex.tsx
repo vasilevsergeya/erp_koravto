@@ -11,6 +11,7 @@ import {
   type Address, type Line, type ProductIds, type Sender,
   AmountSummary, CarrierWarning, useInvoiceShipping, type InvoiceTotals, type AmountMode, type Valuation,
 } from "./ShippingFields";
+import { checkFedexAddress, type FedexRules } from "./FedexAddress";
 import "./ems.css";
 import { ShipmentBar, ShipmentDialog, ShipmentForm, useShipmentHistory, type ShipmentOrder } from "./ShipmentForm";
 
@@ -19,7 +20,7 @@ type Parcel = {
   length: number; width: number; height: number; gross: number;
 };
 export type FedexPackaging = { code: string; name: string; sizes: string };
-type Order = {
+type Order = FedexRules & {
   packaging?: FedexPackaging;
   invoice_number: string; invoice_date: string;
   product_ids: ProductIds;
@@ -166,6 +167,7 @@ export function Fedex({ id, service, back, source }: {
   const serviceName = o && service ? o.services[service] : undefined;
   const edits = revision === o?.revision ? changes : undefined;
   const p = edits?.parcel ?? o?.parcel;
+  const address = o && p && checkFedexAddress(o, p);
   const busy = action.isPending || order.isFetching || history.isFetching || source.refreshing;
   const update = (patch: Partial<Parcel>, amountMode = edits?.amountMode, target = patch.items ? undefined : edits?.target) => {
     if (!o || !p) return;
@@ -226,8 +228,8 @@ export function Fedex({ id, service, back, source }: {
     </div>}
     {waiting && <Alert color="orange" mt="sm">До сверки с FedEx новый выпуск заблокирован.</Alert>}
     {o && !serviceName && <Alert color="orange" mt="sm">Выбранный тариф FedEx недоступен. Вернитесь к заказу и повторите расчёт.</Alert>}
-    {o && p && service && serviceName && <fieldset disabled={busy}>
-      <ShipmentForm fedex invoice={o} parcel={p} pendingCurrency={!!o.valuation && !edits?.amountMode}
+    {o && p && address && service && serviceName && <fieldset disabled={busy}>
+      <ShipmentForm fedex={address} invoice={o} parcel={p} pendingCurrency={!!o.valuation && !edits?.amountMode}
         tracking={previous?.tracking && <TrackingNumber value={previous.tracking} delivery={previous.delivery} />}
         sync={previous?.onec_sync}
         update={patch => {
@@ -250,7 +252,7 @@ export function Fedex({ id, service, back, source }: {
         </div>}
         actions={
           <Button color="teal.8" leftSection={<PackageCheck size={16} />}
-            disabled={busy || !!source.error || !history.isSuccess || !order.isSuccess || waiting || !!o.blocked.length ||
+            disabled={busy || !!address.reason || !!source.error || !history.isSuccess || !order.isSuccess || waiting || !!o.blocked.length ||
               (!!o.valuation && !edits?.amountMode) || customsPending(p.items, edits?.target) ||
               previous?.state === "saving" || previous?.onec_sync === "pending" || checkGoods(p.items, p.gross).itemsBlocked}
             onClick={() => setConfirm(true)}>
@@ -267,7 +269,7 @@ export function Fedex({ id, service, back, source }: {
         {previous && (previous.state === "saving" || previous.onec_sync === "pending") &&
           <p>Перевыпуск будет доступен после сохранения PDF в S3 и завершения записи трека в 1С.</p>}
       </ShipmentForm>
-      {confirm && <Confirm order={o} parcel={p} service={service} previous={previous} close={() => setConfirm(false)}
+      {confirm && !address.reason && <Confirm order={o} parcel={p} service={service} previous={previous} close={() => setConfirm(false)}
         amountMode={edits?.amountMode}
         issue={body => { setConfirm(false); action.mutate({route: url + "/documents", body}); }} />}
     </fieldset>}

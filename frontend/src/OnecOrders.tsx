@@ -10,7 +10,7 @@ import { api, type Conversation } from "./api";
 import { ChannelLink } from "./CustomerMarks";
 import type { DialogOrder } from "./OneCCustomerDetails";
 import { Fedex, type FedexPackaging } from "./Fedex";
-import { Ems, emsLabelUrl, postageFreeTitle } from "./Ems";
+import { Ems, emsLabelUrl, postageFreeTitle, postageTitle } from "./Ems";
 import { usd } from "./ShippingFields";
 import type { ShipmentOrder } from "./ShipmentForm";
 import { TrackingNumber, type Delivery } from "./TrackingNumber";
@@ -384,16 +384,16 @@ function ShippingReceipts({ receipts, open }: {
         <DeclaredGoods doc={doc} carrier={name} />
         <div className="oc-receipt-files">
           {!fedex && doc.has_postage_free_label && <a className="oc-postage-free" download
-            href={emsLabelUrl(doc.id, true)} title={postageFreeTitle + " · A4 · " + doc.tracking}>
+            href={emsLabelUrl(doc.id, true)} title={postageFreeTitle + " · " + doc.tracking}>
             <Download size={13} aria-hidden />{postageFreeTitle}
           </a>}
           <a download href={fedex ? base + "/label.pdf" : emsLabelUrl(doc.id, doc.has_postage_free_label ? false : undefined)}
-            title={(fedex ? "Скачать квитанцию PDF" : "Скачать бланк A4 в PDF") + " · " + doc.tracking}>
-            <Download size={13} aria-hidden />Квитанция
+            title={(fedex ? "Скачать квитанцию PDF" : postageTitle) + " · " + doc.tracking}>
+            <Download size={13} aria-hidden />{fedex ? "Квитанция" : postageTitle}
           </a>
-          {doc.has_invoice && <a download href={base + (fedex ? "/invoice.pdf" : "/pdf")}
-            title={(fedex ? "Скачать инвойс PDF" : "Скачать квитанцию с инвойсом PDF") + " · " + doc.tracking}>
-            <Download size={13} aria-hidden />{fedex ? "Инвойс" : "С инвойсом"}
+          {doc.has_invoice && <a download href={base + "/invoice.pdf"}
+            title={"Скачать инвойс PDF · " + doc.tracking}>
+            <Download size={13} aria-hidden />Инвойс
           </a>}
         </div>
       </article>

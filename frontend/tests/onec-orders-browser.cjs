@@ -16,6 +16,23 @@ const rows = Array.from({ length: 60 }, (_, i) => ({
 }));
 const recipient = { name: "Test Recipient", phone: "", email: "", city: "Sydney",
   street: "Example Street", postal: "2000", region: "NSW" };
+const fedexRecipient = { ...recipient, phone: "1234567", email: "test@example.invalid" };
+const latin = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+const digits = "0123456789";
+const addressText = latin + digits + " .,/'#&+()-";
+const taxText = latin + digits + " ./-";
+const fedexFields = (badSender = false) => ({
+  address_chars: {
+    name: addressText, street: addressText, city: addressText, region: addressText,
+    postal: latin + digits + " -", phone: digits + " +().-", mobile: digits + " +().-",
+    email: latin + digits + "@.!#$%&'*+/=?^_`{|}~-", tax_id: taxText, registration: taxText,
+    country: latin, region_code: latin, sender_postal: digits,
+  },
+  sender: { name: badSender ? "Test Жender" : "Test Sender", city: "Seoul", region: "",
+    street: "10 Test Road", registration: "TEST-REG", phone: "123456789", mobile: "",
+    postal: "04524", email: "sender@example.invalid" },
+  sender_street_lines: ["10 Test Road"],
+});
 const item = { part: "TEST-PART", description: "Test product", kind: "MOBS", kind_name: "",
   price: "100", amount: "100", qty: "1", hs: "1111", origin: "KR", weight_kg: "1.5" };
 const chat = {id: "chat-1", channel: "whatsapp", label: "Chat"};
@@ -203,8 +220,8 @@ async function run() {
             GIFT: "Подарок", REPAIR_AND_RETURN: "Ремонт и возврат", PERSONAL_EFFECTS: "Личные вещи"},
           invoice_number: "KRV26120300001234", invoice_date: "2026-12-03",
           product_ids: [{mpid: "PART-1_MOBS", nspid: "PART-1", spid: "NO"}],
-          sender: {name: "Test Sender", city: "Seoul", registration: "TEST-REG", phone: "123456789"}, blocked: [],
-          parcel: { recipient: {...recipient, street:"Example Street\nUnit 3\nGate B", phone:"1234567", email:"test@example.invalid"},
+          ...fedexFields(), blocked: [],
+          parcel: { recipient: {...fedexRecipient, street:"Example Street\nUnit 3\nGate B"},
             gross: 120, country: fedexDocs.length ? "DZ" : "AU",
             ...(fedexDocs.length ? {length: 10, width: 10, height: 10} : {length: 0, width: 0, height: 0}),
             items: [{...lines[0], description: "GASKET & CAP & SEAL", hs: "", cents: 0}], tax_id: "" } });
@@ -478,6 +495,8 @@ async function run() {
     // First issue, no documents or valuation. Even an unchanged revision must replace local edits.
     const sample = rows[25], readyStatus = sample.status;
     const field = name => page.getByLabel(name, {exact: true});
+    const warning = page.locator(".fedex-warning");
+    const marks = page.locator(".shipment-form mark");
     const price = i => field("Цена позиции " + i + ", USD");
     const qty = i => field("Количество позиции " + i);
     const target = field("Customs value");
@@ -487,14 +506,16 @@ async function run() {
       const backend = carrier === "FedEx" ? "fedex" : "ems";
       const invoiceUrl = origin + "/api/" + backend + "/invoices/" + sample.id;
       const closed = "Накладная в 1С закрыта.";
-      let unavailable = false;
+      let unavailable = false, badSender = false;
       await page.route(invoiceUrl, route => {
         if (unavailable) return route.fulfill({ status: 504, json: { detail: "Нет ответа от 1С" } });
         const open = sample.status === readyStatus;
         return route.fulfill({ json: {
-          ...sample, carrier, services, sender: {}, revision: "same", issues: [], blocked: open ? [] : [closed],
+          ...sample, carrier, services, ...(backend === "fedex" ? fedexFields(badSender) : { sender: {} }),
+          revision: "same", issues: [], blocked: open ? [] : [closed],
           item_kinds: ["MOBS"], product_ids: [{mpid: "PART-1_MOBS", nspid: "PART-1", spid: "NO"}],
-          parcel: { recipient: { ...recipient, city: open ? "Melbourne" : "Sydney" }, country: "AU",
+          parcel: { recipient: { ...(backend === "fedex" ? fedexRecipient : recipient),
+              city: open ? "Melbourne" : "Sydney" }, country: "AU",
             service: "31", tax_id: "", gross: 150, items: [{...lines[0], origin:"DE"}] },
         } });
       });
@@ -591,8 +612,20 @@ async function run() {
       assert.equal(await total.innerText(), "2.50 USD");
       await target.fill("1.11");
       sample.status = readyStatus;
+      if (backend === "fedex") {
+        badSender = true;
+        await refresh.click();
+        await warning.first().waitFor();
+        await refresh.waitFor();
+        assert.match((await warning.allInnerTexts()).join(" "), /отправител/i);
+        assert.ok((await marks.allTextContents()).includes("Ж"));
+        assert.ok(await issue.isDisabled());
+        badSender = false;
+      }
       await refresh.click();
       await page.getByRole("button", { name: issueName, exact: true, disabled: false }).waitFor();
+      assert.equal(await warning.count(), 0);
+      assert.equal(await marks.count(), 0);
       assert.equal(await page.locator(".shipment-bar strong").textContent(), backend === "ems" ? carrier : services[rates[1].service]);
       await text("Статус в 1С · " + readyStatus).waitFor();
       assert.equal(await text(closed).count(), 0);
@@ -654,9 +687,13 @@ async function run() {
     await page.getByText(/Посылка легче на 30 г/).waitFor();
     assert.ok(await fedexRegister.isDisabled());
     await checkShipmentLayout("FedEx");
-    const street = field("Улица, дом, офис");
-    assert.equal(await street.inputValue(), "Example Street\nUnit 3\nGate B");
-    await street.fill("Example Street\nUnit 4\nGate B");
+    const streets = [1, 2, 3].map(n => field("Адрес " + n));
+    const counters = page.locator(".shipment-address .fedex-count");
+    assert.deepEqual(await Promise.all(streets.map(line => line.inputValue())), ["Example Street", "Unit 3", "Gate B"]);
+    assert.deepEqual(await counters.allInnerTexts(), ["14 / 35", "6 / 35", "6 / 35"]);
+    await streets[1].fill("");
+    assert.equal(await counters.nth(1).innerText(), "0 / 35");
+    await streets[1].fill("Unit 4");
     const fit = button("Подогнать под общий вес");
     const restore = button("Вернуть исходные веса");
     const firstWeight = page.getByLabel("Нетто строки 1, г", {exact: true});
@@ -686,6 +723,48 @@ async function run() {
       assert.ok(await control.isDisabled());
       await description.fill("GASKET & CAP & SEAL");
       assert.ok(await control.isEnabled());
+      // Check each address line independently on both first issue and reissue.
+      for (const [index, street] of streets.entries()) {
+        const counter = counters.nth(index);
+        const original = await street.inputValue();
+        await street.fill("A".repeat(35));
+        assert.equal(await counter.innerText(), "35 / 35");
+        assert.notEqual(await counter.getAttribute("data-overflow"), "true");
+        assert.ok(await control.isEnabled());
+        await street.fill("A".repeat(36));
+        assert.equal(await counter.innerText(), "36 / 35");
+        assert.equal(await counter.getAttribute("data-overflow"), "true");
+        const [red, green, blue] = await counter.evaluate(el => getComputedStyle(el).color.match(/\d+/g).map(Number));
+        assert.ok(red > 2 * green && red > 2 * blue);
+        if (!i && index === 1 && process.env.PREVIEW_DIR) {
+          await streets[0].evaluate(el => el.scrollIntoView({block: "center"}));
+          await page.screenshot({path: path.join(process.env.PREVIEW_DIR, "fedex-length.png")});
+        }
+        assert.ok(await control.isDisabled());
+        assert.match((await warning.allInnerTexts()).join(" "), /35/);
+        await street.fill(original);
+        assert.equal(await warning.count(), 0);
+        assert.ok(await control.isEnabled());
+      }
+      for (const [input, invalid] of [[streets[1], "|"], [field("Город"), "Я"], [field("Email"), "Ж"]]) {
+        const original = await input.inputValue();
+        await input.fill(original + invalid);
+        assert.ok(await control.isDisabled());
+        assert.ok(await warning.first().isVisible());
+        assert.ok((await marks.allTextContents()).includes(invalid));
+        if (invalid === "Я") {
+          await page.locator(".fedex-reason").click();
+          assert.ok(await input.evaluate(el => el === document.activeElement));
+          if (!i && process.env.PREVIEW_DIR) {
+            await page.screenshot({path: path.join(process.env.PREVIEW_DIR, "fedex-chars.png")});
+          }
+        }
+        await input.fill(original);
+        assert.equal(await marks.count(), 0);
+        assert.equal(await warning.count(), 0);
+        assert.ok(await control.isEnabled());
+      }
+      assert.equal(fedexRequests.length, i);
       for (const name of ["Длина", "Ширина", "Высота"]) {
         const side = page.getByLabel(name + ", см", {exact: true});
         if (i) assert.equal(await side.inputValue(), "10");
@@ -806,7 +885,7 @@ async function run() {
     assert.equal(await button("Перевыпустить квитанцию FedEx").count(), 0);
     await button("К заказу").click();
     await openService("EMS");
-    await page.getByText(/Бланк EMS содержит первые 4 позиции/).waitFor();
+    await page.getByText(/AWB EMS содержит первые 4 позиции/).waitFor();
     assert.equal(await page.locator(".ems-lines tbody tr").count(), 15);
     assert.equal(await page.getByLabel("HS-код позиции 15").inputValue(), "842123");
     assert.equal(await page.locator(".ems-search").count(), 0);
@@ -915,17 +994,20 @@ async function run() {
     const labels = page.locator(".ems-panel");
     const pdfLink = name => labels.getByRole("link", {name, exact: true});
     const labelUrl = "/api/ems/documents/first/pdf?label_only=true";
+    const invoiceUrlEms = "/api/ems/documents/first/invoice.pdf";
+    const freeTitle = "AWB EMS без доставки";
+    const paidTitle = "AWB EMS с доставкой";
     assert.ok(await labels.getByRole("radio", {name: printer}).isChecked());
-    assert.equal(await pdfLink("Бланк EMS · Label Printer").getAttribute("href"),
+    assert.equal(await pdfLink(freeTitle).count(), 0);
+    assert.equal(await pdfLink(paidTitle).getAttribute("href"),
       labelUrl + "&label_format=label_printer");
-    assert.equal(await pdfLink("PDF с инвойсом").getAttribute("href"), "/api/ems/documents/first/pdf");
+    assert.equal(await pdfLink("Инвойс").getAttribute("href"), invoiceUrlEms);
     await labels.getByRole("radio", {name: smallLabel, exact:true}).check();
-    assert.equal(await pdfLink("Бланк · EMS Small Label").getAttribute("href"),
+    assert.equal(await pdfLink(paidTitle).getAttribute("href"),
       labelUrl + "&label_format=small_label");
-    assert.equal(await pdfLink("PDF с инвойсом").getAttribute("href"), "/api/ems/documents/first/pdf");
+    assert.equal(await pdfLink("Инвойс").getAttribute("href"), invoiceUrlEms);
     await labels.getByRole("radio", {name: "A4", exact: true}).check();
-    await text("Бланк EMS · A4").waitFor();
-    assert.equal(await pdfLink("Бланк EMS · A4").getAttribute("href"), labelUrl);
+    assert.equal(await pdfLink(paidTitle).getAttribute("href"), labelUrl);
     assert.equal(submissions.length, 1);
     assert.ok(!("label_format" in submissions[0].parcel));
     assert.equal(await button("Перегенерировать").count(), 0);
@@ -988,23 +1070,25 @@ async function run() {
     assert.equal(submissions[2].parcel.items[0].qty, 3);
     assert.equal(submissions[2].parcel.export_number, "");
     assert.ok(submissions[2].confirm_reissue && submissions[2].reissue_of === "first");
-    assert.equal(await text("Бланк EMS · A4").count(), 2);
     const newLabel = "/api/ems/documents/second/pdf?label_only=true";
-    const freeTitle = "Квитанция без ст-ти доставки";
+    const newInvoice = "/api/ems/documents/second/invoice.pdf";
+    assert.equal(await pdfLink(paidTitle).count(), 2);
     assert.equal(await pdfLink(freeTitle).count(), 1);
     assert.equal(await pdfLink(freeTitle).getAttribute("href"), newLabel + "&hide_postage=true");
-    assert.equal(await pdfLink("Бланк EMS · A4").first().getAttribute("href"), newLabel + "&hide_postage=false");
-    assert.equal(await text("PDF с инвойсом").count(), 2);
+    assert.equal(await pdfLink(paidTitle).first().getAttribute("href"), newLabel + "&hide_postage=false");
+    assert.equal(await pdfLink("Инвойс").count(), 2);
+    assert.equal(await pdfLink("Инвойс").first().getAttribute("href"), newInvoice);
     await labels.getByRole("radio", {name: printer}).check();
-    assert.equal(await text("Бланк EMS · Label Printer").count(), 2);
     assert.equal(await pdfLink(freeTitle).getAttribute("href"), newLabel + "&label_format=label_printer&hide_postage=true");
-    assert.equal(await pdfLink("Бланк EMS · Label Printer").last().getAttribute("href"),
+    assert.equal(await pdfLink(paidTitle).first().getAttribute("href"), newLabel + "&label_format=label_printer&hide_postage=false");
+    assert.equal(await pdfLink(paidTitle).last().getAttribute("href"),
       labelUrl + "&label_format=label_printer");
     await labels.getByRole("radio", {name: smallLabel, exact:true}).check();
-    assert.equal(await pdfLink("Бланк · EMS Small Label").count(), 2);
     assert.equal(await pdfLink(freeTitle).getAttribute("href"), newLabel + "&label_format=small_label&hide_postage=true");
-    assert.equal(await pdfLink("Бланк · EMS Small Label").last().getAttribute("href"),
+    assert.equal(await pdfLink(paidTitle).first().getAttribute("href"), newLabel + "&label_format=small_label&hide_postage=false");
+    assert.equal(await pdfLink(paidTitle).last().getAttribute("href"),
       labelUrl + "&label_format=small_label");
+    assert.equal(await pdfLink("Инвойс").first().getAttribute("href"), newInvoice);
     assert.equal(submissions.length, 3);
     assert.equal(await text("Трек в 1С").count(), 1);
     const history = page.locator(".ems-doc");
@@ -1030,17 +1114,19 @@ async function run() {
     assert.deepEqual(await tracks(), ["EG000000002KR"]);
     assert.match(await receipts.first().innerText(), /\$37\.50[\s\S]*50\s000 ₩/);
     assert.equal(await receipts.locator(".delivery-badge").innerText(), "Ждём статус");
-    assert.equal(await receipts.first().locator(".oc-receipt-files a").first().innerText(), freeTitle);
-    await checkFiles(0, [newLabel + "&hide_postage=true", newLabel + "&hide_postage=false", "/api/ems/documents/second/pdf"]);
+    assert.deepEqual(await receipts.first().locator(".oc-receipt-files a").allInnerTexts(),
+      [freeTitle, paidTitle, "Инвойс"]);
+    await checkFiles(0, [newLabel + "&hide_postage=true", newLabel + "&hide_postage=false", newInvoice]);
     await downloadFile(0, newLabel + "&hide_postage=true");
-    await downloadFile(0, "/api/ems/documents/second/pdf");
+    await downloadFile(0, newInvoice);
     await checkNoSyncRows();
     assert.equal(await toggleReceipts.getAttribute("aria-expanded"), "false");
     await toggleReceipts.press("Enter");
     assert.equal(await toggleReceipts.getAttribute("aria-expanded"), "true");
     assert.deepEqual(await tracks(), ["EG000000002KR", "EG000000001KR", "100000000002", "100000000001"]);
     assert.match(await receipts.nth(1).innerText(), /\$30\.00[\s\S]*40\s000 ₩/);
-    await checkFiles(1, [labelUrl, "/api/ems/documents/first/pdf"]);
+    assert.deepEqual(await receipts.nth(1).locator(".oc-receipt-files a").allInnerTexts(), [paidTitle, "Инвойс"]);
+    await checkFiles(1, [labelUrl, invoiceUrlEms]);
     await checkFiles(2, ["/api/fedex/documents/fed-2/label.pdf", "/api/fedex/documents/fed-2/invoice.pdf"]);
     if (process.env.PREVIEW_DIR) {
       await page.locator(".oc-receipts").screenshot({path: path.join(process.env.PREVIEW_DIR, "receipts.png")});
@@ -1078,7 +1164,7 @@ async function run() {
     assert.deepEqual(await tracks(), ["EG000000002KR"]);
     assert.ok(!(await page.locator(".oc-detail").innerText()).includes(external));
     await button("Документы EMS").click();
-    await pdfLink("PDF с инвойсом").first().waitFor();
+    await pdfLink("Инвойс").first().waitFor();
     assert.equal(await replace.count(), 0);
     await button("К заказу").click();
     await openService("EMS");

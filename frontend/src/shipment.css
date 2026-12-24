@@ -215,3 +215,17 @@
 @media (max-width: 480px) {
   .shipment-dialog .shipment-confirm { flex-direction: column-reverse; align-items: stretch; }
 }
+
+.fedex-street { grid-column: 1 / -1; display: grid; gap: 5px; margin-top: 4px; }
+.fedex-row { display: grid; grid-template-columns: minmax(0, 1fr) 56px; gap: 6px; align-items: start; }
+.fedex-row .mantine-TextInput-root {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr);
+  align-items: center;
+}
+.fedex-row .mantine-InputWrapper-error { grid-column: 2; }
+.fedex-count { color: #526680; font-size: 12px; line-height: 30px; text-align: right; font-variant-numeric: tabular-nums; }
+.fedex-count[data-overflow="true"], .shipment-summary .fedex-reason { color: #b42318; font-weight: 700; }
+.fedex-warning { margin: 8px 0; overflow-wrap: anywhere; }
+.fedex-highlight { color: #423030; overflow-wrap: anywhere; white-space: pre-wrap; }
+.shipment-form mark { background-color: #ffd1d1; color: #980d17; font-weight: bold; border-radius: 2px; padding: 0 1px; }

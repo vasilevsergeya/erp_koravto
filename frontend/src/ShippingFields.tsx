@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { ActionIcon, Alert, Button, Checkbox, Group, Radio, Stack, Text, Textarea, TextInput } from "@mantine/core";
+import { ActionIcon, Alert, Button, Checkbox, Group, Radio, Stack, Text, TextInput } from "@mantine/core";
 import { Plus, Trash2 } from "lucide-react";
 import { EmsHsField } from "./EmsHsField";
 import { ShipmentArticleField, type ShipmentProduct } from "./ShipmentArticleField";
@@ -144,22 +144,16 @@ export function AddressFields<T extends Address>({
   value,
   change,
   regionLabel = labels.region,
-  fedex = false,
 }: {
   value: T;
   change: (v: T) => void;
   regionLabel?: string;
-  fedex?: boolean;
 }) {
   return (
     <>
       {(Object.keys(labels) as (keyof Sender)[])
         .filter((k) => k in value)
-        .map((k) => fedex && k === "street" ? (
-          <Textarea key={k} className="ems-street" label={labels.street} size="xs" autosize minRows={3}
-            description="FedEx · до 3 строк по 35 знаков. Enter для переноса строки."
-            value={value.street} onChange={e => change({ ...value, street: e.currentTarget.value })} />
-        ) : (
+        .map((k) => (
           <TextInput
             key={k}
             className={k === "street" ? "ems-street" : ""}
