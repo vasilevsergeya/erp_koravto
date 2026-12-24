@@ -16,6 +16,7 @@ from app.fedex.delivery import fetch_fedex
 from app.fedex.model import FedexDocument
 from app.models import EmsDocument, now
 from app.services.delivery import FINAL, LABELS, ShipmentStatus
+from app.services.delivery_history import record_history
 from app.services.delivery_types import DeliveryEvent
 
 log = logging.getLogger("crm")
@@ -147,16 +148,23 @@ def record(db, check: Check, event: DeliveryEvent | None, at: datetime, *, faile
     )
     if not row:
         return
-    if event and event.event_at:
+    if event:
         # Some carriers reuse numbers. Never close a new label on a historical scan.
         issued = check.issued if check.issued.tzinfo else check.issued.replace(tzinfo=UTC)
+        # A destination scan may lack an offset, while the Korean acceptance
+        # on the very same page identifies an earlier use of the number.
+        latest = event.event_at or max(
+            (s.event_at for s in event.scans if s.event_at), default=None
+        )
         previous = row.event_at
         if previous and not previous.tzinfo:
             previous = previous.replace(tzinfo=UTC)
-        if event.event_at < issued - timedelta(days=1) or (previous and event.event_at < previous):
+        if (latest and latest < issued - timedelta(days=1)) or (
+            previous and event.event_at and event.event_at < previous
+        ):
             failed = True
     if event and (
-        event.status not in LABELS
+        event.status == "pending" or event.status not in LABELS
         or (
             event.status in ("unknown", "created")
             and row.status not in ("pending", "created", "unknown")
@@ -170,6 +178,7 @@ def record(db, check: Check, event: DeliveryEvent | None, at: datetime, *, faile
         row.failures = min(row.failures + 1, 10)
         delay = min(INTERVAL, timedelta(minutes=15 * 2 ** (row.failures - 1)))
     else:
+        record_history(db, row, event, check.issued, at)
         row.checked_at, row.failures = at, 0
         row.status = event.status if event else "created"
         row.event_at = event.event_at if event else None

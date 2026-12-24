@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from unittest.mock import patch
 
 from app.ems.delivery import _parse_ems, fetch_ems
-from app.services.delivery_types import DeliveryEvent
+from app.services.delivery_types import DeliveryEvent, DeliveryScan
 
 STANDARD = "EG000000001KR"
 PREMIUM = "UP000000001KR"
@@ -38,7 +38,35 @@ class TestEmsDelivery(unittest.TestCase):
             DeliveryEvent("accepted", datetime(2025, 12, 31, 23, 2, tzinfo=UTC)),
         )
         html = page(STANDARD, *scans).replace("Notes", "배달완료")
-        self.assertEqual(_parse_ems(html, STANDARD), DeliveryEvent("in_transit"))
+        event = _parse_ems(html, STANDARD)
+        self.assertEqual(event, DeliveryEvent("in_transit"))
+        self.assertEqual(event.scans, (
+            DeliveryScan("accepted", datetime(2025, 12, 31, 23, 2, tzinfo=UTC)),
+            DeliveryScan("in_transit", datetime(2026, 1, 2, 6, 43, tzinfo=UTC)),
+        ))
+
+    def test_premium_history_skips_invalid_rows_and_keeps_repeated_transitions(self):
+        html = page(
+            PREMIUM,
+            ("2026.01.01 08:02", "접수"),
+            ("bad date", "배달완료"),
+            ("2026.01.01 08:03", "배달완료"),
+            ("2026.01.02 15:43", "발송"),
+            ("2026.01.02 12:00", "새로운 상태"),
+            ("2026.01.02 12:01", "상대국 도착"),
+            ("2026.01.02 13:15", "통관 검사 대기"),
+            ("2026.01.02 14:02", "통관완료"),
+            ("2026.01.03 09:11", "배달완료"),
+        ).replace("<td>2026.01.01 08:03", "<td>extra</td><td>2026.01.01 08:03")
+        event = _parse_ems(html, PREMIUM)
+        self.assertEqual(event, DeliveryEvent("delivered"))
+        self.assertEqual(event.scans, (
+            DeliveryScan("accepted", datetime(2025, 12, 31, 23, 2, tzinfo=UTC)),
+            DeliveryScan("in_transit", None),
+            DeliveryScan("customs", None),
+            DeliveryScan("in_transit", None),
+            DeliveryScan("delivered", None),
+        ))
 
     def test_last_status(self):
         for label, status in {

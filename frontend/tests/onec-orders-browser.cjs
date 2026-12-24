@@ -79,7 +79,7 @@ async function run() {
   const page = await browser.newPage({ viewport: { width: 1366, height: 850 } });
   page.setDefaultTimeout(7500);
   const errors = [], emsCalls = [], documents = [], submissions = [];
-  const statusReads = [], articleReads = [];
+  const statusReads = [], historyReads = [], articleReads = [];
   const emsId = "00000000-0000-4000-8000-000000000001";
   const fedexId = "00000000-0000-4000-8000-000000000002";
   const lines = Array.from({length: 15}, (_, n) => ({
@@ -154,6 +154,21 @@ async function run() {
         statusReads.push(route.request().postDataJSON().ids);
         if (statusReads.length === 2) return send({}, 503);
         return send({ [emsId]: { ...(statusReads.length === 1 ? inTransit : delivered), document_id: emsId } });
+      }
+      if (p.startsWith("/api/shipment-statuses/")) {
+        const id = p.split("/")[3];
+        historyReads.push(id);
+        if (route.request().method() !== "GET" || p !== "/api/shipment-statuses/" + id + "/history")
+          errors.push("unexpected status history request");
+        if (id === fedexId) return send({ document_id: id, tracking: "100000000003", events: [
+          { ...delivered, source: "poll" },
+          { ...inTransit, event_at: null, source: "carrier" },
+          { status: "accepted", label: "Принято", event_at: null, checked_at: "2026-01-15T12:00:00Z", source: "snapshot" },
+        ] });
+        if (historyReads.length === 1) return send({ document_id: id, tracking: null, events: [] });
+        if (historyReads.length === 3) return send({ document_id: id, tracking: "EG000000004KR",
+          events: [{...delivered, label: "Другая квитанция", source: "poll"}] });
+        return send({ document_id: id, tracking: "EG000000003KR", events: [{ ...delivered, source: "poll" }] });
       }
       if (p === "/orders") return route.fulfill({ path: "dist/index.html", contentType: "text/html" });
       if (p.startsWith("/assets/")) return route.fulfill({ path: path.join("dist/assets", path.basename(p)) });
@@ -1365,6 +1380,13 @@ async function run() {
     const listed = rowFor(0).locator(".oc-track .delivery-badge");
     await rowFor(0).getByText("Ждём статус", { exact: true }).waitFor();
     assert.equal(await listedFee(0), "Квитанция 120 000 ₩ $90.00");
+    const timeline = page.getByRole("dialog", { name: "История статусов" });
+    assert.deepEqual(historyReads, [], "history must load only on demand");
+    await listed.press("Enter");
+    await timeline.getByText("Сохранённых статусов пока нет.").waitFor();
+    await timeline.getByRole("button", { name: "Закрыть историю статусов" }).click();
+    assert.equal(detailReads, before, "history must not open the order");
+    assert.equal(await listed.evaluate(el => document.activeElement === el), true);
     await text("Test buyer 0").click();
     await text("TEST-PART").waitFor();
     assert.equal(await page.locator(".oc-detail").evaluate(el => el.scrollWidth - el.clientWidth), 0);
@@ -1373,6 +1395,20 @@ async function run() {
     assert.deepEqual(await tracks(), ["EG000000003KR", "100000000003"]);
     assert.ok(await receipts.evaluateAll(items => items.every(el => el.scrollWidth <= el.clientWidth + 1)),
       "receipt history overflows the mobile order");
+    await receipts.last().getByRole("button", {name: /История статусов · 100000000003/}).click();
+    await timeline.getByText("Принято").waitFor();
+    assert.deepEqual(await timeline.locator("li strong").allTextContents(), ["Доставлено", "В пути", "Принято"]);
+    assert.match(await timeline.locator("li").last().innerText(), /на момент запуска истории/);
+    assert.equal(await timeline.locator("li").first().locator("time").first().getAttribute("datetime"), delivered.event_at);
+    assert.equal(await timeline.locator("li").nth(1).locator("time").count(), 1);
+    assert.match(await timeline.locator("li").nth(1).innerText(), /Получено в ERP/);
+    assert.ok(await timeline.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    if (process.env.PREVIEW_DIR) {
+      await page.screenshot({path: path.join(process.env.PREVIEW_DIR, "tracking-history.png")});
+    }
+    await page.keyboard.press("Escape");
+    await timeline.waitFor({state: "hidden"});
+    assert.deepEqual(await tracks(), ["EG000000003KR", "100000000003"], "Escape closed the order");
     await toggleReceipts.click();
     const shown = receipts.locator(".delivery-badge");
     const onecReads = detailReads;
@@ -1389,6 +1425,15 @@ async function run() {
     await page.clock.fastForward(301_000);
     await receipts.locator('[data-status="delivered"]').waitFor();
     assert.equal(await listed.innerText(), "Доставлено");
+    await shown.click();
+    await timeline.getByRole("alert").waitFor();
+    assert.doesNotMatch(await timeline.innerText(), /Другая квитанция/);
+    await timeline.getByRole("button", {name: "Повторить"}).click();
+    await timeline.getByText("Доставлено").waitFor();
+    await page.keyboard.press("Escape");
+    await timeline.waitFor({state: "hidden"});
+    assert.ok(await shown.isVisible(), "Escape after retry must leave the order open");
+    assert.deepEqual(historyReads, [emsId, fedexId, emsId, emsId]);
     await page.clock.fastForward(301_000);
     assert.deepEqual(statusReads, [[emsId], [emsId], [emsId]]);
     assert.equal(detailReads, onecReads);

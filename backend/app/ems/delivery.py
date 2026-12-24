@@ -6,7 +6,7 @@ from http.client import HTTPException, HTTPSConnection
 from urllib.parse import urlencode
 
 from app.ems.koreapost import valid_track
-from app.services.delivery_types import DeliveryEvent
+from app.services.delivery_types import DeliveryEvent, DeliveryScan, status_changes
 
 _PATH = "/trace.RetrieveEmsRigiTraceList.comm"
 _LIMIT = 512_000
@@ -82,6 +82,15 @@ def _status(label: str) -> str:
     return "unknown"
 
 
+def _scan(row: list[str]) -> DeliveryScan:
+    stamp, label, _, _ = row
+    timestamp = datetime.strptime(stamp, "%Y.%m.%d%H:%M")
+    status = _status(label)
+    # ePOST gives no offset for destination events.
+    korea = status in ("created", "accepted") or "한국시간" in label
+    return DeliveryScan(status, timestamp.replace(tzinfo=_KST) if korea else None)
+
+
 def _parse_ems(html: str, tracking: str) -> DeliveryEvent | None:
     page = _TrackingPage()
     page.feed(html)
@@ -104,12 +113,16 @@ def _parse_ems(html: str, tracking: str) -> DeliveryEvent | None:
         raise ValueError("Missing EMS scan")
     # Local time at the receiving post can be earlier than the previous Korean
     # scan. Use the carrier's sequence, not a comparison of naive timestamps.
-    stamp, label = events[-1][:2]
-    timestamp = datetime.strptime(stamp, "%Y.%m.%d%H:%M")
-    status = _status(label)
-    # ePOST gives no offset for destination events.
-    korea = status in ("created", "accepted") or "한국시간" in label
-    return DeliveryEvent(status, timestamp.replace(tzinfo=_KST) if korea else None)
+    latest = _scan(events[-1])
+    history = []
+    for row in events[:-1]:
+        try:
+            history.append(_scan(row))
+        except ValueError:
+            # A malformed older row does not invalidate the current status.
+            continue
+    history.append(latest)
+    return DeliveryEvent(latest.status, latest.event_at, status_changes(history))
 
 
 def fetch_ems(tracking: str) -> DeliveryEvent | None:

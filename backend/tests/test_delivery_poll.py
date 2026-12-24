@@ -21,7 +21,8 @@ from app.fedex.model import FedexDocument
 from app.models import EmsDocument
 from app.services import delivery_poll as poll
 from app.services.delivery import DeliveryLookup, ShipmentStatus, attach_customers
-from app.services.delivery_types import DeliveryEvent
+from app.services.delivery_history import ShipmentStatusChange, seed_history
+from app.services.delivery_types import DeliveryEvent, DeliveryScan
 
 START = datetime(2026, 1, 1, tzinfo=UTC)
 EMS = "EG000000123KR"
@@ -39,7 +40,7 @@ def sessions(monkeypatch):
     engine = create_engine(
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
     )
-    for model in (EmsDocument, FedexDocument, ShipmentStatus):
+    for model in (EmsDocument, FedexDocument, ShipmentStatus, ShipmentStatusChange):
         model.__table__.create(engine)
     session = sessionmaker(bind=engine, expire_on_commit=False)
     monkeypatch.setattr(poll, "SessionLocal", session)
@@ -258,3 +259,151 @@ def test_customer_copy_and_authenticated_cache_refresh(sessions):
         assert result == {doc_id: snapshot["clients"][0]["orders"][0]["delivery"]}
         assert client.post(url, json={"ids": [EMS]}).status_code == 422
         assert client.post(url, json={"ids": [doc_id] * 201}).status_code == 422
+
+
+def changes(db, ident):
+    return db.scalars(
+        select(ShipmentStatusChange)
+        .where(ShipmentStatusChange.document_id == ident)
+        .order_by(ShipmentStatusChange.position)
+    ).all()
+
+
+@pytest.mark.parametrize(("carrier", "make_doc"), [
+    ("ems", ems), ("ems", lambda: ems("UP000000222KR")), ("fedex", fedex),
+])
+def test_history_only_records_changes_and_retains_returns(sessions, carrier, make_doc):
+    doc = make_doc()
+    with sessions.begin() as db:
+        db.add(doc)
+    with sessions() as db:
+        for index, result in enumerate([
+            None, DeliveryEvent("created"), DeliveryEvent("accepted", START),
+            DeliveryEvent("accepted", START + timedelta(minutes=5)), None,
+            DeliveryEvent("in_transit"), DeliveryEvent("customs"), DeliveryEvent("in_transit"),
+            DeliveryEvent("delivered"),
+        ]):
+            at = START + index * poll.INTERVAL
+            (check,) = poll.claim(db, carrier, at)
+            poll.record(db, check, result, at)
+            db.commit()
+        timeline = changes(db, doc.id)
+        assert [x.status for x in timeline] == [
+            "created", "accepted", "in_transit", "customs", "in_transit", "delivered",
+        ]
+        assert timeline[0].checked_at == START.replace(tzinfo=None)
+        assert timeline[1].event_at == START.replace(tzinfo=None)
+        assert timeline[1].checked_at == (START + 2 * poll.INTERVAL).replace(tzinfo=None)
+        assert not poll.claim(db, carrier, START + timedelta(days=10))
+
+
+def test_history_no_stale_scan_or_fictitious_terminal(sessions):
+    with sessions.begin() as db:
+        doc = ems()
+        db.add(doc)
+    with sessions() as db:
+        (expired,) = poll.claim(db, "ems", START)
+        (current,) = poll.claim(db, "ems", expired.lease)
+        poll.record(db, expired, DeliveryEvent("delivered"), current.lease)
+        stale = DeliveryEvent("delivered", scans=(
+            DeliveryScan("accepted", START - timedelta(days=400)),
+            DeliveryScan("delivered", None),
+        ))
+        poll.record(db, current, stale, current.lease)
+        db.commit()
+        assert not changes(db, doc.id)
+        assert db.get(ShipmentStatus, doc.id).status == "pending"
+        (next_check,) = poll.claim(db, "ems", START + poll.INTERVAL)
+        poll.record(db, next_check, DeliveryEvent("accepted"), next_check.lease)
+        db.flush()
+        db.rollback()
+        assert not changes(db, doc.id)
+        assert db.get(ShipmentStatus, doc.id).status == "pending"
+
+
+def test_seed_existing_labels_then_fill_missing_ems_scans_once(sessions):
+    doc = ems()
+    with sessions.begin() as db:
+        db.add(doc)
+        db.flush()
+        db.add_all([
+            ShipmentStatus(document_id=doc.id, invoice_id=INVOICE, tracking=EMS, status="in_transit",
+                           checked_at=START, next_check=START),
+            ShipmentStatus(document_id=str(uuid4()), invoice_id=INVOICE, tracking=FEDEX,
+                           status="pending", failures=1),
+        ])
+    with sessions() as db:
+        seed_history(db.connection())
+        seed_history(db.connection())
+        db.commit()
+        assert [e.source for e in db.scalars(select(ShipmentStatusChange))] == ["snapshot"]
+        first = (DeliveryScan("accepted", START), DeliveryScan("in_transit", None))
+        all_scans = first + (DeliveryScan("customs", None), DeliveryScan("in_transit", None))
+        for index, scans in enumerate([first, first, all_scans, all_scans]):
+            at = START + index * poll.INTERVAL
+            (check,) = poll.claim(db, "ems", at)
+            poll.record(db, check, DeliveryEvent("in_transit", scans=scans), at)
+            db.commit()
+        seed_history(db.connection())
+        timeline = changes(db, doc.id)
+        assert [(x.status, x.source) for x in timeline] == [
+            ("accepted", "carrier"), ("in_transit", "snapshot"),
+            ("customs", "carrier"), ("in_transit", "carrier"),
+        ]
+        assert timeline[0].event_at == START.replace(tzinfo=None)
+        assert timeline[2].event_at is None
+
+
+def test_partial_repeated_fedex_responses(sessions):
+    with sessions.begin() as db:
+        doc = fedex()
+        db.add(doc)
+    with sessions() as db:
+        at = START + poll.INTERVAL
+        scans = (
+            DeliveryScan("in_transit", START),
+            DeliveryScan("customs", START + timedelta(minutes=1)),
+            DeliveryScan("in_transit", START + timedelta(minutes=2)),
+        )
+        shifted = scans[:2] + (DeliveryScan("in_transit", at + timedelta(minutes=2)),)
+        for partial in (scans, shifted, shifted, scans[:2], scans[:2]):
+            (check,) = poll.claim(db, "fedex", at)
+            event = DeliveryEvent("in_transit", partial[-1].event_at if len(partial) == 3 else None,
+                                  scans=partial)
+            poll.record(db, check, event, at)
+            db.commit()
+            at += poll.INTERVAL
+        assert [e.status for e in changes(db, doc.id)] == ["in_transit", "customs", "in_transit"]
+
+
+def test_history_endpoint_authorized_and_isolated_by_document(sessions, monkeypatch):
+    docs = [fedex(), fedex()]
+    with sessions.begin() as db:
+        db.add_all(docs)
+    with sessions() as db:
+        first, second = sorted(poll.claim(db, "fedex", START), key=lambda c: c.document_id)
+        poll.record(db, first, DeliveryEvent("delivered", START, (
+            DeliveryScan("accepted", START - timedelta(minutes=5)),
+            DeliveryScan("delivered", START),
+        )), START)
+        poll.record(db, second, None, START)
+        db.commit()
+    app = FastAPI()
+    app.include_router(shipment_statuses.router)
+    base = "/api/shipment-statuses/"
+    url = base + first.document_id + "/history"
+    fetch = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(poll, "fetch_fedex", fetch)
+    with sessions() as db, TestClient(app) as client:
+        app.dependency_overrides[get_db] = lambda: db
+        assert client.get(url).status_code == 401
+        app.dependency_overrides[current_user] = lambda: SimpleNamespace(role="manager")
+        result = client.get(url).json()
+        assert result["tracking"] == FEDEX and result["document_id"] == first.document_id
+        assert [e["label"] for e in result["events"]] == ["Доставлено", "Принято"]
+        assert result["events"][0]["event_at"] == "2026-01-01T00:00:00"
+        other = client.get(base + second.document_id + "/history").json()
+        assert [e["status"] for e in other["events"]] == ["created"]
+        assert client.get(base + str(uuid4()) + "/history").json()["events"] == []
+        assert client.get(base + FEDEX + "/history").status_code == 422
+        fetch.assert_not_called()

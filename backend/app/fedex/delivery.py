@@ -5,7 +5,7 @@ from datetime import datetime
 
 import httpx
 
-from app.services.delivery_types import DeliveryEvent
+from app.services.delivery_types import DeliveryEvent, DeliveryScan, status_changes
 
 # FedEx Developer Portal, Reference Guide, Tracking Event Codes. Prefer the
 # specific event over the derived category (e.g. OC/IN, CP/IT or OD/IT).
@@ -23,9 +23,18 @@ def _event(row: dict) -> DeliveryEvent | None:
     derived = row.get("derived") or ""
     if not isinstance(code, str) or not isinstance(derived, str):
         raise ValueError("Invalid tracking status")
+    scans = row.get("scans", [])
+    if not isinstance(scans, list):
+        raise ValueError("Invalid tracking scans")
     dates: dict[str, datetime] = {}
+    timed: list[tuple[datetime, str]] = []
     returning = False
-    for kind, raw in row.get("scans", []):
+    malformed = False
+    for item in scans:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            malformed = True
+            continue
+        kind, raw = item
         if not isinstance(kind, str) or not kind:
             continue
         if kind == "RS":
@@ -34,17 +43,29 @@ def _event(row: dict) -> DeliveryEvent | None:
             stamp = datetime.fromisoformat(raw)
         except (ValueError, TypeError):
             continue
-        if stamp.tzinfo and (kind not in dates or stamp > dates[kind]):
+        if not stamp.tzinfo:
+            continue
+        if kind not in dates or stamp > dates[kind]:
             dates[kind] = stamp
+        if kind in _STATUS:
+            timed.append((stamp, kind))
     if not code and not derived:
         if not dates:
+            if malformed:
+                raise ValueError("No valid tracking scans")
             return None
         code = max(dates, key=dates.__getitem__)
     status = _STATUS.get(code) or _STATUS.get(derived) or "unknown"
     # RS means returning, not returned. Keep polling until a delivery scan.
     if status == "delivered" and returning:
         status = "returned"
-    return DeliveryEvent(status, dates.get(code or derived))
+    # The bridge can supply newest first and scans can have different offsets.
+    timed.sort(key=lambda pair: pair[0])
+    history = status_changes(
+        DeliveryScan("returned" if kind == "DL" and returning else _STATUS[kind], stamp)
+        for stamp, kind in timed
+    )
+    return DeliveryEvent(status, dates.get(code or derived), history)
 
 
 def fetch_fedex(tracking: list[str]) -> dict[str, DeliveryEvent | None]:

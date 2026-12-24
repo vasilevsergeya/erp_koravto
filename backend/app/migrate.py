@@ -7,6 +7,7 @@ from app.ems import registration_mode
 from app.ems.schema import enable_production
 from app.fedex.model import FedexDocument
 from app.services.delivery import ShipmentStatus
+from app.services.delivery_history import ShipmentStatusChange, seed_history
 from app.services.paypal_journal import PayPalDay
 
 
@@ -21,9 +22,13 @@ def main():
             config.attributes["connection"] = connection
             command.upgrade(config, "head")
             # Additive, API-only tables. Workers keep their existing Alembic revision.
-            for table in (FedexDocument.__table__, ShipmentStatus.__table__, PayPalDay.__table__):
+            for table in (
+                FedexDocument.__table__, ShipmentStatus.__table__,
+                ShipmentStatusChange.__table__, PayPalDay.__table__,
+            ):
                 assert isinstance(table, Table)
                 table.create(connection, checkfirst=True)
+            seed_history(connection)
             if registration_mode() == "production":
                 enable_production(connection)
             connection.commit()
