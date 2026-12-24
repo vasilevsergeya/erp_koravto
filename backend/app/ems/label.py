@@ -545,10 +545,11 @@ def draw_label(
     date = date.replace("-", ".") + "."
     created = f"{date}  {time[:5]}".strip()
     gross = f"{p.gross} g" if p.gross else "PENDING"
-    amount = "" if hide_postage else str(receipt.get("fee", ""))
+    amount = str(receipt.get("fee", ""))
     fee = f"{int(amount):,} 원" if re.fullmatch(r"[0-9]{1,15}", amount) else ""
-    # Only the main AWB omits the field names too. Detachable slips keep their captions.
+    # Both detachable receipts always show the paid amount, even on a postage-free AWB.
     main_fee = None if hide_postage else fee
+    stub_fee = "" if hide_postage else fee
     service = "EMS Premium" if p.service == "32" else "EMS"
     missing = not legacy.grams if legacy else any(not i.grams for i in p.items)
     if label_format == "small_label":
@@ -563,7 +564,7 @@ def draw_label(
                    gross, main_fee, postpaid, legacy, missing, invoice_no)
         for top in (7.2, 57.8):
             sheet.slip(top, created, track, sender, country, gross, fee, p.recipient)
-        sheet.side_stub(date, time[:5], track, sender, p.recipient, country, gross, fee)
+        sheet.side_stub(date, time[:5], track, sender, p.recipient, country, gross, stub_fee)
         canvas.showPage()
         return
     if label_format == "label_printer":
@@ -608,5 +609,5 @@ def draw_label(
         sheet.receipt(
             x, created, track, sender, country, gross if p.gross else "", fee, p.recipient
         )
-    sheet.stub(date, time[:5], track, sender, p.recipient, country, gross if p.gross else "", fee)
+    sheet.stub(date, time[:5], track, sender, p.recipient, country, gross if p.gross else "", stub_fee)
     canvas.showPage()

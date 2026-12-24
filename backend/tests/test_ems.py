@@ -759,7 +759,7 @@ def test_form_receipts_barcodes_and_preview(parcel, track, label_format, size):
 
 @pytest.mark.parametrize("service,track", [("31", "EG000000019KR"), ("32", "UP000000019KR")])
 @pytest.mark.parametrize("paper,copies", [("a4", 4), ("small_label", 4), ("label_printer", 1)])
-def test_postage_free_label_blanks_main_field_and_keeps_slip_captions(parcel, service, track, paper, copies):
+def test_postage_free_label_blanks_main_field_and_keeps_both_slip_amounts(parcel, service, track, paper, copies):
     sender, p = parcel
     p.service = service
     receipt = {"tracking": track, "fee": "44000", "prcpaymethcd": "12"}
@@ -779,12 +779,14 @@ def test_postage_free_label_blanks_main_field_and_keeps_slip_captions(parcel, se
     if paper == "label_printer":
         assert hidden == [s for s in original if s != "Postage   44,000 원"]
     else:
-        # Only the main cell is cleared completely, not the two slip headings or stub.
         index = original.index("Postage")
         assert original[index:index+3] == ["Postage", "우편요금", "44,000 원"]
         expected = original[:index] + original[index+3:]
-        assert hidden == [s for s in expected if s not in ("44,000 원", "44000 원")]
+        # The stub follows both receipts. Only its amount remains hidden.
+        del expected[max(i for i, value in enumerate(expected) if value in ("44,000 원", "44000 원"))]
+        assert hidden == expected
         assert hidden.count("우편요금") == 2 and hidden.count("Postage") == 1
+        assert [hidden[i+1] for i, value in enumerate(hidden) if value == "우편요금"] == ["44,000 원"] * 2
 
 
 def test_small_label_perforations_and_legacy_snapshot(parcel):

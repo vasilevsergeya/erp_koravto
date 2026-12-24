@@ -129,12 +129,13 @@ const states: Record<string, string> = {
 };
 type IssueMode = Config["mode"];
 type Request = { mode: IssueMode; previous?: Doc };
-type LabelFormat = "a4" | "label_printer" | "small_label";
+type LabelFormat = "small_label" | "a4" | "label_printer";
+const defaultLabelFormat: LabelFormat = "small_label";
 
 export const postageFreeTitle = "AWB EMS без доставки";
 export const postageTitle = "AWB EMS с доставкой";
 
-export function emsLabelUrl(id: string, hidePostage?: boolean, format: LabelFormat = "a4") {
+export function emsLabelUrl(id: string, hidePostage?: boolean, format: LabelFormat = defaultLabelFormat) {
   const params = new URLSearchParams({ label_only: "true" });
   if (format !== "a4") params.set("label_format", format);
   if (hidePostage !== undefined) params.set("hide_postage", String(hidePostage));
@@ -147,11 +148,11 @@ function LabelFormatPicker({ value, onChange }: {
 }) {
   return (
     <Radio.Group label="Формат квитанции" value={value}
-      onChange={(v) => onChange(v === "label_printer" || v === "small_label" ? v : "a4")}>
+      onChange={(v) => onChange(v === "label_printer" || v === "a4" ? v : defaultLabelFormat)}>
       <Group mt={8} gap="md">
+        <Radio value="small_label" label="EMS Small Label" />
         <Radio value="a4" label="A4" />
         <Radio value="label_printer" label="Label Printer · 4 × 6″" />
-        <Radio value="small_label" label="EMS Small Label" />
       </Group>
       {value === "label_printer" && (
         <Text size="xs" mt={6}>
@@ -188,7 +189,7 @@ function ShippingDialog({ request, invoice, selectedService, close, submit }: {
   const needsConsent = !!previous || mismatch;
   const shipping = useInvoiceShipping(invoice.invoice_totals, invoice.amountMode, invoice.parcel.items);
   const [accepted, setAccepted] = useState(false);
-  const [format, setFormat] = useState<LabelFormat>("a4");
+  const [format, setFormat] = useState<LabelFormat>(defaultLabelFormat);
   const source = previous?.options ?? invoice.parcel;
   const number = invoice.number;
   const [manualService, setService] = useState(source?.service ?? "31");
@@ -323,7 +324,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
     void queries.invalidateQueries({ queryKey: ["onec-orders"] });
   };
   const [request, setRequest] = useState<Request>();
-  const [labelFormat, setLabelFormat] = useState<LabelFormat>("a4");
+  const [labelFormat, setLabelFormat] = useState<LabelFormat>(defaultLabelFormat);
   const [cfg, setCfg] = useState<Config>(),
     [configOpen, setConfigOpen] = useState(false),
     [secrets, setSecrets] = useState<Record<string, string>>({});
@@ -380,7 +381,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
   };
   useEffect(() => {
     let mounted = true;
-    setLabelFormat("a4");
+    setLabelFormat(defaultLabelFormat);
     setStale(false);
     setBusy(true);
     const report = (e: Error) => {
@@ -402,7 +403,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
     };
   }, [invoiceId, historyOnly]);
   const open = async (id: string) => {
-    setLabelFormat("a4");
+    setLabelFormat(defaultLabelFormat);
     view.setExpanded(undefined);
     setInvoice(undefined);
     setDocs([]);
@@ -695,7 +696,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
                 setMatches(undefined);
                 setQuery("");
                 setInvoice(undefined);
-                setLabelFormat("a4");
+                setLabelFormat(defaultLabelFormat);
                 await recent();
               })
             }

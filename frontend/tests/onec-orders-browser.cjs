@@ -437,13 +437,14 @@ async function run() {
       }
       await page.setViewportSize(desktop);
     };
-    const checkHistory = async carrier => {
+    const checkHistory = async (carrier, inspect) => {
       const docs = page.locator(".ems-doc:visible");
       const toggle = page.getByRole("button", {name: /^Документы · /});
       assert.equal(await docs.count(), 0, carrier + " history should start collapsed");
       await toggle.click();
       await docs.first().waitFor();
       assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+      if (inspect) await inspect();
       await toggle.click();
       assert.equal(await docs.count(), 0, carrier + " history should close");
     };
@@ -967,16 +968,22 @@ async function run() {
     assert.equal(await radio("EMS Premium").count(), 0);
     const printer = "Label Printer · 4 × 6″";
     const smallLabel = "EMS Small Label";
-    assert.ok(await radio("A4").isChecked());
-    await radio(smallLabel).check();
+    const checkFormats = async (scope, selected = smallLabel) => {
+      assert.ok(await scope.getByRole("radio", {name: selected, exact: true}).isChecked());
+      const formats = scope.getByRole("radio", {name: /^(EMS Small Label|A4|Label Printer)/});
+      assert.deepEqual(await formats.evaluateAll(inputs => inputs.map(input => input.value)),
+        ["small_label", "a4", "label_printer"]);
+    };
+    await checkFormats(dialog);
     await dialog.getByText(/Длинный бланк с перфорацией/).waitFor();
+    await radio("A4").check();
     assert.equal(await exportFlag.isChecked(), false);
     await dialog.getByText(/Вы оформляете EMS\./).waitFor();
     assert.ok(await button("Зарегистрировать в Korea Post").isEnabled());
     await dialog.getByText("Отмена").click();
     assert.equal(submissions.length, 0);
     await register.click();
-    assert.ok(await radio("A4").isChecked());
+    await checkFormats(dialog);
     await radio(printer).check();
     const shipping = dialog.getByRole("checkbox", {name: "Включать доставку в инвойс"});
     assert.ok(!await shipping.isChecked());
@@ -994,17 +1001,17 @@ async function run() {
     const labels = page.locator(".ems-panel");
     const pdfLink = name => labels.getByRole("link", {name, exact: true});
     const labelUrl = "/api/ems/documents/first/pdf?label_only=true";
+    const smallLabelUrl = labelUrl + "&label_format=small_label";
     const invoiceUrlEms = "/api/ems/documents/first/invoice.pdf";
     const freeTitle = "AWB EMS без доставки";
     const paidTitle = "AWB EMS с доставкой";
-    assert.ok(await labels.getByRole("radio", {name: printer}).isChecked());
+    await checkFormats(labels, printer);
     assert.equal(await pdfLink(freeTitle).count(), 0);
     assert.equal(await pdfLink(paidTitle).getAttribute("href"),
       labelUrl + "&label_format=label_printer");
     assert.equal(await pdfLink("Инвойс").getAttribute("href"), invoiceUrlEms);
     await labels.getByRole("radio", {name: smallLabel, exact:true}).check();
-    assert.equal(await pdfLink(paidTitle).getAttribute("href"),
-      labelUrl + "&label_format=small_label");
+    assert.equal(await pdfLink(paidTitle).getAttribute("href"), smallLabelUrl);
     assert.equal(await pdfLink("Инвойс").getAttribute("href"), invoiceUrlEms);
     await labels.getByRole("radio", {name: "A4", exact: true}).check();
     assert.equal(await pdfLink(paidTitle).getAttribute("href"), labelUrl);
@@ -1029,7 +1036,10 @@ async function run() {
     await button("К заказу").click();
     await openService("EMS Premium");
     await page.getByText(/В 1С указан перевозчик «FedEx». Вы оформляете EMS Premium/).waitFor();
-    await checkHistory("EMS");
+    await checkHistory("EMS", async () => {
+      await checkFormats(labels);
+      assert.equal(await pdfLink(paidTitle).getAttribute("href"), smallLabelUrl);
+    });
     await button("Перевыпустить квитанцию EMS Premium").waitFor();
     await qty(1).fill("3");
     await price(1).fill("13.00");
@@ -1040,6 +1050,8 @@ async function run() {
     await page.getByText(/Поправка −0.01 USD/).waitFor();
     await replace.click();
     await dialog.getByText("Перевыпустить квитанцию с новым треком?").waitFor();
+    await checkFormats(dialog);
+    await radio("A4").check();
     assert.equal(await dialog.locator(".delivery-badge").innerText(), "В пути");
     await dialog.getByText(/Вы оформляете EMS Premium/).waitFor();
     assert.equal(await radio("EMS").count(), 0);
@@ -1052,6 +1064,7 @@ async function run() {
     await dialog.getByText("Отмена").click();
     assert.equal(submissions.length, 2); // initial application and sync
     await replace.click();
+    await checkFormats(dialog);
     assert.ok(await issueAgain.isDisabled());
     await accept.check();
     assert.ok(!await shipping.isChecked());
@@ -1071,11 +1084,14 @@ async function run() {
     assert.equal(submissions[2].parcel.export_number, "");
     assert.ok(submissions[2].confirm_reissue && submissions[2].reissue_of === "first");
     const newLabel = "/api/ems/documents/second/pdf?label_only=true";
+    const newSmallLabel = newLabel + "&label_format=small_label";
     const newInvoice = "/api/ems/documents/second/invoice.pdf";
+    await checkFormats(labels);
     assert.equal(await pdfLink(paidTitle).count(), 2);
     assert.equal(await pdfLink(freeTitle).count(), 1);
-    assert.equal(await pdfLink(freeTitle).getAttribute("href"), newLabel + "&hide_postage=true");
-    assert.equal(await pdfLink(paidTitle).first().getAttribute("href"), newLabel + "&hide_postage=false");
+    assert.equal(await pdfLink(freeTitle).getAttribute("href"), newSmallLabel + "&hide_postage=true");
+    assert.equal(await pdfLink(paidTitle).first().getAttribute("href"), newSmallLabel + "&hide_postage=false");
+    assert.equal(await pdfLink(paidTitle).last().getAttribute("href"), smallLabelUrl);
     assert.equal(await pdfLink("Инвойс").count(), 2);
     assert.equal(await pdfLink("Инвойс").first().getAttribute("href"), newInvoice);
     await labels.getByRole("radio", {name: printer}).check();
@@ -1083,11 +1099,10 @@ async function run() {
     assert.equal(await pdfLink(paidTitle).first().getAttribute("href"), newLabel + "&label_format=label_printer&hide_postage=false");
     assert.equal(await pdfLink(paidTitle).last().getAttribute("href"),
       labelUrl + "&label_format=label_printer");
-    await labels.getByRole("radio", {name: smallLabel, exact:true}).check();
-    assert.equal(await pdfLink(freeTitle).getAttribute("href"), newLabel + "&label_format=small_label&hide_postage=true");
-    assert.equal(await pdfLink(paidTitle).first().getAttribute("href"), newLabel + "&label_format=small_label&hide_postage=false");
-    assert.equal(await pdfLink(paidTitle).last().getAttribute("href"),
-      labelUrl + "&label_format=small_label");
+    await labels.getByRole("radio", {name: "A4", exact: true}).check();
+    assert.equal(await pdfLink(freeTitle).getAttribute("href"), newLabel + "&hide_postage=true");
+    assert.equal(await pdfLink(paidTitle).first().getAttribute("href"), newLabel + "&hide_postage=false");
+    assert.equal(await pdfLink(paidTitle).last().getAttribute("href"), labelUrl);
     assert.equal(await pdfLink("Инвойс").first().getAttribute("href"), newInvoice);
     assert.equal(submissions.length, 3);
     assert.equal(await text("Трек в 1С").count(), 1);
@@ -1116,8 +1131,8 @@ async function run() {
     assert.equal(await receipts.locator(".delivery-badge").innerText(), "Ждём статус");
     assert.deepEqual(await receipts.first().locator(".oc-receipt-files a").allInnerTexts(),
       [freeTitle, paidTitle, "Инвойс"]);
-    await checkFiles(0, [newLabel + "&hide_postage=true", newLabel + "&hide_postage=false", newInvoice]);
-    await downloadFile(0, newLabel + "&hide_postage=true");
+    await checkFiles(0, [newSmallLabel + "&hide_postage=true", newSmallLabel + "&hide_postage=false", newInvoice]);
+    await downloadFile(0, newSmallLabel + "&hide_postage=true");
     await downloadFile(0, newInvoice);
     await checkNoSyncRows();
     assert.equal(await toggleReceipts.getAttribute("aria-expanded"), "false");
@@ -1126,7 +1141,7 @@ async function run() {
     assert.deepEqual(await tracks(), ["EG000000002KR", "EG000000001KR", "100000000002", "100000000001"]);
     assert.match(await receipts.nth(1).innerText(), /\$30\.00[\s\S]*40\s000 ₩/);
     assert.deepEqual(await receipts.nth(1).locator(".oc-receipt-files a").allInnerTexts(), [paidTitle, "Инвойс"]);
-    await checkFiles(1, [labelUrl, invoiceUrlEms]);
+    await checkFiles(1, [smallLabelUrl, invoiceUrlEms]);
     await checkFiles(2, ["/api/fedex/documents/fed-2/label.pdf", "/api/fedex/documents/fed-2/invoice.pdf"]);
     if (process.env.PREVIEW_DIR) {
       await page.locator(".oc-receipts").screenshot({path: path.join(process.env.PREVIEW_DIR, "receipts.png")});
@@ -1165,6 +1180,9 @@ async function run() {
     assert.ok(!(await page.locator(".oc-detail").innerText()).includes(external));
     await button("Документы EMS").click();
     await pdfLink("Инвойс").first().waitFor();
+    await checkFormats(labels);
+    assert.equal(await pdfLink(freeTitle).getAttribute("href"), newSmallLabel + "&hide_postage=true");
+    assert.equal(await pdfLink(paidTitle).first().getAttribute("href"), newSmallLabel + "&hide_postage=false");
     assert.equal(await replace.count(), 0);
     await button("К заказу").click();
     await openService("EMS");
