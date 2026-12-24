@@ -10,7 +10,7 @@ import { api, type Conversation } from "./api";
 import { ChannelLink } from "./CustomerMarks";
 import type { DialogOrder } from "./OneCCustomerDetails";
 import { Fedex, type FedexPackaging } from "./Fedex";
-import { Ems } from "./Ems";
+import { Ems, emsLabelUrl, postageFreeTitle } from "./Ems";
 import { usd } from "./ShippingFields";
 import type { ShipmentOrder } from "./ShipmentForm";
 import { TrackingNumber, type Delivery } from "./TrackingNumber";
@@ -113,6 +113,7 @@ type ShippingReceipt = {
   delivery: Delivery;
   archived: "" | "cancelled" | "replaced";
   has_invoice: boolean;
+  has_postage_free_label?: boolean;
   fees: Record<string, string>;
   customs?: {
     total_cents: number;
@@ -382,7 +383,11 @@ function ShippingReceipts({ receipts, open }: {
         </div>
         <DeclaredGoods doc={doc} carrier={name} />
         <div className="oc-receipt-files">
-          <a download href={base + (fedex ? "/label.pdf" : "/pdf?label_only=true")}
+          {!fedex && doc.has_postage_free_label && <a className="oc-postage-free" download
+            href={emsLabelUrl(doc.id, true)} title={postageFreeTitle + " · A4 · " + doc.tracking}>
+            <Download size={13} aria-hidden />{postageFreeTitle}
+          </a>}
+          <a download href={fedex ? base + "/label.pdf" : emsLabelUrl(doc.id, doc.has_postage_free_label ? false : undefined)}
             title={(fedex ? "Скачать квитанцию PDF" : "Скачать бланк A4 в PDF") + " · " + doc.tracking}>
             <Download size={13} aria-hidden />Квитанция
           </a>
@@ -505,7 +510,8 @@ function OrderDetails({ order: o, source }: { order: Detail; source: ShipmentOrd
             <dt>Вес, кг</dt><dd>{measure(o.weight_kg)}</dd>
             {o.fedex_packaging ? <>
               <dt>Упаковка FedEx</dt><dd>{o.fedex_packaging.name} · из 1С
-                <small>Внутренние размеры по справочнику FedEx · {o.fedex_packaging.sizes}</small></dd>
+                {o.fedex_packaging.sizes &&
+                  <small>Внутренние размеры по справочнику FedEx · {o.fedex_packaging.sizes}</small>}</dd>
             </> : <>
               <dt>Д × Ш × В, см</dt><dd>{[o.length, o.width, o.height].map(measure).join(" × ")}</dd>
             </>}

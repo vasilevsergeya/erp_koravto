@@ -141,8 +141,14 @@ class Issue(Input):
         return "DDP" if self.duties == "DDP" else "DAP"
 
 
-def street_lines(value):
-    return textwrap.wrap(value, width=35, break_long_words=False, break_on_hyphens=False)
+def street_lines(value: str) -> list[str]:
+    """Keep 1C and manually entered breaks. Wrap long lines without dropping text."""
+    lines = [" ".join(line.split()) for line in value.split("\n") if line.strip()]
+    wrapped = [part for line in lines for part in textwrap.wrap(line, width=35, break_on_hyphens=False)]
+    if len(wrapped) > 3 and len(lines) <= 3:
+        # A long 1C field can overflow even though the entire address still fits.
+        wrapped = textwrap.wrap(" ".join(lines), width=35, break_on_hyphens=False)
+    return wrapped
 
 
 def errors(p: Parcel, sender: Sender, *, packaging: FedexPackaging | None = None):
@@ -150,9 +156,11 @@ def errors(p: Parcel, sender: Sender, *, packaging: FedexPackaging | None = None
     if p.country not in countries_by_alpha2 or p.country == "KR":
         problems.append("Проверьте страну международной доставки.")
     for title, a in (("Отправитель", sender), ("Получатель", p.recipient)):
-        for field, value, size in (("имя", a.name, 70), ("город", a.city, 35), ("адрес", a.street, 107)):
+        for field, value, size in (("имя", a.name, 70), ("город", a.city, 35)):
             check(problems, value, title + " · " + field, size, r"[ -~]+")
-        if len(street_lines(a.street)) > 3 or any(len(s) > 35 for s in street_lines(a.street)):
+        if not a.street or not re.fullmatch(r"[ -~\r\n]+", a.street):
+            problems.append(title + " · укажите адрес латиницей")
+        elif len(street_lines(a.street)) > 3:
             problems.append(title + " · сократите адрес до трёх строк по 35 знаков")
         if not re.fullmatch(r"[0-9]{6,15}", re.sub(r"[ +().-]", "", a.phone)):
             problems.append(title + " · телефон")
@@ -176,7 +184,7 @@ def party(a, country):
         address["stateOrProvinceCode"] = a.region.upper()
     elif a.region and country not in ("KR", "US", "CA", "AU") and a.region.lower() != a.city.lower():
         address["streetLines"] = street_lines(a.street + ", " + a.region)
-        if len(address["streetLines"]) > 3 or any(len(s) > 35 for s in address["streetLines"]):
+        if len(address["streetLines"]) > 3:
             raise ValueError("Сократите адрес или укажите короткий код региона.")
     contact = {"personName": a.name, "phoneNumber": re.sub(r"\D", "", a.phone)}
     if a.email:

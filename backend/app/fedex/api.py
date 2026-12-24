@@ -19,7 +19,7 @@ from app.ems.api import DEMO, bucket, exporter, order_reference, signature
 from app.ems.customs import customs_snapshot
 from app.ems.documents import render
 from app.fedex.model import FedexDocument as Doc
-from app.fedex.packaging import standard_packaging
+from app.fedex.packaging import UNSUPPORTED, standard_packaging
 from app.fedex.shipment import (
     SERVICES,
     SHIPMENT_PURPOSES,
@@ -33,6 +33,7 @@ from app.fedex.shipment import (
     shipment,
     shipment_charge,
     shipment_ids,
+    street_lines,
     with_part_numbers,
 )
 from app.fedex.tracking import sync
@@ -69,13 +70,22 @@ def source(db, ident):
             product_ids.append(None)
     if inv.closed or inv.returns:
         blocked.append("Накладная закрыта или есть возвраты. Проверьте заказ в 1С.")
+    packaging = standard_packaging(inv.fedex_package_type)
+    if packaging == UNSUPPORTED:
+        blocked.append("Проверьте тип упаковки FedEx в 1С.")
+    if packaging:
+        # Only the FedEx form and its revision ignore the 1C measurements.
+        p = p.model_copy(update=dict(length=0, width=0, height=0))
     result = dict(number=inv.number, channel=inv.channel, carrier=inv.carrier,
                   invoice_number=invoice_no, invoice_date=day.isoformat(), product_ids=product_ids,
                   carrier_mismatch=invoices.carrier_mismatch(inv.carrier, fedex=True),
                   current_tracking=inv.tracking.strip(), sender=sender, blocked=blocked,
                   parcel=p.model_dump(include=set(Package.model_fields)))
+    # Older 1C extensions only return the merged recipient.street. Keep EMS untouched.
+    street = "\n".join(inv.fedex_street_lines).strip() or p.recipient.street
+    result["parcel"]["recipient"]["street"] = "\n".join(street_lines(street))
     result["invoice_totals"] = valuation.invoice_totals(inv, amounts, p)
-    if packaging := standard_packaging(inv.fedex_package_type, p.length, p.width, p.height):
+    if packaging:
         result["packaging"] = packaging
     result["shipment_purposes"] = SHIPMENT_PURPOSES
     if amounts:
@@ -167,14 +177,17 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     edited = invoices.check_lines(p, original, body.customs)
     shipping_cents = valuation.checked_shipping(info, body.amount_mode, p) if body.include_shipping else None
     sender = info["sender"]
-    # A complete manual measurement overrides the catalog. A partial one
-    # must pass the same checks as any other custom package.
-    packaging = None if p.length or p.width or p.height else info.get("packaging")
+    packaging = info.get("packaging")
+    if packaging:
+        # An older form may still submit dimensions. Never let it switch the package.
+        p = p.model_copy(update=dict(length=0, width=0, height=0))
     problems = info["blocked"] + errors(p, sender, packaging=packaging)
     if body.incoterms == "DAP" and not p.recipient.email:
         problems.append("Для DAP укажите email получателя для оплаты пошлин.")
     if problems:
         raise HTTPException(422, " · ".join(problems[:15]))
+    # Keep manual invoice lines and the saved address consistent with the final edits.
+    p.recipient.street = "\n".join(street_lines(p.recipient.street))
     # Validate the original name and part separately before adding the suffix.
     p = with_part_numbers(p)
     doc_id = uid()

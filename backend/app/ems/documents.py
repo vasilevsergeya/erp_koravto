@@ -41,6 +41,7 @@ def render(
     *,
     label_only: bool = False,
     label_format: LabelFormat = "a4",
+    hide_postage: bool = False,
     fedex_terms: str = "",
     fedex_packaging: str = "",
     fedex_purpose: str = "",
@@ -159,8 +160,8 @@ def render(
         label(x + 5, y + 42, a.name, 11, True, INK, 258)
         street = a.street
         for n in range(3):
-            part = street[:70]
-            if len(street) > 70 and " " in part and len(street) < 160 and n == 0:
+            part = street.partition("\n")[0][:70] if fedex_terms else street[:70]
+            if "\n" not in street and len(street) > 70 and " " in part and len(street) < 160 and n == 0:
                 part = part.rsplit(" ", 1)[0]
             if part:
                 label(x + 5, y + 54 + 10 * n, part, 8.5, False, INK, 258)
@@ -307,6 +308,10 @@ def render(
             p.total, next(iter(origins)) if len(origins) == 1 else "",
         )
     if not fedex_terms:
+        # Omit the amount from the waybill and all detachable slips without
+        # changing the carrier receipt used for the original PDF and accounting.
+        if hide_postage:
+            receipt = receipt | {"fee": ""}
         draw_label(c, p, sender, reference, stamp, receipt, destination, postpaid, production,
                    legacy=legacy, link_invoice=not label_only, label_format=label_format,
                    invoice_number=invoice_number)

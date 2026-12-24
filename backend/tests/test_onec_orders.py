@@ -310,6 +310,7 @@ def test_order_tracking_by_uuid_and_storage_failure(client, tracking_session):
             db.add(EmsDocument(invoice_id=order["id"], mode=mode, state=state,
                 fingerprint=str(i), snapshot="unused",
                 receipt={"tracking": track, "prcpaymethcd": pay, "onec_sync": "pending",
+                         "has_postage_free_label": True,
                          "fee": "40000", "usd_per_krw": "0.00075"}))
         db.add(EmsDocument(invoice_id=a["id"], mode="production", state="ready",
             fingerprint="old", snapshot="unused", receipt={"tracking": "EG000000005KR",
@@ -339,6 +340,7 @@ def test_order_tracking_by_uuid_and_storage_failure(client, tracking_session):
         d = client.get(url + "/" + a["id"]).json()
         assert d["tracking"] == d["ems_tracking"] == "EG000000001KR"
         current, previous = d["shipping_receipts"]
+        assert current["has_postage_free_label"] and not previous["has_postage_free_label"]
         assert current["fees"] == {"KRW": "40000", "USD": "30.00"}
         assert current["carrier"] == "ems" and current["delivery"]["status"] == "delivered"
         assert current["tracking"] == d["latest_tracking"] and not current["archived"]
@@ -524,9 +526,14 @@ def test_quote_with_standard_1c_packaging(client, code):
         parcel = provider.call_args.args[1]
         assert parcel["fedex_package_type"] == expected and "cm" not in parcel
         order["length"] = 20
-        assert client.post(path).json()["missing"] == ["ширина, см", "высота, см"]
-        assert provider.call_count == 1
+        assert not client.post(path).json()["missing"]
+        parcel = provider.call_args.args[1]
+        assert parcel["fedex_package_type"] == expected and "cm" not in parcel
         order.update(width=15, height=10)
+        assert client.post(path).json()["order"]["fedex_packaging"]["code"] == expected
+        parcel = provider.call_args.args[1]
+        assert parcel["cm"] == ["20", "15", "10"] and parcel["fedex_package_type"] == expected
+        order["fedex_package_type"] = "YOUR_PACKAGING"
         assert client.post(path).json()["order"]["fedex_packaging"] is None
         parcel = provider.call_args.args[1]
         assert parcel["cm"] == ["20", "15", "10"] and "fedex_package_type" not in parcel

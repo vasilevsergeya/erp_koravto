@@ -12,6 +12,11 @@ from bs4 import BeautifulSoup
 POST = "https://ems.epost.go.kr/"
 KST = timezone(timedelta(hours=9))
 pool = ThreadPoolExecutor(max_workers=9, thread_name_prefix="order-rate")
+FEDEX_PACKAGING = {
+    "FEDEX_ENVELOPE", "FEDEX_BOX", "FEDEX_SMALL_BOX", "FEDEX_MEDIUM_BOX",
+    "FEDEX_LARGE_BOX", "FEDEX_EXTRA_LARGE_BOX", "FEDEX_10KG_BOX", "FEDEX_25KG_BOX",
+    "FEDEX_PAK", "FEDEX_TUBE",
+}
 
 
 def issue(name, error):
@@ -152,13 +157,14 @@ def fedex(parcel, cfg, partner):
     packaging = parcel.get("fedex_package_type", "YOUR_PACKAGING")
     weight = {"units": "KG", "value": float(parcel["kg"])}
     package = {"groupPackageCount": 1, "weight": weight}
+    # The same parcel may carry measured sides for the parallel Korea Post quotes.
     if packaging == "YOUR_PACKAGING":
         sides = [int(Decimal(n).to_integral_value(rounding=ROUND_CEILING)) for n in parcel["cm"]]
         if len(sides) != 3 or min(sides) <= 0:
             return issue("FedEx", "Укажите три размера посылки в 1С.")
         package["dimensions"] = dict(units="CM", length=sides[0], width=sides[1], height=sides[2])
-    elif packaging not in {"FEDEX_BOX", "FEDEX_PAK", "FEDEX_TUBE"} or "cm" in parcel:
-        return issue("FedEx", "Проверьте тип упаковки и размеры в 1С.")
+    elif packaging not in FEDEX_PACKAGING:
+        return issue("FedEx", "Проверьте тип упаковки FedEx в 1С.")
     shipment = {
         "shipper": {"address": origin}, "recipient": {"address": to},
         "shipDateStamp": datetime.now(KST).date().isoformat(),

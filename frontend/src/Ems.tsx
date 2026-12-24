@@ -109,6 +109,7 @@ type Doc = PostalFee & {
   rejected_hs?: string | null;
   rejected_lines?: {index: number; part: string}[];
   printable: boolean;
+  has_postage_free_label?: boolean;
   issues?: string[];
 };
 const endpoint = "/api/ems";
@@ -134,6 +135,15 @@ const labelButtons = {
   small_label: "Бланк · EMS Small Label",
 };
 type LabelFormat = keyof typeof labelButtons;
+
+export const postageFreeTitle = "Квитанция без ст-ти доставки";
+
+export function emsLabelUrl(id: string, hidePostage?: boolean, format: LabelFormat = "a4") {
+  const params = new URLSearchParams({ label_only: "true" });
+  if (format !== "a4") params.set("label_format", format);
+  if (hidePostage !== undefined) params.set("hide_postage", String(hidePostage));
+  return endpoint + "/documents/" + id + "/pdf?" + params;
+}
 
 function LabelFormatPicker({ value, onChange }: {
   value: LabelFormat;
@@ -772,15 +782,19 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
                 </Badge>
                 {d.printable && (
                   <>
+                    {d.has_postage_free_label && (
+                      <Button size="xs" component="a" target="_blank" rel="noopener noreferrer"
+                        href={emsLabelUrl(d.id, true, labelFormat)}>
+                        {postageFreeTitle}
+                      </Button>
+                    )}
                     <Button
                       size="xs"
+                      variant={d.has_postage_free_label ? "light" : "filled"}
                       component="a"
                       target="_blank"
                       rel="noopener noreferrer"
-                      href={
-                        endpoint + "/documents/" + d.id + "/pdf?label_only=true" +
-                        (labelFormat === "a4" ? "" : "&label_format=" + labelFormat)
-                      }
+                      href={emsLabelUrl(d.id, d.has_postage_free_label ? false : undefined, labelFormat)}
                     >
                       {labelButtons[labelFormat]}
                     </Button>

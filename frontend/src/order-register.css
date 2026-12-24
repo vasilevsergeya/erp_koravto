@@ -157,6 +157,7 @@
 .oc-receipt-more { margin-left: auto; padding: 0 6px; border-radius: 5px; color: #435b70; }
 .oc-receipt-more:hover { background: #e2eeed; }
 .oc-receipt-files { gap: 4px 14px; }
+.oc-receipt-files .oc-postage-free { flex-basis: 100%; font-weight: 700; }
 .oc-declaration {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
   gap: 3px 8px; padding: 6px 0; border: 0; border-block: 1px solid #d5e5e3;

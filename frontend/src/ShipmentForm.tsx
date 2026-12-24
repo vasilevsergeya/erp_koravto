@@ -80,10 +80,10 @@ type ShipmentInvoice = {
   sender: Sender & { registration: string }; demo?: boolean; invoice_date?: string;
 };
 
-export function ShipmentForm({ invoice, parcel, update, countryEditable, addressNote, packaging,
+export function ShipmentForm({ invoice, parcel, update, countryEditable, addressNote, packaging, fedex,
   children, actions, pendingCurrency, tracking, sync }: {
   invoice: ShipmentInvoice; parcel: ShipmentParcel; update: (patch: Partial<ShipmentParcel>) => void;
-  countryEditable?: boolean; addressNote?: ReactNode; packaging?: ReactNode;
+  countryEditable?: boolean; addressNote?: ReactNode; packaging?: ReactNode; fedex?: boolean;
   children: ReactNode; actions: ReactNode; pendingCurrency: boolean; tracking?: ReactNode; sync?: string;
 }) {
   const form = useRef<HTMLDivElement>(null);
@@ -113,7 +113,7 @@ export function ShipmentForm({ invoice, parcel, update, countryEditable, address
       <section>
         <h3><MapPin size={16} />Получатель</h3>
         <div className="shipment-address">
-          <AddressFields value={parcel.recipient} regionLabel="Регион (Province code)"
+          <AddressFields fedex={fedex} value={parcel.recipient} regionLabel="Регион (Province code)"
             change={recipient => update({ recipient })} />
           <TextInput label="Налоговый номер" size="xs" value={parcel.tax_id}
             onChange={e => update({ tax_id: e.currentTarget.value })} />
@@ -129,7 +129,7 @@ export function ShipmentForm({ invoice, parcel, update, countryEditable, address
             value={parcel.country} onChange={e => update({ country: e.currentTarget.value.toUpperCase() })} />
           <TextInput label={invoice.demo ? "Общий вес, г" : "Общий вес из 1С, г"} size="xs"
             value={parcel.gross || ""} readOnly />
-          {([["length", "Длина"], ["width", "Ширина"], ["height", "Высота"]] as const).map(([key, title]) =>
+          {!packaging && ([["length", "Длина"], ["width", "Ширина"], ["height", "Высота"]] as const).map(([key, title]) =>
             <TextInput key={key} type="number" min={1} size="xs" label={title + ", см"} value={parcel[key] || ""}
               onChange={e => update({ [key]: Number(e.currentTarget.value) })} />)}
         </div>

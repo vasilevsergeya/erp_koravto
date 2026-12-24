@@ -539,17 +539,26 @@ def test_api_duplicate_storage_and_auth():
         with patch.object(s3, "get_object", side_effect=AssertionError):
             label = client.get(base + "/pdf?label_only=true")
             assert label.status_code == 200 and label.content.count(b"/Type /Page\n") == 1
-            assert "EMS-LABEL-TEST" in label.headers["Content-Disposition"]
+            assert "EMS-LABEL-NO-POSTAGE-TEST" in label.headers["Content-Disposition"]
             small = client.get(base + "/pdf?label_only=true&label_format=label_printer")
             assert small.status_code == 200 and small.content.count(b"/Type /Page\n") == 1
-            assert "EMS-LABEL-PRINTER-TEST" in small.headers["Content-Disposition"]
+            assert "EMS-LABEL-PRINTER-NO-POSTAGE-TEST" in small.headers["Content-Disposition"]
             strip = client.get(base + "/pdf?label_only=true&label_format=small_label")
             assert strip.status_code == 200 and strip.content.count(b"/Type /Page\n") == 1
-            assert "EMS-SMALL-LABEL-TEST" in strip.headers["Content-Disposition"]
+            assert "EMS-SMALL-LABEL-NO-POSTAGE-TEST" in strip.headers["Content-Disposition"]
             assert strip.headers["Cache-Control"] == "private, no-store"
             assert client.get(base + "/pdf?label_format=small_label").status_code == 422
             assert client.get(base + "/pdf?label_only=true&label_format=unknown").status_code == 422
             assert client.get(base + "/pdf?label_format=label_printer").status_code == 422
+            assert client.get(base + "/pdf?hide_postage=true").status_code == 422
+            # A pre-upgrade receipt still has only its original label and invoice.
+            with session.begin() as db:
+                db.get(EmsDocument, row["id"]).receipt = {}
+            assert not client.get("/api/ems/documents").json()[0]["has_postage_free_label"]
+            for fmt in ("a4", "label_printer", "small_label"):
+                path = base + "/pdf?label_only=true&label_format=" + fmt
+                assert "NO-POSTAGE" not in client.get(path).headers["Content-Disposition"]
+                assert client.get(path + "&hide_postage=true").status_code == 404
             assert len(s3.items) == 1
         dev.assert_not_called()
         user.role = "admin"
@@ -703,6 +712,30 @@ def test_form_receipts_barcodes_and_preview(parcel, track, label_format, size):
     else:
         barcode.assert_not_called()
         assert "PREVIEW" in strings and "44,000 원" not in strings
+
+
+@pytest.mark.parametrize("service,track", [("31", "EG000000019KR"), ("32", "UP000000019KR")])
+@pytest.mark.parametrize("paper,copies", [("a4", 4), ("small_label", 4), ("label_printer", 1)])
+def test_postage_free_label_only_omits_fee_on_every_slip(parcel, service, track, paper, copies):
+    sender, p = parcel
+    p.service = service
+    receipt = {"tracking": track, "fee": "44000", "prcpaymethcd": "12"}
+
+    def printed(**options):
+        with patch("reportlab.pdfgen.canvas.Canvas.drawString", autospec=True) as draw:
+            pdf = render(p, sender, "DEMO", "2026-01-01 11:52", receipt, production=True,
+                         label_only=True, label_format=paper, **options)
+        assert pdf.count(b"/Type /Page\n") == 1
+        return [call.args[3] for call in draw.call_args_list]
+
+    hidden = printed(hide_postage=True)
+    original = printed()
+    assert receipt["fee"] == "44000"
+    assert hidden.count(track) == copies and "Postage" in hidden and "CN23" in hidden
+    assert sum("44000" in s.replace(",", "") for s in original) == copies
+    # 4×6 prints the fee inline. The A4 stub prints it without a separator.
+    assert hidden == [s.removesuffix("   44,000 원") for s in original
+                      if s not in ("44,000 원", "44000 원")]
 
 
 def test_small_label_perforations_and_legacy_snapshot(parcel):
@@ -973,6 +1006,16 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         base = "/api/ems/documents/" + issued["id"]
         assert client.post(base + "/save").json()["state"] == "ready"
         assert list(s3.items) == ["pdf_ems/production/" + issued["id"] + ".pdf"]
+        assert issued["has_postage_free_label"]
+        with patch.object(api, "render_record", wraps=api.render_record) as renderer:
+            for fmt in ("a4", "label_printer", "small_label"):
+                path = base + "/pdf?label_only=true&label_format=" + fmt
+                for param, hidden in (("", True), ("&hide_postage=true", True), ("&hide_postage=false", False)):
+                    label = client.get(path + param)
+                    assert label.status_code == 200 and label.content.startswith(b"%PDF-")
+                    assert ("NO-POSTAGE" in label.headers["Content-Disposition"]) == hidden
+                    assert renderer.call_args.kwargs == dict(label_only=True, label_format=fmt, hide_postage=hidden)
+        assert client.get(base + "/pdf").content == next(iter(s3.items.values()))
         for query in ("", "?label_only=true", "?label_only=true&label_format=label_printer",
                       "?label_only=true&label_format=small_label"):
             pdf = client.get(base + "/pdf" + query)

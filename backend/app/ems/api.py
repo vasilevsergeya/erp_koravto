@@ -146,6 +146,7 @@ def describe(record, db=None):
         "error": record.error,
         "rejected_hs": rejected_hs(record),
         "printable": record.state in ("saving", "ready"),
+        "has_postage_free_label": record.receipt.get("has_postage_free_label") is True,
     }
 
 
@@ -354,7 +355,8 @@ def saved_parcel(data):
     return Parcel.model_validate(values)
 
 
-def render_record(record, *, label_only: bool = False, label_format: LabelFormat = "a4"):
+def render_record(record, *, label_only: bool = False, label_format: LabelFormat = "a4",
+                  hide_postage: bool = False):
     data = decrypt(record.snapshot, record.id)
     # The international label uses Latin text. Prefer the sales order when the
     # internal invoice prefix cannot be printed, keeping both IDs in the snapshot.
@@ -374,6 +376,7 @@ def render_record(record, *, label_only: bool = False, label_format: LabelFormat
         record.receipt,
         label_only=label_only,
         label_format=label_format,
+        hide_postage=hide_postage,
         invoice_number=data.get("invoice_number", ""),
         invoice_date=data["stamp"] if "invoice_number" in data else stamp,
         shipping_cents=data.get("shipping_cents"),
@@ -525,7 +528,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             invoice_id=str(ident),
             fingerprint=fp,
             mode=body.mode,
-            receipt=link,
+            receipt=link if register else {"has_postage_free_label": True},
             snapshot=encrypt(data, record_id),
             state="requesting" if register else "saving",
         )
@@ -594,7 +597,8 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
                 previous = db.get(EmsDocument, previous_id, populate_existing=True, with_for_update=True)
                 previous.receipt = {**previous.receipt, "replaced_by": record_id}
             receipt = {**receipt, **link, "onec_sync": "pending", "usd_per_krw": fx}
-        record.receipt = receipt
+        # Mark new issues only. Reprints, retries and old documents keep their own options.
+        record.receipt = {**receipt, "has_postage_free_label": True}
         record.state = "saving"
         db.commit()
         if production:
@@ -672,7 +676,7 @@ def regenerate(
         fingerprint=signature(["regenerate", str(ident), new_id]),
         mode="preview",
         snapshot=encrypt(data, new_id),
-        receipt={},
+        receipt={"has_postage_free_label": True},
         state="saving",
     )
     db.add(record)
@@ -695,18 +699,24 @@ def retry_storage(ident: UUID, db: DB, user=Depends(writer)):
 @router.get("/documents/{ident}/pdf")
 def pdf(
     ident: UUID, db: DB, user=Depends(writer), label_only: bool = False,
-    label_format: LabelFormat = "a4",
+    label_format: LabelFormat = "a4", hide_postage: bool | None = None,
 ):
-    if label_format != "a4" and not label_only:
+    if (label_format != "a4" or hide_postage) and not label_only:
         raise HTTPException(422, "Для выбранного формата откройте отдельный бланк EMS.")
     record = db.get(EmsDocument, str(ident))
     if not record or record.state not in ("ready", "saving"):
         raise HTTPException(404, "Документ недоступен.")
+    available = record.receipt.get("has_postage_free_label") is True
+    if hide_postage and not available:
+        raise HTTPException(404, "Квитанция без стоимости доставки недоступна для этого выпуска.")
+    if hide_postage is None:
+        hide_postage = label_only and available
     db.add(AuditEvent(user_id=user.id, action="ems.open_pdf", target=record.id))
     db.commit()
     if label_only:
         # Keep archived PDFs immutable. Even old snapshots can use the current form.
-        content = render_record(record, label_only=True, label_format=label_format)
+        content = render_record(record, label_only=True, label_format=label_format,
+                                hide_postage=hide_postage)
     elif record.state == "ready":
         try:
             if record.storage_key != storage_key(record):
@@ -724,6 +734,8 @@ def pdf(
         content = render_record(record)
     prefixes = {"a4": "LABEL-", "label_printer": "LABEL-PRINTER-", "small_label": "SMALL-LABEL-"}
     form = prefixes[label_format] if label_only else ""
+    if hide_postage:
+        form += "NO-POSTAGE-"
     mark = "" if record.mode == "production" else "TEST-"
     return Response(
         content,

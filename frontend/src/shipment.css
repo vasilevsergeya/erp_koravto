@@ -108,7 +108,6 @@
   background: #edf5fb;
   margin-bottom: 8px;
 }
-.shipment-packaging[role="alert"] { background: #fff4e6; }
 .shipment-valuation .mantine-InputWrapper-label { font-weight: 600; font-size: 13px; }
 .shipment-choices {
   display: grid;

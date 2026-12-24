@@ -161,6 +161,7 @@ class ShippingReceipt(BaseModel):
     delivery: dict | None = None
     archived: Literal["", "cancelled", "replaced"] = ""
     has_invoice: bool
+    has_postage_free_label: bool = False
     fees: dict[str, str] = Field(default_factory=dict)
     customs: Declaration | None = None
 
@@ -195,7 +196,7 @@ class Detail(Summary):
     @computed_field
     @property
     def fedex_packaging(self) -> FedexPackaging | None:
-        return standard_packaging(self.fedex_package_type, self.length, self.width, self.height)
+        return standard_packaging(self.fedex_package_type)
 
 
 def receipt_data(snapshot: str, document_id: str) -> dict:
@@ -323,6 +324,7 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
             details[invoice_id].shipping_receipts.append(ShippingReceipt(
                 id=document_id, carrier="ems", created=created_at, tracking=track,
                 archived="replaced" if replaced else "", has_invoice=True,
+                has_postage_free_label=receipt.get("has_postage_free_label") is True,
                 fees=prices, customs=declaration(receipt_data(snapshot_values[0], document_id), ems=True),
             ))
         if replaced or order.ems_tracking:
@@ -610,13 +612,17 @@ def delivery(order_id: UUID, db: DB) -> DeliveryEstimate:
         "postal": recipient.postal.strip(),
         "region": recipient.region.strip(),
         "kg": str(order.weight_kg),
-        **({"fedex_package_type": packaging.code} if packaging else {"cm": [str(d) for d in dimensions]}),
         "quantity": int(quantity) if all(
             item.qty > 0 and item.qty == int(item.qty) for item in order.items
         ) else 0,
         "value": str(value) if all(item.amount >= 0 for item in order.items) else "0",
         "currency": currency,
     }
+    if packaging:
+        parcel["fedex_package_type"] = packaging.code
+    # Korea Post still needs actual dimensions even when FedEx uses its own package.
+    if all(d > 0 for d in dimensions):
+        parcel["cm"] = [str(d) for d in dimensions]
     try:
         dispatch = datetime.now(timezone(timedelta(hours=9))).date()
         rates = provider("order-rates", parcel)

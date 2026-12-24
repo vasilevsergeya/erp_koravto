@@ -121,7 +121,11 @@ class OrderRates(unittest.TestCase):
         self.assertEqual(shipment["requestedPackageLineItems"][0]["dimensions"],
                          dict(length=20, width=15, height=10, units="CM"))
 
-        for code in ("FEDEX_BOX", "FEDEX_PAK", "FEDEX_TUBE"):
+        for code in (
+            "FEDEX_BOX", "FEDEX_PAK", "FEDEX_TUBE", "FEDEX_ENVELOPE", "FEDEX_SMALL_BOX",
+            "FEDEX_MEDIUM_BOX", "FEDEX_LARGE_BOX", "FEDEX_EXTRA_LARGE_BOX",
+            "FEDEX_10KG_BOX", "FEDEX_25KG_BOX",
+        ):
             post.reset_mock()
             parcel = dict(PARCEL, fedex_package_type=code)
             del parcel["cm"]
@@ -136,3 +140,22 @@ class OrderRates(unittest.TestCase):
             package, = standard["requestedPackageLineItems"]
             self.assertNotIn("dimensions", package)
             self.assertEqual(package["weight"], {"units": "KG", "value": 1.25})
+
+            # The 1C dimensions in the shared quote must reach both EMS jobs only.
+            post.reset_mock()
+            measured = dict(PARCEL, fedex_package_type=code)
+            with patch.object(rates, "ems", return_value=[]) as ems:
+                options = rates.estimate(measured, dict(CFG, shipping=cfg))
+                self.assertEqual(ems.call_count, 2)
+                ems.assert_any_call(measured, False)
+                ems.assert_any_call(measured, True)
+            self.assertEqual(options, rows)
+            post.assert_called_once()
+            fedex = post.call_args.kwargs["json"]["requestedShipment"]
+            self.assertEqual(fedex["packagingType"], code)
+            self.assertEqual(fedex["requestedPackageLineItems"], [package])
+
+        post.reset_mock()
+        unknown = dict(PARCEL, fedex_package_type="UNSUPPORTED")
+        self.assertIn("тип упаковки", rates.fedex(unknown, cfg, CFG["partner"])[0]["error"])
+        post.assert_not_called()

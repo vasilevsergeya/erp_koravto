@@ -69,6 +69,7 @@ class Invoice(Input):
     country: str
     weight_kg: Decimal | None = None
     fedex_package_type: str = ""
+    fedex_street_lines: list[str] = Field(default_factory=list, max_length=3)
     length: int = 0
     width: int = 0
     height: int = 0

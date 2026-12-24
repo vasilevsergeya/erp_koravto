@@ -19,7 +19,6 @@ type Parcel = {
   length: number; width: number; height: number; gross: number;
 };
 export type FedexPackaging = { code: string; name: string; sizes: string };
-const hasMeasurements = (p: Parcel) => !!(p.length || p.width || p.height);
 type Order = {
   packaging?: FedexPackaging;
   invoice_number: string; invoice_date: string;
@@ -86,8 +85,7 @@ function Confirm({ order, parcel, service, previous, close, issue, amountMode }:
       <Text size="sm">Тариф · <b>{order.services[service]}</b></Text>
       <Text size="sm">Заказ {order.channel || order.number} · {parcel.recipient.name} · {countryText(parcel.country)}
         <br />1 место · {parcel.gross} г · {parcel.items.length} поз. · Customs value <b>{usd(parcel.items.reduce((v, i) => v + i.cents, 0))}</b>
-        {order.packaging && <><br />Упаковка · {hasMeasurements(parcel)
-          ? `Своя, ${parcel.length} × ${parcel.width} × ${parcel.height} см` : order.packaging.name}</>}
+        {order.packaging && <><br />Упаковка · {order.packaging.name}</>}
       </Text>
       <Text size="sm">Инвойс <b>{order.invoice_number}</b> · {order.invoice_date} (Корея)
         {duties && <> · Incoterms <b>{duties}</b></>}
@@ -168,7 +166,6 @@ export function Fedex({ id, service, back, source }: {
   const serviceName = o && service ? o.services[service] : undefined;
   const edits = revision === o?.revision ? changes : undefined;
   const p = edits?.parcel ?? o?.parcel;
-  const partial = !!(o?.packaging && p && hasMeasurements(p) && !(p.length && p.width && p.height));
   const busy = action.isPending || order.isFetching || history.isFetching || source.refreshing;
   const update = (patch: Partial<Parcel>, amountMode = edits?.amountMode, target = patch.items ? undefined : edits?.target) => {
     if (!o || !p) return;
@@ -230,7 +227,7 @@ export function Fedex({ id, service, back, source }: {
     {waiting && <Alert color="orange" mt="sm">До сверки с FedEx новый выпуск заблокирован.</Alert>}
     {o && !serviceName && <Alert color="orange" mt="sm">Выбранный тариф FedEx недоступен. Вернитесь к заказу и повторите расчёт.</Alert>}
     {o && p && service && serviceName && <fieldset disabled={busy}>
-      <ShipmentForm invoice={o} parcel={p} pendingCurrency={!!o.valuation && !edits?.amountMode}
+      <ShipmentForm fedex invoice={o} parcel={p} pendingCurrency={!!o.valuation && !edits?.amountMode}
         tracking={previous?.tracking && <TrackingNumber value={previous.tracking} delivery={previous.delivery} />}
         sync={previous?.onec_sync}
         update={patch => {
@@ -246,16 +243,14 @@ export function Fedex({ id, service, back, source }: {
           <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
           {p.country === "GB" && " · Contains Royal Mail data © Royal Mail copyright and database right 2022."}
         </small>}
-        packaging={o.packaging && <div className="shipment-packaging" role={partial ? "alert" : "note"}>
+        packaging={o.packaging && <div className="shipment-packaging" role="note">
           <b>{o.packaging.name} · из 1С</b>
-          <span>Внутренние размеры по справочнику FedEx · {o.packaging.sizes}</span>
-          <span>{partial ? "Заполните все три размера своей упаковки или очистите поля для " + o.packaging.name + "."
-            : hasMeasurements(p) ? "В FedEx передадим вашу упаковку с указанными размерами."
-              : "Размеры нужны только для своей упаковки."}</span>
+          {o.packaging.sizes && <span>Внутренние размеры по справочнику FedEx · {o.packaging.sizes}</span>}
+          <span>Для фирменной упаковки FedEx использует тип и вес. Размеры из 1С не передаются.</span>
         </div>}
         actions={
           <Button color="teal.8" leftSection={<PackageCheck size={16} />}
-            disabled={busy || !!source.error || partial || !history.isSuccess || !order.isSuccess || waiting || !!o.blocked.length ||
+            disabled={busy || !!source.error || !history.isSuccess || !order.isSuccess || waiting || !!o.blocked.length ||
               (!!o.valuation && !edits?.amountMode) || customsPending(p.items, edits?.target) ||
               previous?.state === "saving" || previous?.onec_sync === "pending" || checkGoods(p.items, p.gross).itemsBlocked}
             onClick={() => setConfirm(true)}>
