@@ -19,6 +19,7 @@ from app.services.delivery import FINAL, LABELS, ShipmentStatus
 from app.services.delivery_types import DeliveryEvent
 
 log = logging.getLogger("crm")
+CREATED_INTERVAL = timedelta(minutes=15)
 INTERVAL = timedelta(hours=2)
 LEASE = timedelta(minutes=10)
 
@@ -154,7 +155,7 @@ def record(db, check: Check, event: DeliveryEvent | None, at: datetime, *, faile
         row.checked_at, row.failures = at, 0
         row.status = event.status if event else "created"
         row.event_at = event.event_at if event else None
-        delay = INTERVAL
+        delay = CREATED_INTERVAL if row.status == "created" else INTERVAL
     if check.archived and row.status in ("pending", "created"):
         delay = timedelta(days=1)
     row.next_check = None if row.status in FINAL else at + delay

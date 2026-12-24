@@ -115,6 +115,57 @@ def test_only_issued_numbers_and_reissues(sessions, monkeypatch):
         assert db.get(FedexDocument, rows[FEDEX].document_id).onec_sync == "pending"
 
 
+@pytest.mark.parametrize(
+    ("carrier", "make_doc", "initial"),
+    [
+        ("ems", ems, None),
+        ("ems", lambda: ems("UP000000222KR"), DeliveryEvent("created")),
+        ("fedex", fedex, DeliveryEvent("created")),
+        ("fedex", fedex, None),
+    ],
+)
+def test_poll_interval_follows_delivery_status(sessions, carrier, make_doc, initial):
+    with sessions.begin() as db:
+        db.add(make_doc())
+    with sessions() as db:
+        at = START
+        for event, delay in (
+            (initial, timedelta(minutes=15)),
+            (DeliveryEvent("created"), timedelta(minutes=15)),
+            (DeliveryEvent("accepted"), timedelta(hours=2)),
+            (DeliveryEvent("in_transit"), timedelta(hours=2)),
+        ):
+            (check,) = poll.claim(db, carrier, at)
+            poll.record(db, check, event, at)
+            db.commit()
+            at += delay
+            assert not poll.claim(db, carrier, at - timedelta(seconds=1))
+        (check,) = poll.claim(db, carrier, at)
+        poll.record(db, check, DeliveryEvent("delivered"), at)
+        db.commit()
+        assert not poll.claim(db, carrier, at + timedelta(days=30))
+
+
+def test_created_retries_back_off_until_success(sessions):
+    with sessions.begin() as db:
+        db.add(fedex())
+    with sessions() as db:
+        (check,) = poll.claim(db, "fedex", START)
+        poll.record(db, check, None, START)
+        db.commit()
+        at = START + timedelta(minutes=15)
+        for minutes in (15, 30, 60, 120, 120):
+            (check,) = poll.claim(db, "fedex", at)
+            poll.record(db, check, None, at, failed=True)
+            db.commit()
+            at += timedelta(minutes=minutes)
+            assert not poll.claim(db, "fedex", at - timedelta(seconds=1))
+        (check,) = poll.claim(db, "fedex", at)
+        poll.record(db, check, DeliveryEvent("created"), at)
+        db.commit()
+        assert poll.claim(db, "fedex", at + timedelta(minutes=15))
+
+
 def test_recovery_stale_lease_and_terminal(sessions):
     with sessions.begin() as db:
         db.add(ems())
