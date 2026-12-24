@@ -1,11 +1,11 @@
-"""Read-only shipment tracking for confirmed ERP documents, including earlier issues."""
+"""Track confirmed shipments, skipping replaced labels without movement."""
 
 import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from app.core.db import SessionLocal
@@ -22,6 +22,7 @@ log = logging.getLogger("crm")
 CREATED_INTERVAL = timedelta(minutes=15)
 INTERVAL = timedelta(hours=2)
 LEASE = timedelta(minutes=10)
+NO_MOVEMENT = ("pending", "created")
 
 
 @dataclass(frozen=True)
@@ -29,7 +30,6 @@ class Check:
     document_id: str
     tracking: str
     issued: datetime
-    archived: bool
     lease: datetime
 
 
@@ -38,13 +38,14 @@ def claim(db, carrier: str, at: datetime) -> list[Check]:
     if carrier == "ems":
         ems = EmsDocument
         number = ems.receipt["tracking"].as_string()
+        replaced = ems.receipt["replaced_by"].as_string().is_not(None)
+        document_id = ems.id
         stmt = (
             select(
                 ems.id,
                 ems.invoice_id,
                 number,
                 ems.created_at,
-                ems.receipt["replaced_by"].as_string().is_not(None),
             )
             .outerjoin(ShipmentStatus, ShipmentStatus.document_id == ems.id)
             .where(
@@ -58,13 +59,14 @@ def claim(db, carrier: str, at: datetime) -> list[Check]:
     elif carrier == "fedex":
         fedex = FedexDocument
         # A local cancellation on reissue does not cancel the shipment at FedEx.
+        replaced = fedex.state == "cancelled"
+        document_id = fedex.id
         stmt = (
             select(
                 fedex.id,
                 fedex.invoice_id,
                 fedex.tracking,
                 fedex.created_at,
-                fedex.state == "cancelled",
             )
             .outerjoin(ShipmentStatus, ShipmentStatus.document_id == fedex.id)
             .where(
@@ -75,8 +77,23 @@ def claim(db, carrier: str, at: datetime) -> list[Check]:
         limit, created = 30, fedex.created_at
     else:
         raise ValueError("Unknown carrier")
+    # Retire existing deadlines even when the replacement predates this release.
+    # Keep the last known status and the original document in history.
+    db.execute(
+        update(ShipmentStatus)
+        .where(
+            ShipmentStatus.document_id == document_id,
+            replaced,
+            ShipmentStatus.status.in_(NO_MOVEMENT),
+            ShipmentStatus.next_check.is_not(None),
+        )
+        .values(next_check=None)
+    )
     rows = db.execute(
         stmt.where(
+            # A missing outer-joined status also fails NOT IN. Never send an
+            # untracked old number to a carrier, even for an initial lookup.
+            or_(~replaced, ShipmentStatus.status.not_in(NO_MOVEMENT)),
             or_(
                 ShipmentStatus.document_id.is_(None),
                 ShipmentStatus.next_check <= at,
@@ -89,6 +106,7 @@ def claim(db, carrier: str, at: datetime) -> list[Check]:
         .limit(limit)
     ).all()
     if not rows:
+        db.commit()
         return []
     lease = at + LEASE
     # Claim in one short transaction even if two API instances overlap. A slower
@@ -98,7 +116,7 @@ def claim(db, carrier: str, at: datetime) -> list[Check]:
         .values(
             [
                 dict(document_id=ident, invoice_id=invoice, tracking=track, next_check=lease)
-                for ident, invoice, track, _, _ in rows
+                for ident, invoice, track, _ in rows
             ]
         )
         .on_conflict_do_update(
@@ -111,8 +129,8 @@ def claim(db, carrier: str, at: datetime) -> list[Check]:
     claimed = set(db.scalars(upsert))
     db.commit()
     return [
-        Check(ident, track, issued, archived, lease)
-        for ident, _, track, issued, archived in rows
+        Check(ident, track, issued, lease)
+        for ident, _, track, issued in rows
         if ident in claimed
     ]
 
@@ -156,8 +174,6 @@ def record(db, check: Check, event: DeliveryEvent | None, at: datetime, *, faile
         row.status = event.status if event else "created"
         row.event_at = event.event_at if event else None
         delay = CREATED_INTERVAL if row.status == "created" else INTERVAL
-    if check.archived and row.status in ("pending", "created"):
-        delay = timedelta(days=1)
     row.next_check = None if row.status in FINAL else at + delay
 
 

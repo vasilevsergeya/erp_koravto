@@ -94,25 +94,55 @@ def test_only_issued_numbers_and_reissues(sessions, monkeypatch):
                 fedex("333333333333", "rejected"),
             ]
         )
-    post = Mock(side_effect=lambda n: None if n == old else DeliveryEvent("in_transit"))
+    post = Mock(return_value=DeliveryEvent("in_transit"))
     express = Mock(return_value={FEDEX: DeliveryEvent("delivered")})
     monkeypatch.setattr(poll, "fetch_ems", post)
     monkeypatch.setattr(poll, "fetch_fedex", express)
     for carrier in ("ems", "fedex", "ems", "fedex"):
         poll.poll(carrier)
-    assert sorted(call.args[0] for call in post.call_args_list) == [EMS, old]
-    assert express.call_count == 1
-    assert sorted(express.call_args.args[0]) == ["111111111111", FEDEX]
+    post.assert_called_once_with(EMS)
+    express.assert_called_once_with([FEDEX])
     with sessions() as db:
         rows = {r.tracking: r for r in db.scalars(select(ShipmentStatus))}
-        assert len(rows) == 4
+        assert set(rows) == {EMS, FEDEX}
         assert rows[FEDEX].next_check is None
-        assert rows["111111111111"].failures == 1
-        assert rows[old].status == "created"
-        assert rows[old].next_check == (START + timedelta(days=1)).replace(tzinfo=None)
         assert rows[EMS].status == "in_transit"
         assert rows[EMS].next_check == (START + poll.INTERVAL).replace(tzinfo=None)
         assert db.get(FedexDocument, rows[FEDEX].document_id).onec_sync == "pending"
+
+
+@pytest.mark.parametrize("carrier", ["ems", "fedex"])
+@pytest.mark.parametrize("status", ["pending", "created", "accepted", "in_transit"])
+def test_replaced_labels_only_track_existing_movement(sessions, monkeypatch, carrier, status):
+    old = ems(replaced_by="next") if carrier == "ems" else fedex(state="cancelled")
+    number = EMS if carrier == "ems" else FEDEX
+    with sessions.begin() as db:
+        db.add(old)
+        db.flush()
+        db.add(ShipmentStatus(
+            document_id=old.id, invoice_id=INVOICE, tracking=number, status=status,
+            next_check=START + timedelta(days=1), failures=2 if status == "pending" else 0,
+            event_at=START if status == "created" else None,
+        ))
+    event = DeliveryEvent("in_transit")
+    post = Mock(return_value=event)
+    express = Mock(return_value={number: event})
+    monkeypatch.setattr(poll, "fetch_ems", post)
+    monkeypatch.setattr(poll, "fetch_fedex", express)
+    poll.poll(carrier)
+    with sessions() as db:
+        row = db.get(ShipmentStatus, old.id)
+        assert row.status == status
+        assert (row.next_check is None) == (status in ("pending", "created"))
+    monkeypatch.setattr(poll, "now", lambda: START + timedelta(days=2))
+    poll.poll(carrier)
+    if status in ("pending", "created"):
+        post.assert_not_called()
+        express.assert_not_called()
+    elif carrier == "ems":
+        post.assert_called_once_with(number)
+    else:
+        express.assert_called_once_with([number])
 
 
 @pytest.mark.parametrize(

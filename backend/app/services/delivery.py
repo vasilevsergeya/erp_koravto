@@ -36,8 +36,8 @@ class ShipmentStatus(Base):
     event_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     failures: Mapped[int] = mapped_column(default=0)
-    # A null deadline means a confirmed terminal event. In-flight requests use
-    # a short lease here, so a process restart never loses a pending lookup.
+    # A null deadline stops polling after a final event or replacement without
+    # movement. In-flight requests use a short lease to survive restarts.
     next_check: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
