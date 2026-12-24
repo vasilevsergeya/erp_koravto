@@ -17,8 +17,10 @@ log = logging.getLogger("crm")
 def eligible_total(accounts, manual):
     if not accounts:
         return None
-    orders = {}
+    rows = []
     known_numbers = set()
+    years: dict[str, set[str]] = {}
+    invoices_by_id = {}
     for owner, account in accounts.items():
         # Older 1C responses expose the same non-cancelled orders as numbers only.
         details = account.get("orders")
@@ -32,10 +34,38 @@ def eligible_total(accounts, manual):
                 type(order.get(key, False)) is bool for key in ("cancelled", "fully_returned")
             ):
                 return None
-            known_numbers.add(number)
-            key = order.get("order_id") or (owner, number)
-            orders[key] = not (order.get("cancelled", False) or order.get("fully_returned", False))
-    return sum(orders.values()) + len({n.strip() for n in manual if n.strip()} - known_numbers)
+            invoice = (order.get("number_1c") or "").strip().casefold()
+            year = (order.get("date") or "")[:4]
+            order_id = (order.get("order_id") or "").strip()
+            known_numbers.add(number.casefold())
+            if invoice:
+                known_numbers.add(invoice)
+                if year:
+                    years.setdefault(invoice, set()).add(year)
+                if order_id and (year or order_id not in invoices_by_id):
+                    invoices_by_id[order_id] = (invoice, year)
+            rows.append((owner, number, order_id, invoice, year, order))
+
+    orders: dict[tuple, bool] = {}
+    key: tuple
+    for owner, number, order_id, invoice, year, order in rows:
+        # A phone and an email can identify the same invoice without a shared account ID.
+        if order_id in invoices_by_id:
+            invoice, year = invoices_by_id[order_id]
+        if invoice:
+            # 1C restarts numbering annually. Older snapshots may lack the date.
+            if not year and len(years.get(invoice, ())) == 1:
+                year = next(iter(years[invoice]))
+            key = ("invoice", invoice, year)
+        elif order_id:
+            key = ("id", order_id)
+        else:
+            key = ("legacy", owner, number)
+        # A stale duplicate must not bring a cancelled or fully returned order back.
+        eligible = not (order.get("cancelled", False) or order.get("fully_returned", False))
+        orders[key] = orders.get(key, True) and eligible
+    manual_numbers = {n.strip().casefold() for n in manual if n.strip()}
+    return sum(orders.values()) + len(manual_numbers - known_numbers)
 
 
 def recalculate(db, customer_id):
@@ -45,18 +75,30 @@ def recalculate(db, customer_id):
     if not profile or profile.merged_into_id:
         return
     settings, fingerprint = connection_settings(db)
-    accounts = {}
-    manual = set(profile.order_numbers)
-    # The most recently checked snapshot wins across dialogs of a shared counterparty.
-    for c in db.scalars(
+    conversations = db.scalars(
         select(Conversation)
         .where(Conversation.customer_id == customer_id)
         .order_by(Conversation.onec_checked_at.asc().nullsfirst(), Conversation.id)
-    ):
+    )
+    links = db.scalars(
+        select(CustomerOneCLink).where(
+            CustomerOneCLink.customer_id == customer_id, CustomerOneCLink.config == fingerprint
+        )
+    )
+    profile.order_count = (
+        count_from_snapshots(profile, conversations, links, fingerprint) if all(settings) else None
+    )
+    profile.order_config = fingerprint
+
+
+def count_from_snapshots(profile, conversations, links, fingerprint):
+    """Use confirmed snapshots for one profile, ordered from oldest to newest."""
+    accounts = {}
+    manual = set(profile.order_numbers)
+    for c in conversations:
         manual.update(c.order_numbers)
         if (
-            not all(settings)
-            or c.onec_config != fingerprint
+            c.onec_config != fingerprint
             or not c.onec_checked_at
             or len(c.onec_clients) != 1
             or c.onec_phone != lookup_phone(c)
@@ -66,21 +108,14 @@ def recalculate(db, customer_id):
         key = account.get("counterparty_id") or (lookup_phone(c), 0)
         accounts[key] = account
     incomplete = False
-    for link in db.scalars(
-        select(CustomerOneCLink).where(
-            CustomerOneCLink.customer_id == customer_id, CustomerOneCLink.config == fingerprint
-        )
-    ):
+    for link in links:
         if link.excluded:
             accounts.pop(link.account_id, None)
         elif link.snapshot and link.account_id not in accounts:
             accounts[link.account_id] = link.snapshot
         elif not link.snapshot and link.account_id not in accounts:
             incomplete = True
-    profile.order_count = (
-        eligible_total(accounts, manual) if all(settings) and not incomplete else None
-    )
-    profile.order_config = fingerprint
+    return None if incomplete else eligible_total(accounts, manual)
 
 
 async def refresh_link():
