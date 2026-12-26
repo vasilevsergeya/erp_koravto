@@ -1,5 +1,5 @@
 import asyncio
-from collections import Counter, defaultdict
+from collections import Counter
 from dataclasses import replace
 import tempfile
 from pathlib import Path
@@ -64,37 +64,41 @@ class RecordingClient(MobisClient):
             self.active.remove(proxy)
 
 
-class ParallelPagesTests(unittest.IsolatedAsyncioTestCase):
+class StorePagesTests(unittest.IsolatedAsyncioTestCase):
     def assert_released(self, client):
         self.assertFalse(client.active)
         self.assertFalse(any(s.busy for s in client.pool.states))
 
-    async def test_all_pages_ordered_even_when_responses_finish_out_of_order(self):
+    async def test_all_pages_requested_in_order_on_one_proxy(self):
         c = RecordingClient()
         result = await c.get_brand_stores('877112K000', 'KIA')
         self.assertEqual([s.name for s in result], [f'K-{p}' for p in range(1, 11)])
-        self.assertEqual(Counter(p for p, _, _ in c.seen), Counter(range(1, 11)))
-        self.assertEqual(c.peak, 3)
-        self.assertNotEqual([p for p, _ in c.finished], list(range(1, 11)))
+        self.assertEqual([p for p, _, _ in c.seen], list(range(1, 11)))
+        self.assertEqual({proxy for _, _, proxy in c.seen}, {c.settings.proxies[0]})
+        self.assertEqual(c.peak, 1)
+        self.assertEqual([p for p, _ in c.finished], list(range(1, 11)))
         self.assert_released(c)
 
-    async def test_both_brands_have_independent_three_page_windows(self):
+    async def test_both_brands_share_the_same_proxy_for_all_pages(self):
         c = RecordingClient()
         result = await c.get_stores('877112K000')
         for brand, code in [('HYUNDAI', 'H'), ('KIA', 'K')]:
             self.assertEqual([s.name for s in result[brand]], [f'{code}-{p}' for p in range(1, 11)])
-            self.assertEqual(c.peak_by_brand[code], 3)
-        self.assertEqual(c.peak, 5)  # Reserve capacity for a possible failure on every page.
+            self.assertEqual(c.peak_by_brand[code], 1)
+        self.assertEqual({proxy for _, _, proxy in c.seen}, {c.settings.proxies[0]})
+        self.assertEqual(c.peak, 1)
         self.assert_released(c)
 
     async def test_shared_pool_bounds_multiple_simultaneous_api_calls(self):
         c = RecordingClient(settings(proxies=tuple(f'http://p{i}:80' for i in range(4))), last=5)
-        results = await asyncio.gather(*(c.get_stores(str(i)) for i in range(3)))
-        self.assertEqual(c.peak, 4)
+        results = await asyncio.gather(*(c.get_stores(f'877112K00{i}') for i in range(3)))
+        self.assertEqual(c.peak, 3)
+        self.assertEqual(Counter(proxy for _, _, proxy in c.seen),
+                         {proxy: 10 for proxy in c.settings.proxies[:3]})
         self.assertTrue(all(len(r[b]) == 5 for r in results for b in r))
         self.assert_released(c)
 
-    async def test_failed_page_retries_with_another_proxy(self):
+    async def test_failed_page_retries_on_the_original_proxy(self):
         class Retry(RecordingClient):
             failed = False
             async def response(self, page, brand, proxy):
@@ -106,25 +110,23 @@ class ParallelPagesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(await c.get_brand_stores('877112K000', 'KIA')), 5)
         proxies = [proxy for page, _, proxy in c.seen if page == 3]
         self.assertEqual(len(proxies), 2)
-        self.assertNotEqual(proxies[0], proxies[1])
+        self.assertEqual(proxies[0], proxies[1])
+        self.assertEqual({proxy for _, _, proxy in c.seen}, {c.settings.proxies[0]})
         self.assert_released(c)
 
-    async def test_page_failure_cancels_siblings_and_never_returns_partial_list(self):
+    async def test_page_failure_stops_requests_and_never_returns_partial_list(self):
         class Failure(RecordingClient):
             async def response(self, page, brand, proxy):
                 if page == 1:
                     return html(page, brand, self.last)
-                if page == 2:
-                    while len(self.active) < 3:
-                        await asyncio.sleep(0)
-                    raise MobisClientError('unavailable')
-                await asyncio.Event().wait()
+                raise MobisClientError('unavailable')
         c = Failure(settings(request_attempts=1))
         with self.assertRaises(MobisUnavailableError):
             await asyncio.wait_for(c.get_brand_stores('877112K000', 'KIA'), 1)
+        self.assertEqual([p for p, _, _ in c.seen], [1, 2])
         self.assert_released(c)
 
-    async def test_empty_page_stops_in_order_and_ignores_later_speculative_error(self):
+    async def test_empty_page_stops_without_speculative_requests(self):
         class Empty(RecordingClient):
             async def response(self, page, brand, proxy):
                 if page == 2:
@@ -136,7 +138,7 @@ class ParallelPagesTests(unittest.IsolatedAsyncioTestCase):
         c = Empty(settings(request_attempts=1))
         result = await c.get_brand_stores('877112K000', 'KIA')
         self.assertEqual([s.name for s in result], ['K-1'])
-        self.assertLessEqual(max(p for p, _, _ in c.seen), 4)
+        self.assertEqual([p for p, _, _ in c.seen], [1, 2])
         self.assert_released(c)
 
     async def test_first_page_empty_does_not_request_other_pages(self):
@@ -157,10 +159,15 @@ class ParallelPagesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(await c.get_brand_stores('877112K000', 'KIA')), 4)
         self.assertEqual(sorted(p for p, _, _ in c.seen), [1, 2, 3, 4])
 
-    async def test_concurrency_one_keeps_sequential_mode(self):
-        c = RecordingClient(settings(store_page_concurrency=1), last=5)
+    async def test_legacy_config_cannot_reenable_parallel_pages(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'config.ini'
+            path.write_text('[mobis]\nstore_page_concurrency=3\n')
+            config = replace(load_settings(path), proxies=settings().proxies, proxy_min_interval_seconds=0)
+        c = RecordingClient(config, last=5)
         self.assertEqual(len(await c.get_brand_stores('877112K000', 'KIA')), 5)
         self.assertEqual(c.peak, 1)
+        self.assertEqual({proxy for _, _, proxy in c.seen}, {c.settings.proxies[0]})
 
     async def test_caller_cancellation_releases_all_proxies(self):
         started = asyncio.Event()
@@ -168,8 +175,7 @@ class ParallelPagesTests(unittest.IsolatedAsyncioTestCase):
             async def response(self, page, brand, proxy):
                 if page == 1:
                     return html(page, brand, self.last)
-                if len(self.active) == 3:
-                    started.set()
+                started.set()
                 await asyncio.Event().wait()
         c = Blocked()
         task = asyncio.create_task(c.get_brand_stores('877112K000', 'KIA'))
@@ -189,16 +195,6 @@ class ParallelPagesTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(MobisUnavailableError):
             await c.get_brand_stores('877112K000', 'KIA')
         self.assert_released(c)
-
-    def test_config_defaults_and_sequential_override(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / 'config.ini'
-            self.assertEqual(load_settings(path).store_page_concurrency, 3)
-            path.write_text('[mobis]\nstore_page_concurrency=1\n')
-            self.assertEqual(load_settings(path).store_page_concurrency, 1)
-            path.write_text('[mobis]\nstore_page_concurrency=0\n')
-            self.assertEqual(load_settings(path).store_page_concurrency, 1)
-
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

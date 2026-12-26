@@ -15,10 +15,12 @@ def _settings(*, request_attempts: int = 2, proxies: tuple[str, ...] = ("http://
         request_attempts=request_attempts,
         max_store_pages=10,
         proxies=proxies,
+        proxy_min_interval_seconds=0,
+        proxy_cooldown_seconds=0,
     )
 
 
-def test_price_retry_uses_next_proxy_after_expired_session() -> None:
+def test_price_retry_keeps_part_proxy_after_expired_session() -> None:
     class StubClient(MobisClient):
         def __init__(self) -> None:
             super().__init__(_settings())
@@ -45,7 +47,7 @@ def test_price_retry_uses_next_proxy_after_expired_session() -> None:
 
     assert parsed is not None
     assert parsed.price == "272800"
-    assert client.seen_proxies == ["http://proxy-a:8080", "http://proxy-b:8080"]
+    assert client.seen_proxies == ["http://proxy-a:8080"] * 2
 
 
 def test_collection_raises_after_all_network_attempts_fail() -> None:

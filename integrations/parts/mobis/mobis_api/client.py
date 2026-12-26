@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from urllib.parse import urlsplit
 import time
 from dataclasses import dataclass, field
@@ -32,7 +33,7 @@ class MobisUnavailableError(MobisClientError):
 
 
 class FailureBudget:
-    """Reserve outstanding attempts too so parallel brands/pages cannot overshoot."""
+    """Reserve outstanding attempts so the two brands cannot overshoot."""
     def __init__(self):
         self.remaining = 5
         self.pending = 0
@@ -76,11 +77,22 @@ class ProxyState:
     completed: int = 0
     last_http: float = 0.0
     disabled: str = ""
+    denied_until: float = 0.0
+    generation: int = 0
+    queue: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     latency_seconds: float | None = None
 
 
+@dataclass
+class PartRoute:
+    state: ProxyState
+    generation: int
+    expires_at: float
+    users: int = 0
+
+
 class ProxyPool:
-    """One active operation per proxy; fair rotation across all API requests."""
+    """Round-robin by part. Only one operation may use a proxy at a time."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -88,34 +100,70 @@ class ProxyPool:
         self.states = [ProxyState(i, proxy) for i, proxy in enumerate(proxies)]
         self.cursor = 0
         self.condition = asyncio.Condition()
+        self._routes: dict[str, PartRoute] = {}
+        self._next_sweep = 0.0
 
-    async def acquire(self, attempted: set[int]) -> ProxyState:
-        async with self.condition:
+    def _next_proxy(self, now: float) -> ProxyState:
+        active = [s for s in self.states if not s.disabled and s.denied_until <= now]
+        if not active:
+            raise MobisUnavailableError("No available proxies")
+        # A busy slot keeps its place in rotation. Its work is queued in acquire.
+        state = min(active, key=lambda s: (s.index - self.cursor) % len(self.states))
+        self.cursor = (state.index + 1) % len(self.states)
+        return state
+
+    @asynccontextmanager
+    async def bind(self, number: str):
+        # /price, /stores and private stock requests have separate asyncio tasks.
+        # Look up and reserve the route without yielding to another task.
+        key = re.sub(r"[\s\-‐‑‒–—−]+", "", number).upper()
+        now = time.monotonic()
+        if now >= self._next_sweep:
+            self._routes = {k: v for k, v in self._routes.items() if v.users or v.expires_at > now}
+            self._next_sweep = now + 60
+        route = self._routes.get(key)
+        if route is None or (not route.users and route.expires_at <= now):
+            state = self._next_proxy(now)
+            route = self._routes[key] = PartRoute(state, state.generation, now + self.settings.session_ttl_seconds)
+        route.users += 1
+        try:
+            yield route
+        finally:
+            route.users -= 1
+            if not route.state.disabled and route.generation == route.state.generation:
+                route.expires_at = time.monotonic() + self.settings.session_ttl_seconds
+
+    async def acquire(self, route: PartRoute) -> ProxyState:
+        state = route.state
+        async with state.queue, self.condition:
             while True:
                 now = time.monotonic()
-                # Prefer a different egress for each retry. If every egress was
-                # tried, the same pool can be used again after its cooldown.
-                active = [s for s in self.states if not s.disabled]
-                if not active:
-                    raise MobisUnavailableError("No available proxies")
-                choices = [s for s in active if s.index not in attempted] or active
-                ready = [s for s in choices if not s.busy and s.available_at <= now]
-                if ready:
-                    state = min(ready, key=lambda s: (s.index - self.cursor) % len(self.states))
-                    self.cursor = (state.index + 1) % len(self.states)
+                if state.disabled or state.generation != route.generation:
+                    raise MobisUnavailableError("Assigned proxy unavailable")
+                if state.denied_until > now:
+                    raise MobisUnavailableError("Mobis access restricted")
+                if not state.busy and state.available_at <= now:
                     state.busy = True
-                    state.available_at = now + self.settings.proxy_min_interval_seconds
                     return state
-                deadlines = [s.available_at for s in choices if not s.busy]
-                delay = max(0.001, min(deadlines) - now) if deadlines else None
+                delay = None if state.busy else state.available_at - now
                 try:
-                    await asyncio.wait_for(self.condition.wait(), timeout=delay)
+                    async with asyncio.timeout(delay):
+                        await self.condition.wait()
                 except TimeoutError:
                     pass
 
+    def _finish(self, state: ProxyState, error: BaseException | None) -> None:
+        now = time.monotonic()
+        if isinstance(error, (MobisBlockedError, MobisRateLimitedError)):
+            state.denied_until = now + 30
+        state.busy = False
+        state.available_at = max(
+            state.available_at, state.denied_until, now + self.settings.proxy_min_interval_seconds,
+        )
+        self.condition.notify_all()
+
     async def release(self, state: ProxyState, elapsed: float, error: Exception | None) -> None:
         async with self.condition:
-            state.busy = False
             state.completed += 1
             state.latency_seconds = elapsed if state.latency_seconds is None else (
                 0.8 * state.latency_seconds + 0.2 * elapsed
@@ -133,7 +181,7 @@ class ProxyPool:
                 if self.settings.proxy_slow_seconds and state.latency_seconds > self.settings.proxy_slow_seconds:
                     cooldown = self.settings.proxy_cooldown_seconds
             state.available_at = max(state.available_at, time.monotonic() + cooldown)
-            self.condition.notify_all()
+            self._finish(state, error)
 
 
 class MobisClient:
@@ -146,7 +194,7 @@ class MobisClient:
         return min(5, max(1, self.settings.request_attempts))
 
     def _make_http_client(self, proxy: str | None) -> httpx.AsyncClient:
-        # HTTPX fires this hook on warmup, the actual request and redirects.
+        # HTTPX runs these hooks on warmup, the actual request and redirects.
         async def pace(request):
             state = self._states_by_proxy[proxy]
             wait = state.last_http + self.settings.proxy_min_interval_seconds - time.monotonic()
@@ -154,8 +202,16 @@ class MobisClient:
                 await asyncio.sleep(wait)
             state.last_http = time.monotonic()
             state.available_at = state.last_http + self.settings.proxy_min_interval_seconds
+
+        async def after_response(response):
+            # Include response time even for redirects and the warmup page.
+            await response.aread()
+            state = self._states_by_proxy[proxy]
+            state.last_http = time.monotonic()
+            state.available_at = state.last_http + self.settings.proxy_min_interval_seconds
+
         return httpx.AsyncClient(
-            event_hooks={"request": [pace]}, trust_env=False,
+            event_hooks={"request": [pace], "response": [after_response]}, trust_env=False,
             base_url=self.settings.mobis_base_url,
             headers={
                 "Accept": "text/html, */*; q=0.01",
@@ -219,17 +275,19 @@ class MobisClient:
     ) -> T:
         budget = _budget.get() or FailureBudget()
         last_error: Exception | None = None
-        attempted: set[int] = set()
+        number = params["inText"] if "inText" in params else params["ptno"]
         try:
-            async with asyncio.timeout(self.settings.request_deadline_seconds):
+            async with (
+                asyncio.timeout(self.settings.request_deadline_seconds),
+                self.pool.bind(str(number)) as route,
+            ):
                 for attempt in range(1, self._attempt_count() + 1):
                     await budget.reserve()
                     try:
-                        state = await self.pool.acquire(attempted)
+                        state = await self.pool.acquire(route)
                     except BaseException:
                         budget.finish(False)
                         raise
-                    attempted.add(state.index)
                     if tried is not None:
                         tried.append(("proxy_"+str(state.index+1), urlsplit(state.proxy).netloc.rsplit("@",1)[-1]))
                     started = time.monotonic()
@@ -298,36 +356,14 @@ class MobisClient:
         if not stores:
             return stores
         last_page = min(max_page, self.settings.max_store_pages)
-        concurrency = min(max(1, self.settings.store_page_concurrency), len(self.pool.states))
-
-        async def fetch_page(page: int) -> list[ParsedStore]:
-            return await self._collect_with_retry(
+        for page in range(2, last_page + 1):
+            rows = await self._collect_with_retry(
                 "/simple_search_inventoryLoad_v2.do", {**params, "pageIndex": page},
                 "/simple_search_inventory.do", parse_stores,
             )
-
-        # Keep only a bounded window in flight. Consume in page order so the
-        # response order and the first explicit no-data boundary stay unchanged.
-        pending: dict[int, asyncio.Task[list[ParsedStore]]] = {}
-        next_page = 2
-        try:
-            while next_page <= last_page and len(pending) < concurrency:
-                pending[next_page] = asyncio.create_task(fetch_page(next_page))
-                next_page += 1
-            for page in range(2, last_page + 1):
-                page_stores = await pending.pop(page)
-                if not page_stores:
-                    break
-                stores.extend(page_stores)
-                if next_page <= last_page:
-                    pending[next_page] = asyncio.create_task(fetch_page(next_page))
-                    next_page += 1
-        finally:
-            # An error/cancellation must never return a partial success or leave
-            # page requests occupying proxies after their caller has finished.
-            for task in pending.values():
-                task.cancel()
-            await asyncio.gather(*pending.values(), return_exceptions=True)
+            if not rows:
+                break
+            stores.extend(rows)
         return stores
 
     async def get_stores(self, part_number: str, brand: str | None = None) -> dict[str, list[ParsedStore]]:

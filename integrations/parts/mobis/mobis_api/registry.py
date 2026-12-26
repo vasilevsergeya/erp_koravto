@@ -237,8 +237,8 @@ class Registry(ProxyPool):
         now = time.time()
         r["starts"] = [x for x in r["starts"] if x > now - 60] + [now]
 
-    async def acquire(self, attempted):
-        s = await super().acquire(attempted)
+    async def acquire(self, route):
+        s = await super().acquire(route)
         self.start(s)
         return s
 
@@ -265,12 +265,7 @@ class Registry(ProxyPool):
                 self.save(s)
         finally:
             async with self.condition:
-                s.busy = False
-                s.available_at = max(
-                    s.available_at,
-                    time.monotonic() + (30 if code in ("blocked", "rate") else 0),
-                )
-                self.condition.notify_all()
+                self._finish(s, error)
 
     def slot(self, i, revision):
         if (
@@ -307,6 +302,7 @@ class Registry(ProxyPool):
                     self.rows[s.index] = initial(s.index, None, r["revision"])
                     self.rows[s.index]["reason"] = "deleted"
                     old_client = s.client
+                    s.generation += 1
                     s.proxy = s.client = None
                     s.warmed.clear()
                 elif op in ("add", "edit"):
@@ -324,6 +320,7 @@ class Registry(ProxyPool):
                         old_client = s.client
                         s.client = None
                         s.warmed.clear()
+                        s.generation += 1
                         s.proxy = url
                         was_manual = s.disabled == "manual"
                         r = self.rows[s.index] = initial(s.index, url, r["revision"])

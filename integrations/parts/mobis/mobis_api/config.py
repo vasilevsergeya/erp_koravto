@@ -26,7 +26,6 @@ class Settings:
     proxy_cooldown_seconds: float = 2.0
     proxy_slow_seconds: float = 8.0
     session_ttl_seconds: float = 900.0
-    store_page_concurrency: int = 3
 
 
 def normalize_proxy_url(proxy: str, default_scheme: str = "http") -> str:
@@ -116,5 +115,4 @@ def load_settings(config_path: str | os.PathLike[str] | None = None) -> Settings
         proxy_cooldown_seconds=max(0.0, config.getfloat("mobis", "proxy_cooldown_seconds", fallback=2.0)),
         proxy_slow_seconds=max(0.0, config.getfloat("mobis", "proxy_slow_seconds", fallback=8.0)),
         session_ttl_seconds=max(1.0, config.getfloat("mobis", "session_ttl_seconds", fallback=900.0)),
-        store_page_concurrency=max(1, config.getint("mobis", "store_page_concurrency", fallback=3)),
     )

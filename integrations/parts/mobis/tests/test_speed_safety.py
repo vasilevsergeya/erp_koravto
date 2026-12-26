@@ -59,9 +59,10 @@ def test_valid_empty_returns_after_one_attempt_and_rotation_survives_calls():
     async def run():
         c = Client(settings())
         c.seen = []
-        for _ in range(3):
-            assert await c.get_brand_price("877112K000", "HYUNDAI") is None
-        assert c.seen == ["http://proxy-a:8080", "http://proxy-b:8080", "http://proxy-a:8080"]
+        for number in ("877112K000", "877112K000", "877112K001", "877112K002"):
+            assert await c.get_brand_price(number, "HYUNDAI") is None
+        a, b = c.settings.proxies
+        assert c.seen == [a, a, b, a]
     asyncio.run(run())
 
 
@@ -96,13 +97,14 @@ def test_sessions_and_cookies_reused_without_crossing_proxies():
                     return httpx.Response(200, text="<html>Search</html>", headers={"set-cookie": f"session={proxy[-6]}; Path=/"})
                 assert request.headers["cookie"] == f"session={proxy[-6]}"
                 assert request.headers["referer"].endswith("/simple_search_part.do")
-                return httpx.Response(200, text=PRICE)
+                return httpx.Response(200, text=PRICE.replace("877112K000", request.url.params["inText"]))
             return httpx.AsyncClient(base_url=self.settings.mobis_base_url, transport=httpx.MockTransport(handle))
     async def run():
         c = Client()
-        for _ in range(4):
-            assert (await c.get_brand_price("877112K000", "KIA")).price == "6270"
-        assert len(c.created) == 2
+        for number in ("877112K000", "877112K001") * 2:
+            assert (await c.get_brand_price(number, "KIA")).price == "6270"
+        assert c.created == list(c.settings.proxies)
+        assert [p for p, path in c.calls if path.endswith("Load_v2.do")] == c.created * 2
         assert len([p for _, p in c.calls if p.endswith("_part.do")]) == 2
         assert len(c.calls) == 6
         clients = [s.client for s in c.pool.states]
@@ -119,7 +121,7 @@ def test_each_proxy_has_at_most_one_active_operation_across_api_calls():
             self.max_active = max(self.max_active, len(self.active))
             try:
                 await asyncio.sleep(0.01)
-                return PRICE
+                return PRICE.replace("877112K000", params["inText"])
             finally:
                 self.active.remove(proxy)
     async def run():
@@ -127,27 +129,27 @@ def test_each_proxy_has_at_most_one_active_operation_across_api_calls():
         c.active = set()
         c.max_active = 0
         await asyncio.gather(*(c.get_prices("877112K000") for _ in range(5)))
+        assert c.max_active == 1
+        await asyncio.gather(c.get_prices("877112K000"), c.get_prices("877112K001"))
         assert c.max_active == 2
         assert not any(s.busy for s in c.pool.states)
     asyncio.run(run())
 
 
-def test_brands_run_concurrently_and_selected_brand_is_respected():
+def test_brands_share_one_proxy_and_selected_brand_is_respected():
     class Client(MobisClient):
-        async def get_brand_price(self, part, brand):
-            self.started.add(brand)
-            if len(self.started) == 2:
-                self.barrier.set()
-            await asyncio.wait_for(self.barrier.wait(), 0.5)
-            return ParsedPrice(part, None, None, "100")
+        async def _get_once(self, path, params, referer_path, proxy):
+            self.seen.append((params["hkgb"], proxy))
+            return PRICE
     async def run():
         c = Client(settings())
-        c.started = set()
-        c.barrier = asyncio.Event()
+        c.seen = []
+        proxy = c.settings.proxies[0]
         assert set(await c.get_prices("877112K000")) == {"HYUNDAI", "KIA"}
-        c.started.clear()
+        assert sorted(c.seen) == [("H", proxy), ("K", proxy)]
+        c.seen.clear()
         assert set(await c.get_prices("877112K000", "KIA")) == {"KIA"}
-        assert c.started == {"KIA"}
+        assert c.seen == [("K", proxy)]
     asyncio.run(run())
 
 
@@ -168,23 +170,19 @@ def test_timeout_releases_proxy_for_next_request():
     asyncio.run(run())
 
 
-def test_failed_brand_cancels_sibling():
+def test_denied_brand_stops_the_other_brand_and_releases_proxy():
     class Client(MobisClient):
-        async def get_brand_price(self, part, brand):
-            if brand == "HYUNDAI":
-                await self.started.wait()
-                raise MobisUnavailableError("unavailable")
-            self.started.set()
-            try:
-                await asyncio.sleep(5)
-            finally:
-                self.cancelled.set()
+        async def _get_once(self, path, params, referer_path, proxy):
+            self.started.append(params["hkgb"])
+            await asyncio.sleep(0)
+            raise MobisBlockedError("blocked")
     async def run():
         c = Client(settings())
-        c.started, c.cancelled = asyncio.Event(), asyncio.Event()
+        c.started = []
         with pytest.raises(MobisUnavailableError):
-            await c.get_prices("877112K000")
-        assert c.cancelled.is_set()
+            await asyncio.wait_for(c.get_prices("877112K000"), 1)
+        assert len(c.started) == 1
+        assert not any(s.busy for s in c.pool.states)
     asyncio.run(run())
 
 

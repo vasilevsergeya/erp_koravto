@@ -30,15 +30,15 @@ def settings():
     )
 
 
-def managed(tmp_path):
-    c = MobisClient(settings())
+def managed(tmp_path, **changes):
+    c = MobisClient(replace(settings(), **changes))
     c.pool = Registry(c, tmp_path / "pool.db")
     return c
 
 
 def test_limits_across_both_brands_and_back_to_back_lookups(tmp_path):
     async def run():
-        c = managed(tmp_path)
+        c = managed(tmp_path, proxy_min_interval_seconds=0)
         seen = []
 
         async def error(*args):
@@ -47,15 +47,16 @@ def test_limits_across_both_brands_and_back_to_back_lookups(tmp_path):
             raise MobisClientError("Timeout")
 
         c._get_once = error
-        for method in (c.get_prices, c.get_stores):
+        for method, number in [(c.get_prices, "877112K000"), (c.get_stores, "877112K001")]:
             with pytest.raises(MobisUnavailableError):
-                await method("877112K000")
-        answer = await stock(c, "877112K000")
-        assert len(seen) == len(set(seen)) == 15
+                await method(number)
+        answer = await stock(c, "877112K002")
+        assert seen == [proxy for proxy in c.settings.proxies[:3] for _ in range(5)]
         assert answer["kia"] is None and answer["hyundai"] is None
         assert sum(d["attempts"] for d in answer["details"].values()) == 5
         assert not any(s.busy for s in c.pool.states)
-        assert all(t["failures"] <= 1 for t in c.pool.rows)
+        assert [t["failures"] for t in c.pool.rows] == [5] * 3 + [0] * 17
+        assert [s.disabled for s in c.pool.states[:3]] == ["five_failures"] * 3
         c.pool.shutdown()
 
     asyncio.run(run())
@@ -85,7 +86,9 @@ def test_pause_repeat_alert_restart_and_recovery(tmp_path):
                 assert not s.disabled
         assert s.disabled == "five_failures"
         assert 1795 < pool.rows[0]["retry_at"] - time.time() <= 1800
-        assert (await pool.acquire(set())).index == 1
+        async with pool.bind("877112K001") as route:
+            assert (await pool.acquire(route)).index == 1
+            await pool.release(route.state, 0.1, None)
         c._get_once = AsyncMock(side_effect=MobisClientError("error"))
         await pool.check(1, 2)
         assert pool.snapshot()["pending"] == 1
@@ -162,7 +165,8 @@ def test_proxy_management_and_masking(tmp_path):
         for r in p.rows:
             await p.change("disable", r["id"], dict(revision=r["revision"]))
         with pytest.raises(MobisUnavailableError):
-            await p.acquire(set())
+            async with p.bind("877112K001"):
+                pytest.fail("disabled proxies must not be assigned")
         p.shutdown()
 
     asyncio.run(run())
