@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.integrations.openai import AIError, output_json
 from app.integrations.parts import normalize_part_number
 from app.services.reply_templates import catalog_list_layout, render
-from app.services.reply_text import GREETING, site_text
+from app.services.reply_text import GREETING, QUANTITY_OR_DATE, site_text
 from app.services.supplier_facts import CHECK_SUPPLIERS, SINGLE_TEMPLATE, CatalogKind
 
 FACTS = [
@@ -39,7 +39,7 @@ COMPACT = rf"(?=[A-Z0-9.-]*\d)(?:[A-Z0-9]{{5}}{SEPARATOR}?[A-Z0-9]{{5,8}}|{DOTTE
 SPACED = r"(?=[A-Z0-9]{0,4}\d)[A-Z0-9]{5}[ \t]+(?!\d+(?:PCS|UNITS)\b)(?=[A-Z0-9]{0,4}\d)[A-Z0-9]{5}"
 IDENTIFIER = re.compile(
     rf"(?<!\w)(?:order|заказ)(?![ \t]+{SPACED}(?![\w-]))\s*"
-    r"(?:no\.?|number|номер|[#№])?\s*(?P<order>\d{4,6})(?![\w-]|\s*[-‐‑–]\s*\w)"
+    r"(?P<label>no\.?|number|номер|[#№])?\s*(?P<order>\d{4,6})(?![\w-]|\s*[-‐‑–]\s*\w)"
     rf"|(?<![\w.\-])(?P<pointer>{POINTER}[ \t]*)?(?P<part>{COMPACT}|{SPACED}|\d{{11,40}})(?![\w-]|\.[A-Z0-9])"
     r"|[#№]\s*(?P<short_order>\d{4,6})(?![\w-])",
     re.I,
@@ -78,7 +78,7 @@ def features(block, quote=""):
                 continue
             explicit = bool(match["pointer"]) or bool(re.search(SEPARATOR, raw)) or not re.search(r"\s", raw)
             parts[number] = explicit or parts.get(number, False)
-        else:
+        elif match["label"] or match["short_order"] or not QUANTITY_OR_DATE.match(stripped, match.end()):
             orders.append(match["order"] or match["short_order"])
     remainder = IDENTIFIER.sub(" ", stripped)
     only_parts = bool(parts and not (vins or orders or urls) and not remainder.strip(" ,;\t\r\n/"))

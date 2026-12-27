@@ -4,6 +4,7 @@ import logging
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
@@ -28,6 +29,8 @@ from app.template_data.market_replies import market_cards
 LOG = logging.getLogger(__name__)
 POLL = "ops.order_warnings.poll"
 INTERVAL = timedelta(minutes=10)
+KST = ZoneInfo("Asia/Seoul")
+FULL_SCAN_HOUR = 2  # Before the 03:00 database backup.
 REASONS = {
     "market": "исполнение для корейского рынка, клиенту может не подойти",
     "rhd": "деталь для левого руля, клиенту может не подойти",
@@ -157,10 +160,11 @@ def process_order(db, cfg, order, catalog, now):
 
 
 def reset_baseline(db):
-    # Caller holds the AI settings lock. Invalidate any scan already running.
+    # Invalidate any scan already running. A re-enabled source needs a fresh
+    # baseline at the next tick, even within the usual ten-minute interval.
     state = db.get(Setting, POLL)
     if state:
-        state.value = {"started": state.value["started"]}
+        state.value = {}
 
 
 def lock(db):
@@ -172,7 +176,8 @@ def claim(db, stamp):
     if not settings(db).order_warnings_enabled:
         return
     state = db.get(Setting, POLL)
-    if state and stamp - datetime.fromisoformat(state.value["started"]) < INTERVAL:
+    started = state.value.get("started") if state else None
+    if started and stamp - datetime.fromisoformat(started) < INTERVAL:
         return
     link, fingerprint = connection_settings(db)
     if not all(link):
@@ -187,10 +192,21 @@ def claim(db, stamp):
     return link, ticket
 
 
+def nightly_slot(ticket):
+    # Use the same timestamp for the scheduling decision and the receipt,
+    # including when the scan finishes after the end of the hour.
+    started = datetime.fromisoformat(ticket["started"]) if ticket.get("started") else now()
+    local = started.astimezone(KST)
+    if local.hour == FULL_SCAN_HOUR:
+        return local.date().isoformat()
+
+
 def scan(link, ticket, known):
-    """Read the latest page. Reconcile the entire index on activation or unexplained count changes."""
+    """Reconcile on activation, once a night and on unexplained count changes."""
     rows = {}
     total = None
+    slot = nightly_slot(ticket)
+    nightly = slot and ticket.get("last_nightly") != slot
     for page in range(1, 1_000_001):
         params = dict(page=page, page_size=100)
         result = parse_page(fetch_connected(link, params), params)
@@ -206,8 +222,8 @@ def scan(link, ticket, known):
             rows[str(row.id)] = row
         if len(rows) == total:
             return rows, total
-        # At least every second scan, catch even a backdated insert offset by a deletion.
-        if (page == 1 and ticket.get("baseline") and ticket.get("full")
+        # A backdated insertion offset by a deletion will be found overnight.
+        if (page == 1 and ticket.get("baseline") and not nightly
                 and total == ticket["total"] + len(rows.keys() - known)):
             return rows, total
     raise ValueError("Incomplete 1C scan")
@@ -253,8 +269,11 @@ def poll():
             remaining = new - set(db.scalars(select(OrderWarning.id).where(OrderWarning.id.in_(new))))
             if remaining:
                 return
+        full = len(rows) == total
+        slot = nightly_slot(ticket)
         state.value = {**ticket, "baseline": ticket.get("baseline") or now().isoformat(),
-                       "total": total, "full": len(rows) == total, "finished": now().isoformat()}
+                       "total": total, "full": full, "finished": now().isoformat(),
+                       "last_nightly": slot if full and slot else ticket.get("last_nightly")}
         db.commit()
 
 

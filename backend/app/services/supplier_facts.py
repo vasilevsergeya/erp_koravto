@@ -16,6 +16,7 @@ from app.services.catalog_quotes import (
     assistant_parts_client,
     supplier_lookup,
 )
+from app.services.draft_usage import current_usage
 from app.services.parts_pricing import amount_usd, catalog_articles
 from app.services.site_prices import search_url
 
@@ -47,10 +48,13 @@ async def fetch_part(client, number, formula, membership=catalog_articles, *, ca
     mobis_markup = mobis["markup"] if mobis else 0
     renault_markup = articles.get("RENAULT", {}).get("markup", 0)
 
+    usage = current_usage.get()
     cached = None
     observation = {"part_number": number, "checked_at": fact["checked_at"]}
 
     async def price():
+        if usage and not cached:
+            usage.requests += 1
         data = cached.model_dump() if cached else await client.mobis_price(number)
         if data["part_number"] != number:
             raise ValueError("invalid_number")
@@ -72,6 +76,8 @@ async def fetch_part(client, number, formula, membership=catalog_articles, *, ca
         }
 
     async def stores():
+        if usage and not cached:
+            usage.requests += 1
         data = cached.model_dump() if cached else await client.mobis_availability(number)
         if data["part_number"] != number or type(data["available"]) is not bool:
             raise ValueError("invalid_availability")
@@ -98,6 +104,8 @@ async def fetch_part(client, number, formula, membership=catalog_articles, *, ca
                 fact["checked_at"] = cached.checked_at.isoformat()
                 fact["cached"] = True
             elif cache.paused:
+                if usage:
+                    usage.skipped = True
                 return {**fact, "catalog_error": True, "error_code": "mobis_paused"}
         p = await checked(price, number)
         if p["state"] != "ok":
@@ -150,6 +158,8 @@ async def fetch_parts(numbers, formula):
                 )
                 if refused:
                     await cache.pause()
+                    if usage := current_usage.get():
+                        usage.pauses += 1
                 await report([failure(fact)])
                 if refused:
                     break

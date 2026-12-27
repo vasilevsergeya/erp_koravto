@@ -287,7 +287,7 @@ def test_155_migration_and_rollback():
         cfg.attributes["connection"] = conn
         current = active(db)["general"]
         rules = current["content"]["rules"]
-        assert general_approved(db) and current["version"] == 2
+        assert general_approved(db) and current["version"] == 3
         assert len(rules) == 66 and sum(len(r["rule"].split()) for r in rules) == 1196
         assert rules[20]["rule"] == rule_21()
         sql = select(QuickReply.template_code, QuickReply.body).where(
@@ -303,7 +303,7 @@ def test_155_migration_and_rollback():
         command.upgrade(cfg, "head")
         assert dict(db.execute(sql).all())["T01"] == "Edited"
         assert dict(db.execute(sql).all())["T02"] == "Edited"
-        conn.execute(text("UPDATE quick_replies SET version=2 WHERE template_code='T77'"))
+        conn.execute(text("UPDATE quick_replies SET version=version+1 WHERE template_code='T77'"))
         with pytest.raises(RuntimeError, match="T77"):
             command.downgrade(cfg, "0029_checkout_shipping")
 
@@ -517,7 +517,7 @@ def test_116_protected_amounts_and_durations(target):
     result = asyncio.run(translate_wire(adapter, "test", source, "en", target))
     assert not changed(source, result) and breaks(result) == breaks(source)
     assert changed(source, result.replace("120.50", "120.51"))
-    assert changed(source, result.replace("5–10", "5–11"))
+    assert changed(source, result.replace("5–15", "5–11"))
     assert changed(source, result.replace("2 ", "3 "))
     assert changed(source, result.replace("USD", "EUR"))
 

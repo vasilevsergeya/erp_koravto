@@ -185,3 +185,21 @@ def test_invalid_availability_is_not_cached_or_absent(catalog):
     assert not cache.data
     assert facts.outcome(row, 2012, 300).kind == facts.CatalogKind.CHECK_PRICE
     assert len(seen) == 2
+
+
+def test_draft_usage_counts_http_calls_and_isolates_cache_and_pauses(catalog):
+    from app.services.draft_usage import DraftUsage, current_usage
+
+    cache, seen, replies = catalog
+    replies["SB02", "price"] = httpx.Response(503, json={"detail": "No available proxies"})
+    first, following = DraftUsage("first"), DraftUsage("following")
+    token = current_usage.set(first)
+    try:
+        fetch(["SA01", "SB02", "SC03"])
+        current_usage.set(following)
+        fetch(["SA01", "SC03"])
+    finally:
+        current_usage.reset(token)
+    assert first.requests == len(seen) == 3
+    assert (first.pauses, following.pauses, following.requests, following.skipped) == (1, 0, 0, True)
+    assert current_usage.get() is None

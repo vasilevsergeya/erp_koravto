@@ -16,6 +16,7 @@ from app.models import Conversation, Customer, Message, MessageTranslation, now,
 from app.services.ai_config import settings
 from app.services.catalog_quotes import STOCK_LABELS
 from app.services.dialog_languages import client_language, incoming_enabled, manager_language
+from app.services.draft_usage import current_usage
 from app.services.outbox import emit
 from app.services.reply_templates import has_unfilled
 from app.services.whatsapp_auto import AUTO
@@ -204,7 +205,8 @@ async def translate_text(value, source, target):
         key = get_setting(db, "openai.api_key", "")
         if not key:
             raise AIError("not_configured")
-    adapter = OpenAIAdapter.billed(key, role="translation")
+    usage = current_usage.get()
+    adapter = OpenAIAdapter.billed(key, role="translation", draft_id=usage.draft_id if usage else None)
     translated=await translate_wire(adapter,cfg.translation_model,value,source,target)
     for marker, row in rows.items():
         if translated.count(marker) != 1:
@@ -229,24 +231,32 @@ def restore_paragraphs(original, translated):
 
 # Keep the amount and its currency together. In particular Arabic dual forms can
 # otherwise drop the literal "2", and a translated interval can lose its range.
-_CATALOG_VALUES = re.compile(r"(?<![\w/–-])(?:USD [0-9]+\.[0-9]{2}|(?:5–10|2) business days)\b")
+_CATALOG_VALUES = re.compile(r"(?<![\w/–-])(?:USD [0-9]+\.[0-9]{2}|(?:5–10|5–15|2) business days)\b")
 _BUSINESS_DAYS = {
-    "ru": ("5–10 рабочих дней", "2 рабочих дня"),
-    "es": ("5–10 días hábiles", "2 días hábiles"),
-    "ar": ("5–10 أيام عمل", "2 من أيام العمل"),
+    "ru": ("5–10 рабочих дней", "5–15 рабочих дней", "2 рабочих дня"),
+    "es": ("5–10 días hábiles", "5–15 días hábiles", "2 días hábiles"),
+    "ar": ("5–10 أيام عمل", "5–15 أيام عمل", "2 من أيام العمل"),
 }
 
 
 def protect_catalog_values(value, source, target):
     days = _BUSINESS_DAYS.get(target.split("-")[0])
     slots: dict[str, str] = {}
-    if source != "en" or not days or "https://crdi.online" not in value or "\n\n" not in value:
+    catalog = "https://crdi.online" in value and "\n\n" in value
+    if source != "en" or not days or (not catalog and "5–15 business days" not in value):
         return value, slots
     prefix = uuid4().hex[:12]
 
     def slot(match):
+        # Order status replies contain a preparation period but no catalogue link.
+        if not catalog and match[0] != "5–15 business days":
+            return match[0]
         key = f"[[{prefix}_{len(slots)}]]"
-        slots[key] = {"5–10 business days": days[0], "2 business days": days[1]}.get(match[0], match[0])
+        slots[key] = {
+            "5–10 business days": days[0],
+            "5–15 business days": days[1],
+            "2 business days": days[2],
+        }.get(match[0], match[0])
         return key
 
     return _CATALOG_VALUES.sub(slot, value), slots
