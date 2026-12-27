@@ -22,7 +22,7 @@ class Settings:
     max_store_pages: int
     proxies: tuple[str, ...]
     request_deadline_seconds: float = 45.0
-    proxy_min_interval_seconds: float = 2.0
+    proxy_min_interval_seconds: float = 1.0
     proxy_cooldown_seconds: float = 2.0
     proxy_slow_seconds: float = 8.0
     session_ttl_seconds: float = 900.0

@@ -101,6 +101,7 @@ async function run() {
     const button = name => page.getByRole("button", { name, exact: true });
     const confirm = button("Подтвердить восстановление доступа");
     await confirm.waitFor();
+    await page.getByText(/Интервал 1 с на прокси/).waitFor();
     assert.equal(await button("Проверить все").isDisabled(), true);
     assert.equal(await button("Проверить").first().isDisabled(), true);
     assert.equal(await page.getByLabel("Ротация Прокси 1", { exact: true }).isDisabled(), true);

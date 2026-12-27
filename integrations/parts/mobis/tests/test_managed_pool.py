@@ -208,7 +208,8 @@ def test_proxy_management_and_masking(tmp_path):
 
 def test_request_spacing_including_warmup_and_other_methods(tmp_path):
     async def run():
-        c = managed(tmp_path)
+        # Isolate per-proxy spacing so the global dispatcher cannot mask a missing wait.
+        c = managed(tmp_path, global_interval_seconds=0)
         t = []
 
         async def fake(request):
@@ -226,8 +227,8 @@ def test_request_spacing_including_warmup_and_other_methods(tmp_path):
         )
         for _ in range(2):
             await c._get_once("/search", {}, "/home", s.proxy)
-        assert c.settings.proxy_min_interval_seconds == 2
-        assert len(t) == 3 and min(t[i + 1] - t[i] for i in range(2)) >= 1.99
+        assert c.settings.proxy_min_interval_seconds == 1
+        assert len(t) == 3 and min(t[i + 1] - t[i] for i in range(2)) >= 0.99
         await c.aclose()
         c.pool.shutdown()
 
