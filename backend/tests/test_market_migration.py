@@ -8,8 +8,8 @@ from alembic.config import Config
 from sqlalchemy import select
 
 from app.core.db import SessionLocal
-from app.models import QuickReply, QuickReplyRevision
-from app.template_data.market_replies import MARKET_REPLIES, market_cards
+from app.models import QuickReply, QuickReplyRevision, Setting
+from app.template_data.market_replies import CONFIG_ARCHIVE, MARKET_REPLIES, market_cards
 from tests.isolated_database import isolated_database
 
 PREVIOUS = "0035_task_kanban_order"
@@ -94,3 +94,53 @@ def test_market_publication_reuse_and_rollback():
         assert "market_rhd" not in market_cards(db)
         with pytest.raises(RuntimeError, match=code):
             command.downgrade(cfg, PREVIOUS)
+
+
+@pytest.mark.skipif(os.getenv("CRM_INTEGRATION_TEST") != "1", reason="isolated PostgreSQL")
+def test_market_settings_survive_rollback_and_old_version_edits():
+    with isolated_database(), SessionLocal() as db:
+        cfg = Config("alembic.ini")
+        cfg.attributes["connection"] = db.connection()
+        archive_key = CONFIG_ARCHIVE + RELEASE
+
+        def rollback_release():
+            db.flush()
+            command.downgrade(cfg, PREVIOUS)
+            db.expire_all()
+
+        def restore():
+            db.flush()
+            command.upgrade(cfg, RELEASE)
+            db.expire_all()
+            assert db.get(Setting, archive_key) is None
+
+        # A fresh installation need not contain an explicit AI configuration.
+        if row := db.get(Setting, "ai.config"):
+            db.delete(row)
+        rollback_release()
+        assert db.get(Setting, archive_key) is None
+        restore()
+        assert db.get(Setting, "ai.config") is None
+        row = Setting(key="ai.config", value={"value": {}})
+        db.add(row)
+        rollback_release()
+        assert db.get(Setting, archive_key) is None
+        restore()
+        assert row.value == {"value": {}}
+
+        fields = {
+            "market_enabled": False,
+            "rhd_countries": ["GB", "IE"],
+            "part_groups": [{"key": "custom_1", "title": "Sample", "kind": "rhd",
+                             "names": ["TEST"], "prefixes": [], "enabled": False}],
+            "unit_names": ["SHORT BLOCK"],
+            "unit_prefixes": [],
+        }
+        for saved in (fields, {"market_enabled": True}):
+            row.value = {"value": {"tracking_enabled": True, **saved}}
+            rollback_release()
+            assert row.value == {"value": {"tracking_enabled": True}}
+            assert db.get(Setting, archive_key).value == {"value": saved}
+            row.value = {"value": {"tracking_enabled": False}}
+            restore()
+            assert row.value == {"value": {"tracking_enabled": False, **saved}}

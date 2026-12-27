@@ -5,6 +5,41 @@ from sqlalchemy import select, text
 from app.models import QuickReply, QuickReplyRevision, Setting
 
 PREFIX = "ai.reply_keys."
+CONFIG_ARCHIVE = "ai.config_rollback."
+
+
+def migrate_config(db, revision, keys, *, restore):
+    """Keep config readable by older extra='forbid' models across rollback and re-upgrade."""
+    # Share the lock used by PUT /ai/settings. Keep the archive independent of reply bindings.
+    db.execute(text("SELECT pg_advisory_xact_lock(734020)"))
+    archive_key = CONFIG_ARCHIVE + revision
+    archive = db.get(Setting, archive_key, with_for_update=True)
+    if restore and archive is None:
+        return
+    row = db.get(Setting, "ai.config", with_for_update=True)
+    if row is not None and (row.is_secret or not isinstance(row.value.get("value"), dict)):
+        raise RuntimeError("Unexpected AI config format")
+    current = row.value["value"] if row is not None else {}
+    if restore:
+        saved = archive.value.get("value")
+        if archive.is_secret or not isinstance(saved, dict) or not saved.keys() <= keys:
+            raise RuntimeError(f"Unexpected AI config archive: {revision}")
+        if any(current[k] != saved[k] for k in current.keys() & saved.keys()):
+            raise RuntimeError(f"AI config changed after rollback: {revision}")
+        if row is None:
+            row = Setting(key="ai.config", value={})
+            db.add(row)
+        row.value = {**row.value, "value": {**current, **saved}}
+        db.delete(archive)
+    else:
+        if archive is not None:
+            raise RuntimeError(f"AI config archive already exists: {revision}")
+        saved = {k: v for k, v in current.items() if k in keys}
+        if not saved:
+            return
+        db.add(Setting(key=archive_key, value={"value": saved}))
+        row.value = {**row.value, "value": {k: v for k, v in current.items() if k not in keys}}
+    db.flush()
 
 
 def card(title, kind, mode, when, unless, body, *, trigger="вопрос", fact=""):

@@ -32,8 +32,12 @@ UNIT = re.compile(
     r"|moteurs?|motor(?:es)?|caja de cambios|bo[iî]te de vitesses|محرك\w*|ناقل الحركة)\b", re.I
 )
 COMPONENT = re.compile(
-    r"\b(?:engine|transmission|gearbox|motor) (?:oil|filter|seal|mount|bracket|gasket|sensor|"
-    r"valve|pump|cover|belt|part|control|harness|wiring|cooler|fan|starter|block|head|bay|bearing)\w*"
+    r"\b(?:starter|blower|fan|wiper|window|washer|door|seat|sunroof|mirror|steering|abs|electric window) motor\b"
+    r"|\b(?:engine|transmission|gearbox|motor) (?:air |oil |fuel |coolant |timing |head |control )?"
+    r"(?:clutch|injector|oil|filter|seal|mount|bracket|gasket|sensor|turbo|sump|cylinder|piston|intake|"
+    r"valve|pump|cover|belt|part|control|harness|wiring|cooler|fan|starter|block|head|bay|bearing|fluid|pan)\w*"
+    r"|\b(?:valve body|clutch kit|hydraulic block|cylinder head|oil pan) (?:for |of )?(?:the )?"
+    r"(?:automatic |manual )?(?:transmission|gearbox|engine)"
     r"|\b(?:mount|filter|injector|head|gasket|valve|pump|turbo|sensor)\w* (?:of|for) (?:the )?engine"
     r"|\b(?:опор|подушк|головк|фильтр|сальник|прокладк|датчик|масл|детал|крышк)\w* (?:блока )?"
     r"(?:двигател|мотор|кпп|коробк)\w*|(?:support|filtre|joint|culasse|filtro|soporte|sensor) (?:de |du |del )?(?:motor|moteur)", re.I
@@ -54,6 +58,7 @@ def recent_sent(db, conversation_id):
         .join(Message, Message.id == AIDraft.message_id)
         .where(
             AIDraft.conversation_id == conversation_id, Message.conversation_id == conversation_id,
+            AIDraft.decision_input["option_code"].astext.is_(None),
             Message.direction == "out", ~Message.is_private_note, ~Message.deleted,
             Message.status.in_(("sent", "delivered", "read")),
             Message.timeline_at >= now() - timedelta(days=30),
@@ -104,12 +109,17 @@ def groups_for(cfg, names, number, *, found):
 
 def identify(cfg, ctx, features, decision, quotes):
     text = features["wording"]
-    words = {k for k, pattern in WORD_GROUPS.items() if re.search(pattern, text, re.I)}
-    words.update(decision.part_kinds)
+    # A component can mention the assembly in its name. Never turn "starter motor"
+    # or "engine mount" into a complete unit on a keyword alone.
+    words = set(decision.part_kinds)
     plain = COMPONENT.sub(" ", text)
-    if UNIT.search(plain):
-        words.add("unit")
-    elif plain != text:
+    if not words:
+        detail = re.sub(r"\b(?:headlights?|headlamps?) (?:bulbs?|brackets?|trim|covers?)\b", " ", text, flags=re.I)
+        detail = re.sub(r"\b(?:dashboard|crash pad) (?:cover|trim|frame|panel clip)\b", "floor console", detail, flags=re.I)
+        words.update(k for k, pattern in WORD_GROUPS.items() if re.search(pattern, detail, re.I))
+        if UNIT.search(plain):
+            words.add("unit")
+    if plain != text and not UNIT.search(plain):
         words.discard("unit")
     if "dashboard" in words:
         words.add("interior")

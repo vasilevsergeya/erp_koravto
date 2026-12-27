@@ -313,7 +313,9 @@ def test_221_manager_only(labels, kind):
 @pytest.mark.skipif(os.getenv("CRM_INTEGRATION_TEST") != "1", reason="isolated PostgreSQL")
 def test_222_223_deduplicate_by_delivery_not_translated_text():
     with isolated_database(), SessionLocal() as db:
-        for age, status in [(10, "sent"), (40, "sent"), (10, "failed")]:
+        for age, status, option in [
+            (10, "sent", None), (40, "sent", None), (10, "failed", None), (10, "sent", "T41"),
+        ]:
             at = now() - timedelta(days=age)
             day = at.astimezone(ZoneInfo("Asia/Seoul")).date().isoformat()
             chat = Conversation(channel_id=uid(), chat_id=uid())
@@ -333,12 +335,13 @@ def test_222_223_deduplicate_by_delivery_not_translated_text():
             db.add(AIDraft(
                 conversation_id=chat.id, inbound_id=inbound.id, message_id=delivered.id,
                 state="ready", decision="sent", created_at=at, decided_at=at,
-                policy={"kind": "template", "basis": {"market_added": ["rhd"]}},
+                policy={"kind": "generate" if option else "template", "basis": {"market_added": ["rhd"]}},
+                decision_input={"option_code": option},
             ))
             db.flush()
             sent = recent_sent(db, chat.id)
             r = draft(LAMP, country="GB", sent=sent)
-            if status == "sent" and age == 10:
+            if status == "sent" and age == 10 and not option:
                 assert sent == {"rhd": day}
                 assert RHD not in r["text"] and not added(r)
                 assert day in r["manager_note"] and "уже отправлен" in r["manager_note"].lower()
@@ -403,3 +406,20 @@ def test_unit_prefix_does_not_override_a_known_filter():
     retail(draft("ZX12312345", cfg=cfg, supplier=[5]))
     cfg.unit_prefixes.append(FILTER[:5])
     assert "T33" in draft(FILTER, cfg=cfg)["basis"]["templates"]
+
+@pytest.mark.parametrize("body", [
+    "starter motor", "engine air filter", "transmission clutch kit",
+    "hydraulic valve body for automatic transmission", "headlight bulb",
+])
+@pytest.mark.parametrize("kinds", [[], ["other"]])
+def test_component_is_not_its_parent_assembly(body, kinds):
+    reply = draft(body, country="GB", labels={"part_kinds": kinds, "templates": ["T32"]})
+    no_warning(reply)
+    assert list(reply["basis"]["templates"]) == ["T32"]
+
+
+def test_wiper_motor_and_dashboard_cover_do_not_trigger_whole_assembly_rules():
+    r = draft("Windshield wiper motor", country="GB", labels={"templates": ["T32"]})
+    assert added(r) == ["rhd"]
+    r = draft("Dashboard cover", country="AU", labels={"templates": ["T32"]})
+    assert added(r) == ["rhd"]

@@ -4,11 +4,12 @@ from alembic import op
 from sqlalchemy.orm import Session
 
 from app.template_data.editions_0030 import changes
-from app.template_data.market_replies import MARKET_REPLIES, publish, unpublish
+from app.template_data.market_replies import MARKET_REPLIES, migrate_config, publish, unpublish
 
 revision = "0036_market_replies"
 down_revision = "0035_task_kanban_order"
 branch_labels = depends_on = None
+CONFIG_KEYS = {"market_enabled", "rhd_countries", "part_groups", "unit_names", "unit_prefixes"}
 
 
 def upgrade():
@@ -25,10 +26,12 @@ def upgrade():
     }
     with Session(bind=op.get_bind(), join_transaction_mode="rollback_only") as db:
         publish(db, revision, MARKET_REPLIES, edits)
+        migrate_config(db, revision, CONFIG_KEYS, restore=True)
         db.commit()
 
 
 def downgrade():
     with Session(bind=op.get_bind(), join_transaction_mode="rollback_only") as db:
         unpublish(db, revision)
+        migrate_config(db, revision, CONFIG_KEYS, restore=False)
         db.commit()
