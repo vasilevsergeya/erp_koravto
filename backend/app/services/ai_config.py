@@ -56,6 +56,7 @@ class AIConfig(BaseModel):
     confirm_draft_value_changes: bool = True
     tracking_enabled: bool = True
     market_enabled: bool = True
+    order_warnings_enabled: bool = True
     rhd_countries: list[Country] = Field(default_factory=lambda: RHD_COUNTRIES.copy(), max_length=249)
     part_groups: list[PartGroup] = Field(default_factory=part_groups, max_length=40)
     unit_names: list[Name] = Field(default_factory=lambda: NAMES['unit'].copy(), max_length=2000)

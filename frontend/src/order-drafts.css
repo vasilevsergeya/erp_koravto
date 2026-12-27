@@ -1,0 +1,19 @@
+.crm-order-drafts {
+  display:flex;
+  flex:none;
+  gap:6px;
+  min-width:0;
+  overflow-x:auto;
+  padding:4px 8px;
+  background:#f5faf9;
+  border-top:1px solid #dfe9e7;
+}
+.crm-order-drafts button {flex:none}
+.crm-order-draft {display:grid;grid-template-columns:minmax(0,1fr);gap:12px;overflow-wrap:anywhere}
+.crm-order-draft p {margin:0;white-space:pre-wrap}
+.crm-order-draft summary {cursor:pointer;font-size:13px;font-weight:600}
+.crm-order-draft details {font-size:13px;color:#51665e}
+.crm-order-draft details p {margin-top:8px}
+.crm-order-draft ul {padding-left:18px}
+.crm-order-draft .ai-actions {gap:6px;margin:0}
+.crm-order-draft .crm-send-group {max-width:100%}

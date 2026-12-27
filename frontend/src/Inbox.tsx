@@ -72,6 +72,7 @@ import { ConversationTasks, createTask, openTask } from "./Tasks";
 import { CustomerSidebar } from "./Customers";
 import { QuickReplyPicker } from "./QuickReplies";
 import { DraftPanel } from "./AI";
+import { OrderDrafts } from "./OrderDrafts";
 import { MailPreview } from "./MailPreview";
 import { DialogAudio } from "./DialogAudio";
 import { ImageViewer, type DialogImage } from "./ImageViewer";
@@ -1743,6 +1744,11 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                   </Button>
                 )}
               </div>
+            )}
+            {canWrite && !mail && c?.chat_type === "whatsapp" && c.id === selected && (
+              <OrderDrafts key={c.id} conversationId={c.id} canWrite={canWrite}
+                managerLanguage={ownLanguage} translateOutgoing={!!c.translation?.translate_outgoing}
+                clientLanguage={c.translation?.translation_client_language} />
             )}
             <div className="crm-assistant-row">
               {/* Sibling keys must be distinct, including for the same dialog. */}

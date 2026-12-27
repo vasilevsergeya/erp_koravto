@@ -172,6 +172,9 @@ def save_config(body: ConfigInput, user=Depends(admin_user), db: Session = Depen
         manager = db.get(User, body.config.duty_user_id)
         if not manager or not manager.active or manager.role not in ("manager", "admin"):
             raise HTTPException(400, "Выберите действующего менеджера")
+    if settings(db).order_warnings_enabled != body.config.order_warnings_enabled:
+        from app.services.order_warnings import reset_baseline
+        reset_baseline(db)
     put_setting(db, "ai.config", body.config.model_dump(), False, user.id)
     db.commit()
     invalidate_settings()

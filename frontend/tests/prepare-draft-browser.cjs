@@ -8,7 +8,7 @@ async function checkMarketSettings(page) {
   const config = {
     enabled: true, model: "test", classifier: "test", translation_model: "test", embedding_model: "test",
     summary_model: "test", modes, hours: {}, rates: {}, holidays: [], keywords: [], forbidden: [], human_tags: [],
-    market_enabled: true, rhd_countries: ["GB", "IE"], unit_names: ["SHORT ENGINE"], unit_prefixes: [],
+    market_enabled: true, order_warnings_enabled: true, rhd_countries: ["GB", "IE"], unit_names: ["SHORT ENGINE"], unit_prefixes: [],
     part_groups: [{ key: "dashboard", title: "Торпедо", kind: "market", names, prefixes: [], enabled: true }],
   };
   let saved;
@@ -26,6 +26,9 @@ async function checkMarketSettings(page) {
   await form.locator(":scope > summary").click();
   const save = page.getByRole("button", { name: "Сохранить правила AI" });
   await form.getByText("Предупреждать о различии рынков в ответах", { exact: true }).click();
+  const orders = "Предупреждать о различии рынков в заказах";
+  assert.ok(await form.getByLabel(orders, { exact: true }).isChecked());
+  await form.getByText(orders, { exact: true }).click();
   const countries = form.getByLabel("Страны с левосторонним движением", { exact: true });
   await countries.fill("GB IE BAD");
   assert.ok(await save.isDisabled());
@@ -54,6 +57,7 @@ async function checkMarketSettings(page) {
   const result = (await put).postDataJSON();
   assert.equal(result.version, "one");
   assert.equal(result.config.market_enabled, false);
+  assert.equal(result.config.order_warnings_enabled, false);
   assert.deepEqual(result.config.rhd_countries, ["GB", "IE", "AU"]);
   assert.deepEqual(result.config.part_groups[0], config.part_groups[0]);
   assert.deepEqual(result.config.part_groups[1], { key: "custom_1", title: "Тестовая группа",

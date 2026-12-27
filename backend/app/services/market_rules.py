@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
-from app.models import AIDraft, Message, now
+from app.models import AIDraft, Message, OrderWarning, now
 from app.services.market_country import explicit_drive
 from app.services.parts_pricing import CATALOG
 from app.services.reply_templates import has_unfilled
@@ -64,8 +64,18 @@ def recent_sent(db, conversation_id):
             Message.timeline_at >= now() - timedelta(days=30),
         ).order_by(Message.timeline_at.desc())
     )
+    events = db.execute(
+        select(OrderWarning.basis["market_added"], Message.timeline_at)
+        .join(Message, Message.id == OrderWarning.message_id)
+        .where(
+            OrderWarning.conversation_id == conversation_id, Message.conversation_id == conversation_id,
+            Message.direction == "out", ~Message.is_private_note, ~Message.deleted,
+            Message.status.in_(("sent", "delivered", "read")),
+            Message.timeline_at >= now() - timedelta(days=30),
+        )
+    )
     sent = {}
-    for kinds, sent_at in rows:
+    for kinds, sent_at in sorted([*rows, *events], key=lambda row: row[1], reverse=True):
         for kind in kinds or []:
             if kind in KINDS:
                 sent.setdefault(kind, sent_at.astimezone(ZoneInfo("Asia/Seoul")).date().isoformat())

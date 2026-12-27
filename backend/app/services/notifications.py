@@ -136,7 +136,7 @@ def prepare_deliveries():
             .join(User, User.id == Notification.user_id)
             .where(
                 User.active,
-                Notification.kind != "inbox.message",
+                Notification.kind.notin_(("inbox.message", "order.market")),
                 Notification.created_at > now() - timedelta(days=3),
             )
             .order_by(Notification.created_at.desc())
@@ -193,7 +193,7 @@ async def deliver_notification(delivery_id):
         prefs = user.notification_prefs or {}
         if (
             not user.active
-            or notification.kind == "inbox.message"
+            or notification.kind in ("inbox.message", "order.market")
             or not prefs.get(row.channel)
             or (row.channel == "telegram" and not user.telegram_chat_id)
         ):

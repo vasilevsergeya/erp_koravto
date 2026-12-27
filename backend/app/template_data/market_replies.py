@@ -131,6 +131,10 @@ def _bindings(db):
     return result
 
 
+def bound_codes(db):
+    return {entry["code"]: key for key, entry in _bindings(db).items()}
+
+
 def market_cards(db):
     """Read live revisions by immutable reply ID, even after an editor changes the title."""
     keys = {entry["id"]: key for key, entry in _bindings(db).items()}

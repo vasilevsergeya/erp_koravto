@@ -89,7 +89,9 @@ def collect(db, conversation, cfg):
         ~Message.is_private_note,
         Message.author_type.notin_(("system", AUTO)),
     )
+    from app.models import OrderWarning
     sent_messages = visible.where(
+        ~select(OrderWarning.id).where(OrderWarning.message_id == Message.id).exists(),
         Message.direction == "out", Message.status.in_(["sent", "delivered", "read"]))
     last_reply = db.scalar(
         sent_messages.where(Message.author_type.in_(["manager", "admin", "employee", "employee_phone", "user"]))

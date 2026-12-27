@@ -32,6 +32,7 @@ from app.models import (
     Message,
     MessageAction,
     MessageHidden,
+    OrderWarning,
     Task,
     User,
     now,
@@ -80,7 +81,7 @@ def locked_conversation(db, conversation_id):
 
 
 def pending_draft():
-    return (
+    ordinary = (
         select(AIDraft.id)
         .where(
             AIDraft.conversation_id == Conversation.id,
@@ -90,6 +91,16 @@ def pending_draft():
         )
         .exists()
     )
+    timestamp = now()
+    order = select(OrderWarning.id).where(
+        OrderWarning.conversation_id == Conversation.id,
+        Conversation.chat_type == "whatsapp",
+        OrderWarning.decision == "pending",
+        OrderWarning.expires_at > timestamp,
+        OrderWarning.created_at > timestamp - timedelta(days=14),
+        OrderWarning.body != "",
+    ).exists()
+    return or_(ordinary, order)
 
 
 def last_activity():
@@ -598,7 +609,8 @@ class NewConversation(MessageInput):
     name: str = Field("", max_length=200)
 
 
-def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None, exact_template=False):
+def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None, exact_template=False,
+            order_warning=False):
     mail = conversation.chat_type == "email"
     message_id = str(body.client_id)
     # A stable client UUID makes HTTP retries idempotent even after losing the response.
@@ -684,7 +696,8 @@ def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None, ex
         if quoted
         else "",
         created_at=timestamp,
-        reply_through_seq=conversation.inbound_seq,
+        # A separate order notice never acknowledges a pending customer question.
+        reply_through_seq=0 if order_warning else conversation.inbound_seq,
         next_attempt_at=None if body.is_private_note else timestamp,
     )
 
@@ -715,7 +728,8 @@ def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None, ex
 
     if not body.is_private_note:
         prepare(msg)
-        supersede(db, conversation.id, "manual_reply")
+        if not order_warning:
+            supersede(db, conversation.id, "manual_reply")
     db.add(msg)
     if attachment and body.text.strip() and not body.is_private_note and not mail:
         caption_id = str(uuid.uuid5(body.client_id, "caption"))
