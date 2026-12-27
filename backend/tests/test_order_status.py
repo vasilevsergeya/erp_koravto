@@ -276,6 +276,8 @@ def test_266_delay_complaint_is_not_a_status_request(api):
     reply = draft(api, record(shipping_number=TRACK), text="I paid a week ago and still nothing!",
                   labels={"facts": ["order_status"], "delay_complaint": True})
     human(reply, "delay_complaint")
+    assert any(f["kind"] == "tracking" and f["value"] == TRACK for f in reply["basis"]["facts"])
+    api.fetch.assert_not_awaited()
 
 
 def test_267_unknown_number_never_falls_back_to_the_only_order(api):
@@ -415,3 +417,14 @@ def test_unverified_legacy_order_is_never_used_for_implicit_tracking(api):
     order = record(shipping_number=TRACK)
     order.pop("cancelled")
     human(draft(api, order, card=None), "order_status_unknown")
+
+
+def test_legacy_61_delay_complaint_retains_verified_tracking_in_private_basis(api):
+    from tests.sales_acceptance import CASES
+    case = next(c for c in CASES if c["id"] == 61)
+    order = {"number": "7004", "shipping_number": TRACK, "project": "fuelparts"}
+    reply = draft(api, order, text=case["message"], order_status_enabled=False,
+                  labels={"templates": ["T19"], "facts": ["tracking"], "delay_complaint": True})
+    human(reply, "delay_complaint")
+    assert any(f["kind"] == "tracking" and f["value"] == TRACK for f in reply["basis"]["facts"])
+    api.fetch.assert_not_awaited()

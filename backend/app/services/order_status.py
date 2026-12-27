@@ -252,7 +252,7 @@ async def resolve(ctx, cfg, features, delay):
         snapshot, features["orders"], ctx["manual"], wording=features.get("wording", ""),
         days=cfg.order_lookup_days, implicit=implicit,
     )
-    if delay or (reason and not implicit):
+    if reason and not implicit:
         return {}, reason, note, {}
     try:
         async with asyncio.timeout(TIMEOUT):
@@ -272,7 +272,9 @@ async def resolve(ctx, cfg, features, delay):
             if reason == "order_needs_manager":
                 status = "Отменён" if order.get("cancelled") else "Полный возврат"
                 return {}, reason, f"Заказ №{number}. Статус 1С — {status}.", {}
-            if facts or not cfg.order_status_enabled:
+            # The delay policy still escalates. Keep a verified tracking fact for the
+            # manager, but never render a normal unshipped reply to a complaint.
+            if facts or delay or not cfg.order_status_enabled:
                 return facts, reason, "", {}
             if detail is None:
                 detail = await checked_card(order)
