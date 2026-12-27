@@ -1,6 +1,7 @@
 """Editable assistant defaults. No vehicle information is inferred from a price."""
-from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.template_data.market_catalog import NAMES, PREFIXES
 

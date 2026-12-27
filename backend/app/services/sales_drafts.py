@@ -315,8 +315,6 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
     if classification is None:
         return finish("human", "invalid_classification")
     d = classification
-    if ctx.get("part_catalog", {}) is None:
-        return finish("human", "catalog_incomplete")
     # Ignore model-selected rule-only templates, including stale classifications.
     bound = {c["code"] for c in ctx.get("market_cards", {}).values()}
     d.templates = [code for code in d.templates if code not in bound]
@@ -343,6 +341,12 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
         verified = {q["number"] for q in quotes}
         f["parts"] = [n for n in f["parts"] if n not in f["unconfirmed_parts"] or n in verified]
         f["only_parts"] = bool(f["parts"] and f["only_parts"])
+    if ctx.get("part_catalog", {}) is None:
+        # A supplier may still have resolved every name from its own catalog snapshot.
+        named = {q["number"] for q in quotes if q.get("mobis", {}).get("price", {}).get("name")}
+        if set(f["parts"]) - named:
+            return finish("human", "catalog_incomplete")
+        ctx = {**ctx, "part_catalog": {}}
     unit_reason, units, warnings, drive = identify(cfg, ctx, f, d, quotes)
     if unit_reason is not None:
         return unit_reply(ctx, cfg, unit_reason, units, base, finish)

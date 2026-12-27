@@ -828,7 +828,7 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
         <NumberInput label="Срок годности проверки каталога, часы" value={c.catalog_ttl_hours} min={1} max={720} onChange={v=>change("catalog_ttl_hours",Number(v))}/>
         <TagsInput label="Запрещённые фразы и обещания" value={c.forbidden} onChange={v=>change("forbidden",v)}/>
       </details>
-      <MarketSettings config={c} change={change} />
+      <MarketSettings config={c} change={(key, value) => set(x => ({ ...x, [key]: value }))} />
       <details>
         <summary>Тарифы моделей для учёта расходов</summary>
         <p className="muted">
