@@ -344,7 +344,9 @@ class MobisClient:
                             "Mobis attempt %s/%s failed on proxy #%s (%s)",
                             attempt, self._attempt_count(), state.index + 1, type(exc).__name__,
                         )
-                        if self.dispatcher.paused:
+                        # A concurrent admin resume during aclose must not replay
+                        # the denied request, even if the global pause has ended.
+                        if isinstance(exc, MobisBlockedError) or self.dispatcher.paused:
                             raise MobisUnavailableError("Mobis access restricted") from None
                     finally:
                         budget.finish(error is not None and not isinstance(error, asyncio.CancelledError))

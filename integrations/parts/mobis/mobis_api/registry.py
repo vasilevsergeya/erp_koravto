@@ -28,9 +28,8 @@ from .dispatcher import Paused, manual_slot, source
 RECHECK = 1800
 CAPACITY = 20
 FAILURE_LIMIT = 3
-# The manual check requires an actual Hyundai price. The legacy recovery
-# probe also accepts a confirmed empty result and keeps its original input.
-MANUAL_REFERENCE = "58310G7A30"
+# A blocked address must return a real price, even for unattended recovery.
+PRICE_REFERENCE = "58310G7A30"
 log = logging.getLogger(__name__)
 
 
@@ -44,6 +43,12 @@ def address(url):
     if ":" in host:
         host = f"[{host}]"
     return f"{u.scheme}://{host}:{u.port}"
+
+
+def endpoint_key(url):
+    """Same identity as the pool's duplicate check, without credentials."""
+    parsed = urlsplit(url)
+    return parsed.hostname, parsed.port
 
 
 def build_url(data, old, hosts):
@@ -109,6 +114,7 @@ def initial(i, url, rev=1):
         name=f"Прокси {i + 1:02d}",
         revision=rev,
         reason="",
+        blocked=False,
         since=None,
         retry_at=None,
         failures=0,
@@ -150,6 +156,9 @@ class Registry(ProxyPool):
         PRAGMA journal_mode=WAL;
         PRAGMA synchronous=NORMAL;
         CREATE TABLE IF NOT EXISTS pool(id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS denials(
+            host TEXT NOT NULL, port INTEGER NOT NULL, denied_at REAL NOT NULL,
+            PRIMARY KEY(host, port));
         CREATE TABLE IF NOT EXISTS alerts(id INTEGER PRIMARY KEY, proxy INTEGER, endpoint TEXT,
             reason TEXT, created REAL, next REAL DEFAULT 0, attempts INTEGER DEFAULT 0, sent REAL);
         """)
@@ -165,6 +174,12 @@ class Registry(ProxyPool):
                 s.disabled = r["reason"]
                 if r.get("revision") is None:
                     raise ValueError("Invalid registry")
+                # Apply the last known denials before the first assignment.
+                # A normal lookup, expiry or restart is never proof of recovery.
+                if s.proxy and (r.get("blocked") or r["last"] == "blocked" or r["health"] == "blocked"):
+                    denied_at = r["last_at"] if r["last"] == "blocked" else r["checked_at"]
+                    self._block(s, r.get("blocked_at") or denied_at or time.time())
+                    self.save(s)
                 # Apply the new limit to active rows saved under the old policy.
                 if not s.disabled and r["failures"] >= FAILURE_LIMIT:
                     self.disable(s, "three_failures")
@@ -186,6 +201,51 @@ class Registry(ProxyPool):
     def shutdown(self):
         self.db.close()
 
+    def _block(self, s, when):
+        # Also remember the endpoint across removal, re-addition and edits.
+        # The dispatcher already sends one alert for the shared access pause.
+        r = self.rows[s.index]
+        self.db.execute(
+            "INSERT OR REPLACE INTO denials VALUES(?,?,?)",
+            (*endpoint_key(s.proxy), when),
+        )
+        if not r.get("blocked"):
+            r["revision"] += 1
+        r.update(blocked=True, blocked_at=when)
+        if not s.disabled:
+            s.disabled = r["reason"] = "blocked"
+            r["since"] = when
+        if s.disabled != "manual":
+            r["retry_at"] = max(r["retry_at"] or 0, when + RECHECK)
+        remaining = min(30, when + 30 - time.time())
+        if remaining > 0:
+            s.denied_until = max(s.denied_until, time.monotonic() + remaining)
+
+    def _clear_block(self, s):
+        r = self.rows[s.index]
+        self.db.execute("DELETE FROM denials WHERE host=? AND port=?", endpoint_key(s.proxy))
+        r.update(blocked=False, blocked_at=None)
+        if s.disabled == "manual":
+            r["revision"] += 1
+        else:
+            self.enable(s)
+
+    def _finish_check(self, s, manual, elapsed, error):
+        r = self.rows[s.index]
+        passed = error is None and (s.disabled != "slow" or elapsed < 4)
+        if r.get("blocked"):
+            if passed and r.get("check_detail") == "price":
+                self._clear_block(s)
+                return
+        elif manual:
+            # A manual probe must not override unrelated automatic holds.
+            return
+        elif passed and r["retry_at"]:
+            self.enable(s)
+            return
+        if r["retry_at"]:
+            r["retry_at"] = time.time() + RECHECK
+
     def disable(self, s, reason):
         r = self.rows[s.index]
         was_active = not s.disabled
@@ -204,6 +264,8 @@ class Registry(ProxyPool):
 
     def enable(self, s):
         r = self.rows[s.index]
+        if r.get("blocked"):
+            raise Conflict("Сначала проверьте доступ прокси к MOBIS и дождитесь подтверждения цены.")
         s.disabled = ""
         s.failures = 0
         r.update(
@@ -255,7 +317,7 @@ class Registry(ProxyPool):
         self.start(s)
         return s
 
-    async def release(self, s, elapsed, error, *, diagnostic=False):
+    async def release(self, s, elapsed, error, *, diagnostic=False, check_revision=None):
         # Record before releasing the slot. There is only one operation per slot.
         r = self.rows[s.index]
         code = outcome(error)
@@ -268,7 +330,12 @@ class Registry(ProxyPool):
             r["times"] = (r["times"] + [ms])[-20:]
         try:
             with self.db:
-                if not diagnostic and not s.disabled and code not in ("interrupted", "blocked", "rate", "maintenance"):
+                if code == "blocked":
+                    self._block(s, r["last_at"])
+                elif check_revision is not None:
+                    if r["revision"] == check_revision:
+                        self._finish_check(s, diagnostic, elapsed, error)
+                elif not diagnostic and not s.disabled and code not in ("interrupted", "rate", "maintenance"):
                     r["failures"] = 0 if code == "ok" else r["failures"] + 1
                     r["window"] = (r.get("window", []) + [ms])[-5:]
                     if r["failures"] >= FAILURE_LIMIT:
@@ -320,12 +387,11 @@ class Registry(ProxyPool):
                     s.warmed.clear()
                 elif op in ("add", "edit"):
                     url = build_url(data, s.proxy, self.hosts)
-                    a = urlsplit(url)
+                    key = endpoint_key(url)
                     if any(
                         x != s
                         and x.proxy
-                        and (urlsplit(x.proxy).hostname, urlsplit(x.proxy).port)
-                        == (a.hostname, a.port)
+                        and endpoint_key(x.proxy) == key
                         for x in self.states
                     ):
                         raise Conflict("Этот адрес и порт уже используются.")
@@ -336,10 +402,16 @@ class Registry(ProxyPool):
                         s.generation += 1
                         s.proxy = url
                         was_manual = s.disabled == "manual"
+                        blocked_at = r.get("blocked_at")
+                        saved = self.db.execute(
+                            "SELECT denied_at FROM denials WHERE host=? AND port=?", key
+                        ).fetchone()
                         r = self.rows[s.index] = initial(s.index, url, r["revision"])
                         s.disabled = r["reason"] = "manual" if was_manual else ""
                         if was_manual:
                             r["since"] = time.time()
+                        if saved or blocked_at:
+                            self._block(s, saved[0] if saved else blocked_at)
                     r.update(
                         name=data["name"].strip() or f"Прокси {s.index + 1:02d}",
                         revision=r["revision"] + 1,
@@ -371,7 +443,8 @@ class Registry(ProxyPool):
             s.queue_seconds = 0.0
             start = time.monotonic()
             error = None
-            number = MANUAL_REFERENCE if manual else "877112K000"
+            require_price = manual or r.get("blocked")
+            number = PRICE_REFERENCE if require_price else "877112K000"
             detail = None
             try:
                 # A known query validates the actual catalogue response, not just TCP.
@@ -390,8 +463,9 @@ class Registry(ProxyPool):
                         s.proxy,
                     )
                     part = parse_price(html, number)
-                    detail = "no_match" if part is None else "price" if part.price else "no_price"
-                    if manual and (not part or not part.price):
+                    priced = part and part.price and int(part.price) > 0
+                    detail = "no_match" if part is None else "price" if priced else "no_price"
+                    if require_price and not priced:
                         raise MobisInvalidResponseError("Control part price not confirmed")
             except asyncio.CancelledError as exc:
                 error = exc
@@ -400,6 +474,10 @@ class Registry(ProxyPool):
                 error = exc
                 self.client.dispatcher.observe(s.index, exc)
                 await self.client._discard_client(s)
+            except Exception as exc:
+                # A failed parser or transport must never look like a successful check.
+                error = exc
+                raise
             finally:
                 manual_slot.reset(slot_token)
                 source.reset(token)
@@ -412,12 +490,7 @@ class Registry(ProxyPool):
                     checked_at=time.time(),
                     check_ms=round(elapsed * 1000),
                 )
-                if not manual and r["revision"] == revision and r["retry_at"]:
-                    if error is None and (s.disabled != "slow" or elapsed < 4):
-                        self.enable(s)
-                    else:
-                        r["retry_at"] = time.time() + RECHECK
-                await self.release(s, elapsed, error, diagnostic=manual)
+                await self.release(s, elapsed, error, diagnostic=manual, check_revision=revision)
             return r["health"]
 
     async def recover(self):

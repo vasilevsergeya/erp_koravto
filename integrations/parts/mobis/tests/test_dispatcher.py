@@ -137,6 +137,7 @@ def test_shared_denial_stops_other_sources_and_survives_restart(tmp_path, status
             assert all(isinstance(exc, MobisUnavailableError) for exc in results)
             assert len(calls) == 1
             assert not any(r["failures"] for r in client.pool.rows)
+            assert sum(bool(s.disabled) for s in client.pool.states) == (status == 403)
             assert client.dispatcher.reason == reason
             assert client.pool.lease()["reason"] == "source_" + reason
             assert client.pool.snapshot()["pending"] == 1
@@ -159,6 +160,7 @@ def test_shared_denial_stops_other_sources_and_survives_restart(tmp_path, status
             if reason == "blocked":
                 await dispatch(client.pool, resume, False)
                 assert not gate.paused
+                assert sum(s.disabled == "blocked" for s in client.pool.states) == 1
             else:
                 assert int(gate.retry_after()) >= 718
                 with pytest.raises(Conflict):
@@ -280,6 +282,8 @@ def test_admin_checks_every_slot_once_after_a_denial_without_resuming(tmp_path):
                         await dispatch(pool, {"op": "check", "id": 2, "revision": 1}, True)
             assert paused_at == client.dispatcher.paused_at
             assert pool.states[7].disabled == "manual"
+            assert {r["id"] for r in pool.rows if r["reason"] == "blocked"} == blocked
+            assert {s.index + 1 for s in pool.states if s.disabled} == blocked | {8}
             assert client.pool.snapshot()["pending"] == 2  # manual disable + one source pause
             assert [i for i, path in seen if "Load" in path] == list(range(1, 21))
             assert len(seen) == 40
@@ -346,4 +350,124 @@ def test_no_false_positive_or_rotation_change_on_manual_check(tmp_path):
             assert c.dispatcher.paused
         finally:
             c.pool.shutdown()
+    asyncio.run(run())
+
+
+def test_existing_denials_are_excluded_on_startup_until_price_confirmed(tmp_path):
+    async def run():
+        c = managed(tmp_path)
+        refused = time.time() - 600
+        denied = {1, 6, 7}
+        with c.pool.db:
+            for state, row in zip(c.pool.states, c.pool.rows):
+                row.pop("blocked")
+                code = "blocked" if row["id"] in denied else "ok"
+                row.update(health=code, last=code, checked_at=refused, last_at=refused)
+                c.pool.save(state)
+        c.pool.shutdown()
+        for _ in range(2):
+            c = managed(tmp_path)
+            p = c.pool
+            try:
+                status = await dispatch(p, {"op": "status"}, True)
+                assert status["active"] == 17 and not c.dispatcher.paused
+                assert {r["id"] for r in p.rows if r["reason"] == "blocked"} == denied
+                assert p.snapshot()["pending"] == 0
+                assert all(p.rows[i - 1]["retry_at"] == refused + 1800 for i in denied)
+                assert all(p.rows[i - 1]["revision"] == 2 for i in denied)
+                assert {p._next_proxy(time.monotonic()).index + 1 for _ in range(34)} == (
+                    set(range(1, 21)) - denied
+                )
+                with pytest.raises(Conflict):
+                    await p.change("enable", 1, {"revision": 2})
+            finally:
+                p.shutdown()
+        c = managed(tmp_path)
+        try:
+            c._get_once = AsyncMock(return_value=PRICE.format("58310G7A30"))
+            result = await dispatch(c.pool, dict(op="check", id=1, revision=2), False)
+            assert result["proxies"][0]["reason"] == ""
+            assert result["proxies"][0]["retry_at"] is None
+            assert result["proxies"][0]["check_detail"] == "price"
+        finally:
+            c.pool.shutdown()
+        c = managed(tmp_path)
+        assert {r["id"] for r in c.pool.rows if r.get("blocked")} == {6, 7}
+        c.pool.shutdown()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("manual", [True, False])
+def test_denial_needs_fresh_price_from_same_proxy(tmp_path, manual):
+    async def run():
+        c = managed(tmp_path)
+        p = c.pool
+        row, state = p.rows[0], p.states[0]
+        try:
+            c._get_once = AsyncMock(side_effect=MobisBlockedError())
+            with pytest.raises(MobisUnavailableError):
+                await c.get_prices("X00003", "KIA")
+            assert c._get_once.await_count == 1
+            assert row["blocked"] and state.disabled == row["reason"] == "blocked"
+            assert row["failures"] == 0 and 1795 < row["retry_at"] - time.time() <= 1800
+            if not manual:
+                assert c.dispatcher.resume(dict(confirmed=True, paused_at=c.dispatcher.paused_at))
+            with pytest.raises(Conflict):
+                await p.check(1, row["revision"], manual=manual)
+            state.denied_until = 0
+            c._get_once = AsyncMock(side_effect=[
+                EMPTY, PRICE.format("XX9000"), PRICE.format("58310G7A30").replace("6,270", "-"),
+                PRICE.format("58310G7A30").replace("6,270", "0"), TimeoutError(), PRICE.format("58310G7A30"),
+            ])
+            for expected in ["response", "response", "response", "response", "timeout"]:
+                row["retry_at"] = time.time() - 1
+                assert await p.check(1, row["revision"], manual=manual) == expected
+                assert row["blocked"] and state.disabled == "blocked"
+                assert row["retry_at"] > time.time() + 1795
+                with pytest.raises(Conflict):
+                    await p.change("enable", 1, {"revision": row["revision"]})
+            assert await p.check(1, row["revision"], manual=manual) == "ok"
+            assert not state.disabled and not row["blocked"] and not row["retry_at"]
+            assert c.dispatcher.paused is manual
+            assert c._get_once.await_count == 6
+            for call in c._get_once.await_args_list:
+                assert call.args[1]["inText"] == "58310G7A30" and call.args[-1] == state.proxy
+        finally:
+            p.shutdown()
+    asyncio.run(run())
+
+
+def test_scheduled_recovery_respects_gate_and_never_uses_expiry_as_success(tmp_path, monkeypatch):
+    async def run():
+        c = managed(tmp_path)
+        p = c.pool
+        state, row = p.states[0], p.rows[0]
+        try:
+            c._get_once = AsyncMock(side_effect=[MobisBlockedError(), EMPTY, PRICE.format("58310G7A30")])
+            await p.check(1, row["revision"], manual=True)
+            state.denied_until = 0
+            row["retry_at"] = time.time() - 1
+            tick = 0
+
+            async def clock(seconds):
+                nonlocal tick
+                tick += 1
+                assert seconds == 15
+                if tick == 2:
+                    assert c._get_once.await_count == 1 and state.disabled == "blocked"
+                    assert c.dispatcher.resume(dict(confirmed=True, paused_at=c.dispatcher.paused_at))
+                if tick == 3:
+                    assert c._get_once.await_count == 2 and state.disabled == "blocked"
+                    assert row["retry_at"] > time.time() + 1795
+                    row["retry_at"] = time.time() - 1
+                if tick == 4:
+                    raise asyncio.CancelledError
+
+            monkeypatch.setattr(asyncio, "sleep", clock)
+            with pytest.raises(asyncio.CancelledError):
+                await p.recover()
+            assert not state.disabled and not row["blocked"] and row["retry_at"] is None
+            assert c._get_once.await_count == 3
+        finally:
+            p.shutdown()
     asyncio.run(run())
