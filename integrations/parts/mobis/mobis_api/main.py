@@ -15,7 +15,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from .client import MobisClient, MobisClientError, MobisUnavailableError
 from .config import load_settings
 from .control import control
-from .models import BrandStores, PriceResponse, Store, StoresResponse
+from .models import AvailabilityResponse, BrandStores, PriceResponse, Store, StoresResponse
 from .parser import MobisBlockedError
 
 
@@ -157,3 +157,25 @@ async def part_stores(
             for brand in stores_by_brand
         ],
     )
+
+
+@app.get(
+    "/internal/assistant/parts/{part_number}/availability",
+    include_in_schema=False,
+    dependencies=[Depends(verify_basic_auth)],
+)
+async def assistant_availability(
+    request: Request,
+    part_number: str = Depends(normalize_part_number),
+    client: MobisClient = Depends(get_client),
+) -> AvailabilityResponse:
+    # The public reverse proxy preserves the external Host on prefixed routes.
+    if request.url.hostname != "mobis":
+        raise HTTPException(status_code=404, detail="Not Found")
+    try:
+        available = await client.has_stock(part_number)
+    except MobisUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "5"}) from exc
+    except (MobisBlockedError, MobisClientError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return AvailabilityResponse(part_number=part_number, available=available)

@@ -9,6 +9,7 @@ from decimal import Decimal
 from enum import IntEnum
 
 from app.integrations.parts import normalize_part_number
+from app.services.assistant_mobis import DraftCache
 from app.services.catalog_quotes import (
     LOOKUP_SECONDS,
     MOBIS_TERMINAL_ERRORS,
@@ -19,9 +20,9 @@ from app.services.parts_pricing import amount_usd, catalog_articles
 from app.services.site_prices import search_url
 
 
-async def checked(read, number):
+async def checked(read, number, *, mobis=True):
     details = {}
-    result = await supplier_lookup(read, number, details)
+    result = await supplier_lookup(read, number, details, draft_mobis=mobis)
     if result is None:
         if details.get("status") == "not_found":
             return {"state": "not_found"}
@@ -34,7 +35,7 @@ async def checked(read, number):
     return {"state": "ok", **result}
 
 
-async def fetch_part(client, number, formula, membership=catalog_articles):
+async def fetch_part(client, number, formula, membership=catalog_articles, *, cache=None):
     fact = {"number": number, "checked_at": datetime.now(timezone.utc).isoformat()}
 
     try:
@@ -46,14 +47,20 @@ async def fetch_part(client, number, formula, membership=catalog_articles):
     mobis_markup = mobis["markup"] if mobis else 0
     renault_markup = articles.get("RENAULT", {}).get("markup", 0)
 
+    cached = None
+    observation = {"part_number": number, "checked_at": fact["checked_at"]}
+
     async def price():
-        data = await client.mobis_price(number)
+        data = cached.model_dump() if cached else await client.mobis_price(number)
         if data["part_number"] != number:
             raise ValueError("invalid_number")
         prices = [
             amount_usd(formula, data["price_" + brand], mobis_markup)
             for brand in ("HYUNDAI", "KIA")
         ]
+        for brand in ("HYUNDAI", "KIA"):
+            raw = data["price_" + brand]
+            observation["price_" + brand] = str(raw) if raw is not None else None
         values = [p for p in prices if p is not None and Decimal(p) > 0]
         name = data.get("english_name")
         if name is not None and not isinstance(name, str):
@@ -65,15 +72,10 @@ async def fetch_part(client, number, formula, membership=catalog_articles):
         }
 
     async def stores():
-        data = await client.mobis_stores(number)
-        if data["part_number"] != number or len(data["brands"]) != 2:
-            raise ValueError("invalid_stores")
-        brands = {b["brand"]: b["stores"] for b in data["brands"]}
-        if brands.keys() != {"HYUNDAI", "KIA"} or not all(
-            isinstance(s, list) for s in brands.values()
-        ):
-            raise ValueError("invalid_stores")
-        return {"available": any(brands.values())}
+        data = cached.model_dump() if cached else await client.mobis_availability(number)
+        if data["part_number"] != number or type(data["available"]) is not bool:
+            raise ValueError("invalid_availability")
+        return {"available": data["available"]}
 
     async def renault():
         data = await client.renault_parts([number])
@@ -90,10 +92,23 @@ async def fetch_part(client, number, formula, membership=catalog_articles):
         }
 
     if "." not in number:
-        p, s = await asyncio.gather(checked(price, number), checked(stores, number))
-        fact["mobis"] = {"price": p, "stores": s}
-        if p["state"] != "ok" or s["state"] != "ok":
+        if cache is not None:
+            cached = await cache.read(number)
+            if cached:
+                fact["checked_at"] = cached.checked_at.isoformat()
+                fact["cached"] = True
+            elif cache.paused:
+                return {**fact, "catalog_error": True, "error_code": "mobis_paused"}
+        p = await checked(price, number)
+        if p["state"] != "ok":
+            fact["mobis"] = {"price": p}
             return fact
+        s = await checked(stores, number)
+        fact["mobis"] = {"price": p, "stores": s}
+        if s["state"] != "ok":
+            return fact
+        if cache is not None and not cached:
+            await cache.save({**observation, "english_name": p["name"], "available": s["available"]})
         if not s["available"]:
             fact["mobs_catalog"] = {
                 "found": mobis is not None,
@@ -101,7 +116,7 @@ async def fetch_part(client, number, formula, membership=catalog_articles):
             }
         if p["usd"] or s["available"]:
             return fact
-    fact["renault"] = await checked(renault, number)
+    fact["renault"] = await checked(renault, number, mobis=False)
     return fact
 
 
@@ -115,28 +130,37 @@ def recognized_number(quote):
 async def fetch_parts(numbers, formula):
     from app.services.catalog_health import failure, report
 
-    limit = asyncio.Semaphore(3)
-    results: list[dict | None] = [None] * len(numbers)
-
-    async def one(client, i, n):
-        async with limit:
-            results[i] = await fetch_part(client, normalize_part_number(n), formula)
-            await report([failure(results[i])])
-
+    parts = [normalize_part_number(n) for n in numbers]
+    results = {}
+    cache = DraftCache()
+    reason = "mobis_paused"
     try:
         async with assistant_parts_client() as client, asyncio.timeout(LOOKUP_SECONDS):
-            await asyncio.gather(*(one(client, i, n) for i, n in enumerate(numbers)))
+            for number in dict.fromkeys(parts):
+                fact = await fetch_part(client, number, formula, cache=cache)
+                results[number] = fact
+                if fact.get("error_code") == "mobis_paused" or (
+                    fact.get("cached") and not fact.get("renault")
+                ):
+                    # Neither a skipped row nor a cache hit is a live health check.
+                    continue
+                refused = any(
+                    r.get("error_code") in {*MOBIS_TERMINAL_ERRORS.values(), "http_401", "http_403", "http_429"}
+                    for r in fact.get("mobis", {}).values()
+                )
+                if refused:
+                    await cache.pause()
+                await report([failure(fact)])
+                if refused:
+                    break
     except (OSError, TimeoutError, configparser.Error) as exc:
-        # Keep completed lines. An expired batch is not evidence of a broken SQLite file.
-        code = "batch_timeout" if isinstance(exc, TimeoutError) else "catalog_config"
-        missing = []
-        for i, result in enumerate(results):
-            if result is None:
-                results[i] = dict(number=normalize_part_number(numbers[i]), catalog_error=True,
-                                  checked_at=datetime.now(timezone.utc).isoformat(), error_code=code)
-                missing.append(code)
-        await report(missing)
-    return results
+        reason = "batch_timeout" if isinstance(exc, TimeoutError) else "catalog_config"
+        await report([reason])
+    for number in parts:
+        if number not in results:
+            results[number] = dict(number=number, catalog_error=True, error_code=reason,
+                                   checked_at=datetime.now(timezone.utc).isoformat())
+    return [results[number] for number in parts]
 
 
 class CatalogKind(IntEnum):

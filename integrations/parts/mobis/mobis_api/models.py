@@ -30,3 +30,8 @@ class BrandStores(BaseModel):
 class StoresResponse(BaseModel):
     part_number: str
     brands: list[BrandStores]
+
+
+class AvailabilityResponse(BaseModel):
+    part_number: str
+    available: bool

@@ -105,10 +105,7 @@ def feed(part):
         "price_KIA": 295000,
         "english_name": "FILTER",
     }
-    client.mobis_stores.return_value = {
-        "part_number": part,
-        "brands": [{"brand": "HYUNDAI", "stores": []}, {"brand": "KIA", "stores": []}],
-    }
+    client.mobis_availability.return_value = {"part_number": part, "available": False}
     client.renault_parts.return_value = {
         "items": [{"part_number": part, "price": 200000, "stock": 1}]
     }

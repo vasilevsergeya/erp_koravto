@@ -345,9 +345,11 @@ class MobisClient:
     async def get_prices(self, part_number: str, brand: str | None = None) -> dict[str, ParsedPrice | None]:
         return await self._brands(lambda name: self.get_brand_price(part_number, name), brand)
 
-    async def get_brand_stores(self, part_number: str, brand: str) -> list[ParsedStore]:
+    async def get_brand_stores(
+        self, part_number: str, brand: str, *, first_page_only: bool = False,
+    ) -> list[ParsedStore]:
         def parse_store_page(html: str) -> tuple[list[ParsedStore], int]:
-            return parse_stores(html), parse_max_page(html)
+            return parse_stores(html), 1 if first_page_only else parse_max_page(html)
 
         params = {"pageIndex": 1, "hkgb": BRANDS[brand], "stype": "", "sido": "", "sigungu": "", "ptno": part_number}
         stores, max_page = await self._collect_with_retry(
@@ -368,6 +370,17 @@ class MobisClient:
 
     async def get_stores(self, part_number: str, brand: str | None = None) -> dict[str, list[ParsedStore]]:
         return await self._brands(lambda name: self.get_brand_stores(part_number, name), brand)
+
+    async def has_stock(self, part_number: str) -> bool:
+        """Only two confirmed empty pages establish absence. A refusal stops the lookup."""
+        try:
+            async with asyncio.timeout(self.settings.request_deadline_seconds), lookup_budget():
+                for brand in BRANDS:
+                    if await self.get_brand_stores(part_number, brand, first_page_only=True):
+                        return True
+                return False
+        except TimeoutError:
+            raise MobisUnavailableError("Mobis request deadline exceeded; availability is unknown") from None
 
 
 def is_source_blocked(exc: Exception) -> bool:

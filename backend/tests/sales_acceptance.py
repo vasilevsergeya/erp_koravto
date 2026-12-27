@@ -172,16 +172,9 @@ def fixture(case):
                 "price_KIA": k,
                 "english_name": "" if i == 69 else "FILTER",
             }
-            stores = {
-                "part_number": n,
-                "brands": [
-                    {"brand": "HYUNDAI", "stores": [{}] if available else []},
-                    {"brand": "KIA", "stores": []},
-                ],
-            }
             client = AsyncMock()
             client.mobis_price.return_value = price
-            client.mobis_stores.return_value = stores
+            client.mobis_availability.return_value = {"part_number": n, "available": available}
             if i in (39, 63) or kind == 5:
                 import httpx
 

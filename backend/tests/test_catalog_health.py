@@ -29,7 +29,7 @@ def test_source_refusal_is_bounded():
 
 
 def test_batch_preserves_completed_rows(monkeypatch):
-    async def lookup(client, number, formula):
+    async def lookup(client, number, formula, *, cache):
         if number == "X2":
             await asyncio.sleep(10)
         return {"number": number, "mobis": {"price": {"state": "ok", "usd": "12.00"}}}

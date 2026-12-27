@@ -45,6 +45,7 @@ def requested_numbers(parts: list[str], messages: list[dict]) -> list[str]:
 MOBIS_TERMINAL_ERRORS = {
     "Mobis access restricted": "mobis_blocked",
     "No available proxies": "mobis_no_proxies",
+    "Assigned proxy unavailable": "mobis_proxy_unavailable",
     "Five failed attempts for this lookup": "mobis_attempts_exhausted",
 }
 SUPPLIER_ATTEMPTS = 6
@@ -54,7 +55,7 @@ REQUEST_SECONDS = 50
 LOOKUP_SECONDS = 2 * SUPPLIER_ATTEMPTS * (REQUEST_SECONDS + 5) + 5
 
 
-async def supplier_lookup(read, part, diagnostics):
+async def supplier_lookup(read, part, diagnostics, *, draft_mobis=False):
     for attempt in range(1, SUPPLIER_ATTEMPTS + 1):
         diagnostics["attempts"] = attempt
         pause = min(0.25 * 2 ** (attempt - 1), 4)
@@ -67,10 +68,13 @@ async def supplier_lookup(read, part, diagnostics):
                 body = response.json()
             except ValueError:
                 body = None
-            if response.status_code == 503 and isinstance(body, dict):
+            if draft_mobis and response.status_code in (401, 403, 429):
+                diagnostics["error_code"] = f"http_{response.status_code}"
+                return None
+            if response.status_code in (502, 503) and isinstance(body, dict):
                 detail = str(body.get("detail", "")).strip()
                 terminal = MOBIS_TERMINAL_ERRORS.get(detail)
-                if "(MobisBlockedError)" in detail:  # Older service versions.
+                if "(MobisBlockedError)" in detail or detail == "Mobis denied access":
                     terminal = "mobis_blocked"
                 if terminal:
                     diagnostics["error_code"] = terminal
@@ -97,6 +101,9 @@ async def supplier_lookup(read, part, diagnostics):
             diagnostics["error_code"] = "transport_error"
         except (KeyError, TypeError, ValueError, InvalidOperation):
             diagnostics["error_code"] = "invalid_response"
+            if draft_mobis:
+                # Repeating a malformed supplier response can repeat the entire lookup.
+                return None
         else:
             diagnostics.pop("error_code", None)
             return value

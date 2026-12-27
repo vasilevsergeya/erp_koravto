@@ -49,6 +49,13 @@ class PartsClient:
     async def mobis_stores(self, part_number: str, brand: Literal["HYUNDAI", "KIA"] | None = None) -> dict:
         return await self._mobis_part(part_number, "stores", brand)
 
+    async def mobis_availability(self, part_number: str) -> dict:
+        number = quote(normalize_part_number(part_number), safe="")
+        url = self.mobis.base_url.copy_with(path=f"/internal/assistant/parts/{number}/availability")
+        response = await self.mobis.get(url)
+        response.raise_for_status()
+        return response.json()
+
     async def _mobis_part(self, part_number: str, kind: str, brand: str | None) -> dict:
         response = await self.mobis.get(
             f"parts/{quote(normalize_part_number(part_number), safe='')}/{kind}",
