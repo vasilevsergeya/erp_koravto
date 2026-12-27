@@ -26,6 +26,7 @@ class Settings:
     proxy_cooldown_seconds: float = 2.0
     proxy_slow_seconds: float = 8.0
     session_ttl_seconds: float = 900.0
+    global_interval_seconds: float = 1.0
 
 
 def normalize_proxy_url(proxy: str, default_scheme: str = "http") -> str:
@@ -108,6 +109,7 @@ def load_settings(config_path: str | os.PathLike[str] | None = None) -> Settings
         mobis_base_url=config.get("mobis", "base_url", fallback="https://www.mobis-as.com").rstrip("/"),
         timeout_seconds=config.getfloat("mobis", "timeout_seconds", fallback=30.0),
         request_attempts=max(1, request_attempts),
+        global_interval_seconds=max(1.0, config.getfloat("mobis", "global_interval_seconds", fallback=1.0)),
         max_store_pages=config.getint("mobis", "max_store_pages", fallback=100),
         proxies=proxies,
         request_deadline_seconds=max(1.0, config.getfloat("mobis", "request_deadline_seconds", fallback=45.0)),

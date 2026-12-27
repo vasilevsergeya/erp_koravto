@@ -62,11 +62,12 @@ def test_valid_empty_returns_after_one_attempt_and_rotation_survives_calls():
         for number in ("877112K000", "877112K000", "877112K001", "877112K002"):
             assert await c.get_brand_price(number, "HYUNDAI") is None
         a, b = c.settings.proxies
-        assert c.seen == [a, a, b, a]
+        assert c.seen == [a, b, a]
+        assert c.cache.hits == 1
     asyncio.run(run())
 
 
-def test_maintenance_followed_by_network_errors_does_not_return_null():
+def test_maintenance_pauses_catalogue_without_retries():
     class Client(MobisClient):
         calls = 0
         async def _get_once(self, *args):
@@ -78,7 +79,7 @@ def test_maintenance_followed_by_network_errors_does_not_return_null():
         c = Client(settings())
         with pytest.raises(MobisUnavailableError):
             await c.get_brand_price("877112K000", "HYUNDAI")
-        assert c.calls == 3
+        assert c.calls == 1 and c.dispatcher.reason == "maintenance"
         assert not any(s.busy for s in c.pool.states)
     asyncio.run(run())
 
@@ -101,7 +102,8 @@ def test_sessions_and_cookies_reused_without_crossing_proxies():
             return httpx.AsyncClient(base_url=self.settings.mobis_base_url, transport=httpx.MockTransport(handle))
     async def run():
         c = Client()
-        for number in ("877112K000", "877112K001") * 2:
+        # Use distinct numbers so every turn exercises a real session.
+        for number in ("877112K000", "877112K001", "877112K002", "877112K003"):
             assert (await c.get_brand_price(number, "KIA")).price == "6270"
         assert c.created == list(c.settings.proxies)
         assert [p for p, path in c.calls if path.endswith("Load_v2.do")] == c.created * 2
@@ -130,7 +132,8 @@ def test_each_proxy_has_at_most_one_active_operation_across_api_calls():
         c.max_active = 0
         await asyncio.gather(*(c.get_prices("877112K000") for _ in range(5)))
         assert c.max_active == 1
-        await asyncio.gather(c.get_prices("877112K000"), c.get_prices("877112K001"))
+        assert c.cache.joined == 8
+        await asyncio.gather(c.get_prices("877112K001"), c.get_prices("877112K002"))
         assert c.max_active == 2
         assert not any(s.busy for s in c.pool.states)
     asyncio.run(run())
@@ -149,7 +152,9 @@ def test_brands_share_one_proxy_and_selected_brand_is_respected():
         assert sorted(c.seen) == [("H", proxy), ("K", proxy)]
         c.seen.clear()
         assert set(await c.get_prices("877112K000", "KIA")) == {"KIA"}
-        assert c.seen == [("K", proxy)]
+        assert not c.seen and c.cache.hits == 1
+        assert set(await c.get_prices("877112K001", "KIA")) == {"KIA"}
+        assert c.seen == [("K", c.settings.proxies[1])]
     asyncio.run(run())
 
 
@@ -203,7 +208,7 @@ def test_full_inventory_still_collects_all_pages_and_rejects_partial_result():
         assert c.pages == [1, 2, 3]
         c.bad_second = True
         with pytest.raises(MobisUnavailableError):
-            await c.get_brand_stores("877112K000", "KIA")
+            await c.get_brand_stores("877112K001", "KIA")
     asyncio.run(run())
 
 

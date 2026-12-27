@@ -78,3 +78,43 @@ class DraftCache:
         except (RedisError, OSError):
             _local_pause_until = time.monotonic() + PAUSE_SECONDS
             logging.getLogger("crm").warning("catalog.pause_not_persisted")
+
+
+def draft_progress(db=None):
+    """Admin counters only. Do not select message text, results or customer details."""
+    from sqlalchemy import func, select
+
+    from app.core.db import SessionLocal
+    from app.models import AIDraft, Conversation, CustomerNumber
+    from app.services.catalog_jobs import JOB
+
+    if db is None:
+        with SessionLocal() as session:
+            return draft_progress(session)
+    number = (
+        select(func.min(CustomerNumber.number))
+        .where(CustomerNumber.customer_id == Conversation.customer_id)
+        .correlate(Conversation).scalar_subquery()
+    )
+    job = AIDraft.entities[JOB]
+    rows = db.execute(
+        select(AIDraft.id, AIDraft.conversation_id, number, AIDraft.updated_at,
+               func.jsonb_array_length(job["numbers"]), job["completed"].as_integer(),
+               job["due_at"].as_float(), job["token"].as_string())
+        .join(Conversation)
+        .where(AIDraft.decision == "pending", AIDraft.state.in_(("generating", "queued")),
+               AIDraft.reason == "checking_catalog", AIDraft.entities.op("?")(JOB))
+        .order_by(AIDraft.updated_at.desc())
+    )
+    stamp = time.time()
+    result = []
+    for ident, cid, public, updated, total, completed, due_at, lease in rows:
+        status = "waiting"
+        if due_at > stamp:
+            status = "running" if lease else "paused"
+        result.append(dict(
+            draft_id=ident, conversation_id=cid, number=f"C-{public:05d}" if public else None,
+            total=total, completed=completed, pending=total - completed, state=status,
+            updated_at=updated.timestamp(), resume_at=due_at if status == "paused" else None,
+        ))
+    return result

@@ -13,6 +13,7 @@ from .client import MobisUnavailableError, lookup_budget
 from .inventory import parse_inventory, normalize_part_number, UpstreamError
 from .parser import MobisInvalidResponseError, validate_source_status
 from .registry import Conflict, Registry, outcome
+from .dispatcher import source
 
 log = logging.getLogger(__name__)
 
@@ -112,7 +113,7 @@ def stock_snapshot(pool):
         busy=sum(r["busy"] for r in rows),
         rotation="round_robin",
         direct_fallback=False,
-        min_interval_seconds=1,
+        min_interval_seconds=pool.settings.proxy_min_interval_seconds,
         max_attempts=5,
     )
 
@@ -121,7 +122,11 @@ async def dispatch(pool, data, stock_only):
     op = data["op"]
     if stock_only:
         if op == "stock":
-            return await stock(pool.client, data["part_number"])
+            token = source.set("service")
+            try:
+                return await stock(pool.client, data["part_number"])
+            finally:
+                source.reset(token)
         if op == "status":
             return stock_snapshot(pool)
         raise ValueError()
@@ -129,7 +134,10 @@ async def dispatch(pool, data, stock_only):
         return pool.lease()
     if op == "ack":
         return pool.acknowledge(data["id"])
-    if op == "check":
+    if op == "resume":
+        if not pool.client.dispatcher.resume(data):
+            raise Conflict("Пауза изменилась или возобновление пока недоступно.")
+    elif op == "check":
         await pool.check(data["id"], data["revision"])
     elif op != "list":
         await pool.change(op, data.get("id"), data)

@@ -1,0 +1,192 @@
+"""One rate budget and circuit breaker for all outbound catalogue traffic.
+
+The MOBIS service runs a single event loop. There is no second queue in a
+worker or in a health check. Only the pause needs to survive a service restart.
+"""
+from __future__ import annotations
+
+import asyncio
+import math
+import time
+from collections import Counter, deque
+from contextvars import ContextVar
+from email.utils import parsedate_to_datetime
+
+from .parser import (
+    MobisBlockedError, MobisMaintenanceError, MobisRateLimitedError, MobisSourceError,
+)
+
+source: ContextVar[str] = ContextVar("mobis_source", default="onec")
+PRIORITIES = {"onec": 0, "ai": 1, "bulk": 2, "service": 3}
+
+
+class Paused(MobisSourceError):
+    """No request was sent. Never charge a proxy or retry this as a failure."""
+
+
+def retry_seconds(value: str | None) -> float:
+    if not value:
+        return 0
+    try:
+        if value.strip().isascii() and value.strip().isdigit():
+            return float(int(value))
+        return max(0.0, parsedate_to_datetime(value).timestamp() - time.time())
+    except (TypeError, ValueError, OverflowError, OSError):
+        return 0
+
+
+class Dispatcher:
+    def __init__(self, interval: float = 1.0):
+        self.interval = interval
+        self.reason = ""
+        self.paused_at = self.retry_at = None
+        self.persist = None
+        self._changed = asyncio.Event()
+        self._waiting = {}
+        self._active = set()
+        self._starts = deque()
+        self._failures = {}
+        self._next = 0.0
+        self._seq = 0
+        self._pending = Counter()
+
+    def attach(self, db, rows):
+        db.execute("""CREATE TABLE IF NOT EXISTS source_pause(
+            id INTEGER PRIMARY KEY CHECK(id=1), reason TEXT NOT NULL, since REAL, retry_at REAL)""")
+        saved = db.execute("SELECT reason,since,retry_at FROM source_pause WHERE id=1").fetchone()
+
+        def persist(notify):
+            with db:
+                db.execute("INSERT OR REPLACE INTO source_pause VALUES(1,?,?,?)",
+                           (self.reason, self.paused_at, self.retry_at))
+                if notify:
+                    db.execute("""INSERT INTO alerts(proxy,endpoint,reason,created)
+                                  VALUES(0,'MOBIS',?,?)""", ("source_" + self.reason, self.paused_at))
+
+        self.persist = persist
+        if saved:
+            self.reason, self.paused_at, self.retry_at = saved
+        elif (not any(not r["reason"] for r in rows)
+              and sum(r["last"] == "blocked" for r in rows) >= 3):
+            # Migration from the per-proxy policy. Respect the existing denial
+            # before starting recovery. No synthetic notification for old events.
+            self.reason = "blocked"
+            self.paused_at = max(r["last_at"] or 0 for r in rows) or time.time()
+            persist(False)
+        else:
+            persist(False)
+
+    @property
+    def paused(self):
+        if self.reason != "blocked" and self.retry_at is not None and time.time() >= self.retry_at:
+            self._clear()
+        return bool(self.reason)
+
+    def _clear(self):
+        self.reason = ""
+        self.paused_at = self.retry_at = None
+        self._failures.clear()
+        if self.persist:
+            self.persist(False)
+        self._changed.set()
+
+    def resume(self, data):
+        if (self.reason != "blocked" or data.get("confirmed") is not True
+                or (self.retry_at is not None and time.time() < self.retry_at)
+                or data.get("paused_at") != self.paused_at):
+            return False
+        self._clear()
+        return True
+
+    def pause(self, reason, seconds=None):
+        now = time.time()
+        deadline = now + seconds if seconds is not None else None
+        if self.paused:
+            if "blocked" in (reason, self.reason):
+                # A pending rate restriction and an explicit denial both apply.
+                reason = "blocked"
+                deadline = max(deadline or 0, self.retry_at or 0) or None
+                if self.reason == reason and deadline == self.retry_at:
+                    return
+            elif deadline <= self.retry_at:
+                return
+        notify = not self.reason or self.reason != reason
+        self.reason, self.paused_at, self.retry_at = reason, now, deadline
+        self._changed.set()
+        if self.persist:
+            self.persist(notify)
+
+    def observe(self, index, error):
+        if isinstance(error, MobisBlockedError):
+            self.pause("blocked", getattr(error, "retry_after", 0) or None)
+        elif isinstance(error, MobisRateLimitedError):
+            self.pause("rate", max(300, getattr(error, "retry_after", 0)))
+        elif isinstance(error, MobisMaintenanceError):
+            self.pause("maintenance", max(300, getattr(error, "retry_after", 0)))
+        elif error is None:
+            self._failures.pop(index, None)
+        elif not isinstance(error, (Paused, asyncio.CancelledError)) and not self.paused:
+            now = time.monotonic()
+            self._failures[index] = now
+            if sum(t >= now - 60 for t in self._failures.values()) >= 3:
+                self.pause("mass_errors", 300)
+
+    def retry_after(self):
+        if not self.paused:
+            return "5"
+        return str(max(300 if self.reason == "blocked" else 1,
+                       math.ceil((self.retry_at or 0) - time.time())))
+
+    def _trim(self, now):
+        while self._starts and self._starts[0] <= now - 60:
+            self._starts.popleft()
+
+    async def enter(self, index):
+        """Admit a single HTTP start, including warm-ups and redirects.
+
+        Earlier deadlines win. A queued bulk request outranks a newly arriving
+        public request after four seconds, even with continuous public traffic.
+        """
+        self._seq += 1
+        key = self._seq
+        kind = source.get()
+        rank = time.monotonic() + 2 * PRIORITIES[kind]
+        self._waiting[key] = (rank, key)
+        self._pending[kind] += 1
+        self._changed.set()
+        try:
+            while True:
+                if self.paused:
+                    raise Paused()
+                now = time.monotonic()
+                delay = None
+                if len(self._active) < 2 and min(self._waiting.values())[1] == key:
+                    delay = self._next - now
+                    if delay <= 0:
+                        self._next = now + self.interval
+                        self._active.add(index)
+                        self._trim(now)
+                        self._starts.append(now)
+                        return
+                self._changed.clear()
+                try:
+                    async with asyncio.timeout(delay):
+                        await self._changed.wait()
+                except TimeoutError:
+                    pass
+        finally:
+            del self._waiting[key]
+            self._pending[kind] -= 1
+            self._changed.set()
+
+    def leave(self, index):
+        self._active.discard(index)
+        self._changed.set()
+
+    def snapshot(self, cache):
+        self._trim(time.monotonic())
+        return dict(queued={k: self._pending[k] for k in PRIORITIES}, active=len(self._active),
+                    http_last_minute=len(self._starts), cache_hits=cache.hits, joined=cache.joined,
+                    paused=self.paused, reason=self.reason, paused_at=self.paused_at,
+                    retry_at=self.retry_at if self.retry_at and self.retry_at > time.time() else None,
+                    interval=self.interval)

@@ -1,6 +1,7 @@
 """Read-only evidence collection and draft assembly. No transport is available here."""
 
 import configparser
+import hashlib
 import json
 import re
 import sqlite3
@@ -12,10 +13,12 @@ from sqlalchemy import select, text
 from app.core.settings import pricing_expression
 from app.integrations.openai import output_json
 from app.models import AIDraft, Customer, Message, QuickReply, QuickReplyRevision, User, now
+from app.services.catalog_jobs import CatalogPending, verified_facts
 from app.services.dialog_languages import client_language, manager_language
 from app.services.draft_assembly import (
     THANKS_KIND,
     URL,
+    Decision,
     classify,
     features,
     product_link,
@@ -28,7 +31,6 @@ from app.services.market_country import market_customer
 from app.services.market_rules import identify, part_catalog, recent_sent, unit_reply, warn
 from app.services.onec_customers import customer_snapshot
 from app.services.order_status import resolve
-from app.template_data.market_replies import market_cards
 from app.services.parts_pricing import SaleFormula
 from app.services.reply_templates import has_unfilled
 from app.services.reply_text import paragraphs, salute, strip_greetings
@@ -42,6 +44,7 @@ from app.services.supplier_facts import (
     recognized_number,
 )
 from app.services.whatsapp_auto import AUTO
+from app.template_data.market_replies import market_cards
 
 
 def supplier_note(numbers, limit=None):
@@ -234,11 +237,12 @@ def public_facts(quotes, tracking):
         if q.get("catalog_error"):
             add("Каталог", "status", "error", at, n)
         for k, r in q.get("mobis", {}).items():
-            add("Mobis", k + "_status", r["state"], at, n)
+            checked = q.get("price_at" if k == "price" else "stock_at", at)
+            add("Mobis", k + "_status", r["state"], checked, n)
             if r["state"] == "ok":
                 for name in ("usd", "available", "name"):
                     if r.get(name) not in (None, ""):
-                        add("Mobis", name, r[name], at, n)
+                        add("Mobis", name, r[name], checked, n)
                 if r.get("usd") and "extra_markup_krw" in r:
                     add("MOBS", "extra_markup_krw", r["extra_markup_krw"], at, n)
         if "renault" in q:
@@ -308,13 +312,28 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
         if "T29" in ctx["cards"]:
             base["template_titles"]["T29"] = ctx["cards"]["T29"]["title"]
         return finish("human", "photo_only", suggestions=["T29"])
-    classification = site_decision(f) or await classify(
-        adapter,
-        cfg.classifier,
-        {**{k: ctx[k] for k in ("block", "previous", "identifiers")}, "features": f},
-        ctx["cards"],
-        rules,
-    )
+    # Reuse the classifier only for the very same block, pricing and approved rules.
+    # No raw message text is copied into the durable checkpoint.
+    job = ctx.get("_catalog_job")
+    signature = ""
+    if ctx.get("_defer_catalog") and lookup is fetch_parts:
+        signature = hashlib.sha256(json.dumps([
+            ctx["block"], f["parts"], ctx["formula"], cfg.classifier,
+            {k: v.get("version") for k, v in ctx["scripts"].items()},
+            {k: v.get("version") for k, v in ctx["cards"].items()},
+        ], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        if job and job["signature"] != signature:
+            job = None
+    if job:
+        classification = Decision.model_validate(job["classification"])
+    else:
+        classification = site_decision(f) or await classify(
+            adapter,
+            cfg.classifier,
+            {**{k: ctx[k] for k in ("block", "previous", "identifiers")}, "features": f},
+            ctx["cards"],
+            rules,
+        )
     if classification is None:
         return finish("human", "invalid_classification")
     d = classification
@@ -324,12 +343,17 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
     quotes = []
     answers = []
     if requests_catalog(d, f) and not (set(d.prohibitions) - {56} or d.delay_complaint):
-        if checking:
-            checking()
-        try:
-            fetched = await lookup(f["parts"], SaleFormula.parse(ctx["formula"]))
-        except (OSError, TimeoutError, ValueError, configparser.Error, httpx.HTTPError):
-            fetched = []
+        if job:
+            fetched = verified_facts(job, now())
+        elif signature:
+            raise CatalogPending(ctx, d, signature)
+        else:
+            if checking:
+                checking()
+            try:
+                fetched = await lookup(f["parts"], SaleFormula.parse(ctx["formula"]))
+            except (OSError, TimeoutError, ValueError, configparser.Error, httpx.HTTPError):
+                fetched = []
         by_number = {q["number"]: q for q in fetched}
         for number in f["parts"]:
             quote = by_number.get(number) or dict(number=number, checked_at=now().isoformat(), catalog_error=True)
@@ -337,7 +361,8 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
                 continue
             quotes.append(quote)
         if quotes and (site_lookup is not None or lookup is fetch_parts):
-            await (site_lookup or enrich)(quotes)
+            if not job:
+                await (site_lookup or enrich)(quotes)
             select_prices(quotes, use_higher_site_price=cfg.use_higher_site_price)
         answers = [outcome(q, cfg.catalog_year_limit, cfg.catalog_price_limit) for q in quotes]
     if f.get("unconfirmed_parts"):

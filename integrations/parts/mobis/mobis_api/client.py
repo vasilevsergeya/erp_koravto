@@ -12,7 +12,9 @@ from typing import Awaitable, Callable, TypeVar
 
 import httpx
 
+from .cache import LookupCache
 from .config import Settings
+from .dispatcher import Dispatcher, Paused, retry_seconds
 from .parser import (
     MobisBlockedError, MobisMaintenanceError, MobisRateLimitedError,
     MobisSessionExpiredError, MobisSourceError, ParsedPrice, ParsedStore,
@@ -76,6 +78,7 @@ class ProxyState:
     failures: int = 0
     completed: int = 0
     last_http: float = 0.0
+    queue_seconds: float = 0.0
     disabled: str = ""
     denied_until: float = 0.0
     generation: int = 0
@@ -188,6 +191,8 @@ class MobisClient:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.pool = ProxyPool(settings)
+        self.cache = LookupCache()
+        self.dispatcher = Dispatcher(settings.global_interval_seconds)
         self._states_by_proxy = {s.proxy: s for s in self.pool.states}
 
     def _attempt_count(self) -> int:
@@ -200,13 +205,21 @@ class MobisClient:
             wait = state.last_http + self.settings.proxy_min_interval_seconds - time.monotonic()
             if wait > 0:
                 await asyncio.sleep(wait)
+            queued = time.monotonic()
+            try:
+                await self.dispatcher.enter(state.index)
+            finally:
+                state.queue_seconds += time.monotonic() - queued
             state.last_http = time.monotonic()
             state.available_at = state.last_http + self.settings.proxy_min_interval_seconds
 
         async def after_response(response):
             # Include response time even for redirects and the warmup page.
-            await response.aread()
             state = self._states_by_proxy[proxy]
+            try:
+                await response.aread()
+            finally:
+                self.dispatcher.leave(state.index)
             state.last_http = time.monotonic()
             state.available_at = state.last_http + self.settings.proxy_min_interval_seconds
 
@@ -242,6 +255,8 @@ class MobisClient:
         self, path: str, params: dict[str, str | int], referer_path: str, proxy: str | None,
     ) -> str:
         state = self._states_by_proxy[proxy]
+        if self.dispatcher.paused:
+            raise Paused()
         if state.client is None:
             state.client = self._make_http_client(proxy)
         client = state.client
@@ -258,9 +273,17 @@ class MobisClient:
             return response.text
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in (401, 403):
-                raise MobisBlockedError("Mobis denied access") from None
+                error = MobisBlockedError("Mobis denied access")
+                error.retry_after = retry_seconds(exc.response.headers.get("Retry-After"))
+                raise error from None
             if exc.response.status_code == 429:
-                raise MobisRateLimitedError("Mobis returned HTTP 429") from None
+                error = MobisRateLimitedError("Mobis returned HTTP 429")
+                error.retry_after = retry_seconds(exc.response.headers.get("Retry-After"))
+                raise error from None
+            if exc.response.status_code == 503 and "Retry-After" in exc.response.headers:
+                error = MobisMaintenanceError("Mobis temporarily unavailable")
+                error.retry_after = retry_seconds(exc.response.headers["Retry-After"])
+                raise error from None
             raise MobisClientError(f"Mobis returned HTTP {exc.response.status_code}") from None
         except httpx.HTTPError as exc:
             # Never put proxy URLs/passwords or raw transport exceptions in API errors/logs.
@@ -269,12 +292,17 @@ class MobisClient:
             raise
         except Exception as exc:
             raise MobisClientError(f"Mobis client error ({type(exc).__name__})") from None
+        finally:
+            # Failed connections/cancellations can skip the response hook.
+            self.dispatcher.leave(state.index)
 
     async def _collect_with_retry(
         self, path: str, params: dict[str, str | int], referer_path: str, parser: Callable[[str], T], tried=None,
     ) -> T:
         budget = _budget.get() or FailureBudget()
         last_error: Exception | None = None
+        if self.dispatcher.paused:
+            raise MobisUnavailableError("Mobis access restricted")
         number = params["inText"] if "inText" in params else params["ptno"]
         try:
             async with (
@@ -282,17 +310,22 @@ class MobisClient:
                 self.pool.bind(str(number)) as route,
             ):
                 for attempt in range(1, self._attempt_count() + 1):
+                    if self.dispatcher.paused:
+                        raise MobisUnavailableError("Mobis access restricted")
                     await budget.reserve()
                     try:
                         state = await self.pool.acquire(route)
                     except BaseException:
                         budget.finish(False)
                         raise
-                    if tried is not None:
-                        tried.append(("proxy_"+str(state.index+1), urlsplit(state.proxy).netloc.rsplit("@",1)[-1]))
+                    state.queue_seconds = 0.0
                     started = time.monotonic()
                     error: Exception | None = None
                     try:
+                        if self.dispatcher.paused:
+                            raise Paused()
+                        if tried is not None:
+                            tried.append(("proxy_"+str(state.index+1), urlsplit(state.proxy).netloc.rsplit("@",1)[-1]))
                         html = await self._get_once(path, params, referer_path, state.proxy)
                         # Parsers only return empty for a validated no-data response.
                         # Maintenance, expired sessions, rate limits and malformed HTML raise.
@@ -302,16 +335,22 @@ class MobisClient:
                         raise
                     except (MobisSourceError, MobisClientError) as exc:
                         error = last_error = exc
+                        self.dispatcher.observe(state.index, exc)
+                        if isinstance(exc, Paused):
+                            raise MobisUnavailableError("Mobis access restricted") from None
                         await self._discard_client(state)
                         logger.warning(
                             "Mobis attempt %s/%s failed on proxy #%s (%s)",
                             attempt, self._attempt_count(), state.index + 1, type(exc).__name__,
                         )
-                        if isinstance(exc, (MobisRateLimitedError, MobisBlockedError)):
+                        if self.dispatcher.paused:
                             raise MobisUnavailableError("Mobis access restricted") from None
                     finally:
                         budget.finish(error is not None and not isinstance(error, asyncio.CancelledError))
-                        await self.pool.release(state, time.monotonic() - started, error)
+                        if error is None:
+                            self.dispatcher.observe(state.index, None)
+                        elapsed = max(0, time.monotonic() - started - state.queue_seconds)
+                        await self.pool.release(state, elapsed, error)
         except TimeoutError:
             raise MobisUnavailableError("Mobis request deadline exceeded; availability is unknown") from None
         error_type = type(last_error).__name__ if last_error else "unknown"
@@ -336,11 +375,16 @@ class MobisClient:
         return dict(zip(names, values))
 
     async def get_brand_price(self, part_number: str, brand: str) -> ParsedPrice | None:
-        return await self._collect_with_retry(
-            "/simple_search_partLoad_v2.do",
-            {"pageIndex": 1, "hkgb": BRANDS[brand], "vtyp": "", "catSeq": "", "srchType": "ptno", "inText": part_number},
-            "/simple_search_part.do", lambda html: parse_price(html, part_number),
-        )
+        number = re.sub(r"[\s\-‐‑‒–—−]+", "", part_number).upper()
+
+        async def fetch() -> ParsedPrice | None:
+            return await self._collect_with_retry(
+                "/simple_search_partLoad_v2.do",
+                {"pageIndex": 1, "hkgb": BRANDS[brand], "vtyp": "", "catSeq": "", "srchType": "ptno", "inText": number},
+                "/simple_search_part.do", lambda html: parse_price(html, number),
+            )
+
+        return await self.cache.price(number, brand, fetch)
 
     async def get_prices(self, part_number: str, brand: str | None = None) -> dict[str, ParsedPrice | None]:
         return await self._brands(lambda name: self.get_brand_price(part_number, name), brand)
@@ -348,25 +392,16 @@ class MobisClient:
     async def get_brand_stores(
         self, part_number: str, brand: str, *, first_page_only: bool = False,
     ) -> list[ParsedStore]:
-        def parse_store_page(html: str) -> tuple[list[ParsedStore], int]:
-            return parse_stores(html), 1 if first_page_only else parse_max_page(html)
+        number = re.sub(r"[\s\-‐‑‒–—−]+", "", part_number).upper()
 
-        params = {"pageIndex": 1, "hkgb": BRANDS[brand], "stype": "", "sido": "", "sigungu": "", "ptno": part_number}
-        stores, max_page = await self._collect_with_retry(
-            "/simple_search_inventoryLoad_v2.do", params, "/simple_search_inventory.do", parse_store_page,
-        )
-        if not stores:
-            return stores
-        last_page = min(max_page, self.settings.max_store_pages)
-        for page in range(2, last_page + 1):
-            rows = await self._collect_with_retry(
-                "/simple_search_inventoryLoad_v2.do", {**params, "pageIndex": page},
-                "/simple_search_inventory.do", parse_stores,
+        async def fetch(page: int) -> tuple[list[ParsedStore], int]:
+            params = {"pageIndex": page, "hkgb": BRANDS[brand], "stype": "", "sido": "", "sigungu": "", "ptno": number}
+            return await self._collect_with_retry(
+                "/simple_search_inventoryLoad_v2.do", params, "/simple_search_inventory.do",
+                lambda html: (parse_stores(html), parse_max_page(html) if page == 1 else 1),
             )
-            if not rows:
-                break
-            stores.extend(rows)
-        return stores
+
+        return await self.cache.stores(number, brand, first_page_only, self.settings.max_store_pages, fetch)
 
     async def get_stores(self, part_number: str, brand: str | None = None) -> dict[str, list[ParsedStore]]:
         return await self._brands(lambda name: self.get_brand_stores(part_number, name), brand)

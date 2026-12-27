@@ -14,6 +14,7 @@ from app.api.auth import admin_user
 from app.core.config import config
 from app.core.settings import direct_secret
 from app.integrations.gmail_imap import imap_credentials
+from app.services import assistant_mobis
 from app.services.notifications import SessionLocal, smtp_send, smtp_settings
 
 router = APIRouter(
@@ -28,6 +29,12 @@ REASONS = {
     "manual": "выключен администратором",
     "deleted": "удалён администратором",
 }
+SOURCE_REASONS = {
+    "source_blocked": "MOBIS ограничил доступ",
+    "source_rate": "Достигнут лимит запросов MOBIS",
+    "source_mass_errors": "Ошибки на нескольких прокси",
+    "source_maintenance": "MOBIS временно недоступен",
+}
 
 
 class Edit(BaseModel):
@@ -41,6 +48,25 @@ class Edit(BaseModel):
 
 class Revision(BaseModel):
     revision: int = Field(ge=1, strict=True)
+
+
+class Resume(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    paused_at: float = Field(gt=0)
+    confirmed: bool
+
+
+class DraftProgress(BaseModel):
+    # Keep the draft's text, customer details and article list out of this response.
+    draft_id: str
+    conversation_id: str
+    number: str | None
+    total: int
+    completed: int
+    pending: int
+    state: Literal["running", "waiting", "paused"]
+    updated_at: float
+    resume_at: float | None
 
 
 async def call_pool(op, **data):
@@ -65,7 +91,24 @@ async def call_pool(op, **data):
 
 @router.get("")
 async def list_proxies():
-    return await call_pool("list")
+    snapshot = await call_pool("list")
+    try:
+        async with asyncio.timeout(3):
+            rows = await asyncio.to_thread(assistant_mobis.draft_progress)
+        snapshot["drafts"] = [DraftProgress.model_validate(row).model_dump() for row in rows]
+    except Exception as exc:
+        # A failed progress read must not disable proxy management.
+        log.warning("proxy.progress_unavailable", extra={"error_type": type(exc).__name__})
+        snapshot["drafts"] = None
+    return snapshot
+
+
+@router.post("/resume")
+async def resume_source(data: Resume):
+    if not data.confirmed:
+        raise HTTPException(422, "Подтвердите восстановление доступа к MOBIS.")
+    # The dispatcher atomically checks the reason and pause timestamp.
+    return await call_pool("resume", **data.model_dump())
 
 
 @router.post("")
@@ -105,20 +148,31 @@ def deliver(row, recipient):
                 from_email=gmail.email,
                 password=gmail._password,
             )
-    reason = REASONS[row["reason"]]
-    next_step = (
-        "Повторная проверка через 30 минут. После успешной проверки прокси вернётся в ротацию."
-        if row["reason"] in ("three_failures", "five_failures", "slow")
-        else "Автовозврат отключён."
-    )
+    code = row["reason"]
+    if code in SOURCE_REASONS:
+        title = "MOBIS · обращения приостановлены"
+        detail = SOURCE_REASONS[code]
+        next_step = (
+            "После восстановления доступа подтвердите его в разделе «Прокси»."
+            if code == "source_blocked"
+            else "Время следующей попытки указано в разделе «Прокси»."
+        )
+    else:
+        title = f"MOBIS · прокси №{row['proxy']} исключён из ротации"
+        detail = f"Прокси №{row['proxy']} ({row['endpoint']})\nПричина — {REASONS[code]}"
+        next_step = (
+            "Повторная проверка через 30 минут. После успешной проверки прокси вернётся в ротацию."
+            if code in ("three_failures", "five_failures", "slow")
+            else "Автовозврат отключён."
+        )
     when = datetime.fromtimestamp(row["created"], timezone.utc).strftime(
         "%d.%m.%Y %H:%M UTC"
     )
     smtp_send(
         cfg,
         recipient,
-        f"MOBIS · прокси №{row['proxy']} исключён из ротации",
-        f"{when}\nПрокси №{row['proxy']} ({row['endpoint']})\nПричина — {reason}.\n{next_step}\n\n"
+        title,
+        f"{when}\n{detail}.\n{next_step}\n\n"
         f"{config().public_url}/administration/proxies",
         delivery_id=f"mobis-proxy-{row['id']}-{int(row['created'])}",
     )

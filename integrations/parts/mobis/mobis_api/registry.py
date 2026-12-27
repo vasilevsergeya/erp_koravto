@@ -22,6 +22,7 @@ from .parser import (
     parse_price,
 )
 from .config import SUPPORTED_PROXY_SCHEMES
+from .dispatcher import Paused, source
 
 RECHECK = 1800
 CAPACITY = 20
@@ -84,6 +85,7 @@ def outcome(exc):
         return "ok"
     for cls, label in (
         (asyncio.CancelledError, "interrupted"),
+        (Paused, "interrupted"),
         (MobisBlockedError, "blocked"),
         (MobisRateLimitedError, "rate"),
         (MobisSessionExpiredError, "session"),
@@ -165,6 +167,7 @@ class Registry(ProxyPool):
                     self.save(s)
                 elif not saved:
                     self.save(s)
+        self.client.dispatcher.attach(self.db, self.rows)
         self.reindex()
 
     def reindex(self):
@@ -235,7 +238,8 @@ class Registry(ProxyPool):
         pending = self.db.execute(
             "SELECT COUNT(*) FROM alerts WHERE sent IS NULL"
         ).fetchone()[0]
-        return dict(proxies=result, capacity=CAPACITY, pending=pending)
+        return dict(proxies=result, capacity=CAPACITY, pending=pending,
+                    dispatcher=self.client.dispatcher.snapshot(self.client.cache))
 
     def start(self, s):
         r = self.rows[s.index]
@@ -260,7 +264,7 @@ class Registry(ProxyPool):
             r["times"] = (r["times"] + [ms])[-20:]
         try:
             with self.db:
-                if not s.disabled and code != "interrupted":
+                if not s.disabled and code not in ("interrupted", "blocked", "rate", "maintenance"):
                     r["failures"] = 0 if code == "ok" else r["failures"] + 1
                     r["window"] = (r.get("window", []) + [ms])[-5:]
                     if r["failures"] >= FAILURE_LIMIT:
@@ -347,12 +351,16 @@ class Registry(ProxyPool):
     async def check(self, i, revision):
         async with self.check_slots:
             async with self.condition:
+                if self.client.dispatcher.paused:
+                    raise Conflict("Запросы к MOBIS приостановлены.")
                 s = self.slot(i, revision)
                 if s.busy:
                     raise Conflict("Прокси занят.")
                 s.busy = True
                 r = self.rows[s.index]
                 self.start(s)
+            token = source.set("service")
+            s.queue_seconds = 0.0
             start = time.monotonic()
             error = None
             try:
@@ -377,9 +385,13 @@ class Registry(ProxyPool):
                 raise
             except (MobisSourceError, MobisClientError, TimeoutError) as exc:
                 error = exc
+                self.client.dispatcher.observe(s.index, exc)
                 await self.client._discard_client(s)
             finally:
-                elapsed = time.monotonic() - start
+                source.reset(token)
+                if error is None:
+                    self.client.dispatcher.observe(s.index, None)
+                elapsed = max(0, time.monotonic() - start - s.queue_seconds)
                 r.update(
                     health=outcome(error),
                     checked_at=time.time(),
@@ -396,14 +408,19 @@ class Registry(ProxyPool):
     async def recover(self):
         while True:
             await asyncio.sleep(15)
-            due = [
-                self.check(r["id"], r["revision"])
-                for r in self.rows
-                if r["retry_at"] and r["retry_at"] <= time.time()
-            ]
-            for result in await asyncio.gather(*due, return_exceptions=True):
-                if isinstance(result, Exception) and not isinstance(result, Conflict):
-                    log.error("Proxy recovery failed: %s", type(result).__name__)
+            if self.client.dispatcher.paused:
+                continue
+            # At most one overdue check per tick, including after a long pause.
+            due = [r for r in self.rows if r["retry_at"] and r["retry_at"] <= time.time()
+                   and not self.states[r["id"] - 1].busy]
+            if due:
+                r = min(due, key=lambda row: row["retry_at"])
+                try:
+                    await self.check(r["id"], r["revision"])
+                except Conflict:
+                    pass
+                except Exception as exc:
+                    log.error("Proxy recovery failed: %s", type(exc).__name__)
 
     def lease(self):
         now = time.time()

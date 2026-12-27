@@ -104,7 +104,7 @@ class StorePagesTests(unittest.IsolatedAsyncioTestCase):
             async def response(self, page, brand, proxy):
                 if page == 3 and not self.failed:
                     self.failed = True
-                    return '<input id="maintenance" value="Y">'
+                    return '<input id="sessionExpired" value="Y">'
                 return await super().response(page, brand, proxy)
         c = Retry(last=5)
         self.assertEqual(len(await c.get_brand_stores('877112K000', 'KIA')), 5)

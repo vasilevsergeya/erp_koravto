@@ -4,6 +4,7 @@
   gap: 10px;
   min-height: 0;
   max-height: calc(100dvh - 154px);
+  overflow-y: auto;
   min-width: 0;
   color: #233c4d;
   font-size: 13px;
@@ -83,9 +84,94 @@
   border-radius: 6px;
   color: #7a4918;
 }
+.pa-monitor {
+  flex: none;
+  background: #fff;
+  border: 1px solid #dce5eb;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.pa-pause {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  line-height: 1.5;
+  color: #854313;
+  background: #fff3da;
+  border-bottom: 1px solid #f1d5a5;
+}
+.pa-metrics {
+  display: grid;
+  grid-template-columns: 1fr 1.75fr 1fr;
+  gap: 1px;
+  background: #dce5eb;
+}
+.pa-metrics > div {
+  display: flex;
+  align-content: flex-start;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  padding: 10px 12px;
+  background: #f5f9fb;
+}
+.pa-metrics b {
+  width: 100%;
+}
+.pa-metrics span {
+  color: #536879;
+  white-space: nowrap;
+}
+.pa-metrics strong {
+  color: #09645f;
+  font-size: 15px;
+}
+.pa-idle,
+.pa-drafts {
+  border-top: 1px solid #dce5eb;
+  font-size: 12px;
+  color: #50697c;
+}
+.pa-idle {
+  padding: 8px 12px;
+}
+.pa-drafts {
+  max-height: 135px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pa-drafts li {
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  gap: 4px 16px;
+  flex-wrap: wrap;
+}
+.pa-drafts li + li {
+  border-top: 1px solid #e8eef2;
+}
+.pa-drafts a {
+  color: #09645f;
+  font-weight: 600;
+  text-underline-offset: 3px;
+  min-width: 118px;
+}
+.pa-drafts progress {
+  accent-color: #12766d;
+  width: 105px;
+  margin-right: 8px;
+}
+.pa-drafts small {
+  margin-left: auto;
+  font-size: 11px;
+}
 .pa-scroll {
   overflow: auto;
-  min-height: 0;
+  min-height: min(230px, 30dvh);
   background: white;
   border-radius: 10px;
   border: 1px solid #dce5eb;
@@ -172,6 +258,21 @@
   }
   .pa-tools span {
     padding-left: 6px;
+  }
+  .pa-metrics {
+    grid-template-columns: 1fr;
+  }
+  .pa-metrics > div {
+    gap: 2px 8px;
+    padding: 6px 10px;
+    align-items: baseline;
+    font-size: 12px;
+  }
+  .pa-metrics b {
+    width: auto;
+  }
+  .pa-drafts small {
+    margin-left: 0;
   }
   .pa-scroll td:last-child {
     position: static;

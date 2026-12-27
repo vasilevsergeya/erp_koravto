@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from enum import IntEnum
 
-from app.integrations.parts import normalize_part_number
+from app.integrations.parts import PartsClient, normalize_part_number
 from app.services.assistant_mobis import DraftCache
 from app.services.catalog_quotes import (
     LOOKUP_SECONDS,
@@ -21,9 +21,9 @@ from app.services.parts_pricing import amount_usd, catalog_articles
 from app.services.site_prices import search_url
 
 
-async def checked(read, number, *, mobis=True):
+async def checked(read, number, *, mobis=True, durable=False):
     details = {}
-    result = await supplier_lookup(read, number, details, draft_mobis=mobis)
+    result = await supplier_lookup(read, number, details, draft_mobis=mobis, durable=durable)
     if result is None:
         if details.get("status") == "not_found":
             return {"state": "not_found"}
@@ -32,11 +32,14 @@ async def checked(read, number, *, mobis=True):
             code.startswith("http_") and len(code) == 8 and code[5:].isascii() and code[5:].isdigit()
         ):
             code = "supplier_error"
-        return {"state": "error", "error_code": code}
+        error = {"state": "error", "error_code": code}
+        if "retry_after" in details:
+            error["retry_after"] = details["retry_after"]
+        return error
     return {"state": "ok", **result}
 
 
-async def fetch_part(client, number, formula, membership=catalog_articles, *, cache=None):
+async def fetch_part(client, number, formula, membership=catalog_articles, *, cache=None, durable=False):
     fact = {"number": number, "checked_at": datetime.now(timezone.utc).isoformat()}
 
     try:
@@ -58,6 +61,9 @@ async def fetch_part(client, number, formula, membership=catalog_articles, *, ca
         data = cached.model_dump() if cached else await client.mobis_price(number)
         if data["part_number"] != number:
             raise ValueError("invalid_number")
+        if "_source_at" in data:
+            fact["price_at"] = data["_source_at"]
+            fact["checked_at"] = min(fact["checked_at"], data["_source_at"])
         prices = [
             amount_usd(formula, data["price_" + brand], mobis_markup)
             for brand in ("HYUNDAI", "KIA")
@@ -81,6 +87,9 @@ async def fetch_part(client, number, formula, membership=catalog_articles, *, ca
         data = cached.model_dump() if cached else await client.mobis_availability(number)
         if data["part_number"] != number or type(data["available"]) is not bool:
             raise ValueError("invalid_availability")
+        if "_source_at" in data:
+            fact["stock_at"] = data["_source_at"]
+            fact["checked_at"] = min(fact["checked_at"], data["_source_at"])
         return {"available": data["available"]}
 
     async def renault():
@@ -107,16 +116,17 @@ async def fetch_part(client, number, formula, membership=catalog_articles, *, ca
                 if usage:
                     usage.skipped = True
                 return {**fact, "catalog_error": True, "error_code": "mobis_paused"}
-        p = await checked(price, number)
+        p = await checked(price, number, durable=durable)
         if p["state"] != "ok":
             fact["mobis"] = {"price": p}
             return fact
-        s = await checked(stores, number)
+        s = await checked(stores, number, durable=durable)
         fact["mobis"] = {"price": p, "stores": s}
         if s["state"] != "ok":
             return fact
         if cache is not None and not cached:
-            await cache.save({**observation, "english_name": p["name"], "available": s["available"]})
+            await cache.save({**observation, "checked_at": fact["checked_at"],
+                              "english_name": p["name"], "available": s["available"]})
         if not s["available"]:
             fact["mobs_catalog"] = {
                 "found": mobis is not None,
@@ -124,7 +134,7 @@ async def fetch_part(client, number, formula, membership=catalog_articles, *, ca
             }
         if p["usd"] or s["available"]:
             return fact
-    fact["renault"] = await checked(renault, number, mobis=False)
+    fact["renault"] = await checked(renault, number, mobis=False, durable=durable)
     return fact
 
 
@@ -144,6 +154,8 @@ async def fetch_parts(numbers, formula):
     reason = "mobis_paused"
     try:
         async with assistant_parts_client() as client, asyncio.timeout(LOOKUP_SECONDS):
+            if isinstance(client, PartsClient):
+                client.assistant_source(len(set(parts)))
             for number in dict.fromkeys(parts):
                 fact = await fetch_part(client, number, formula, cache=cache)
                 results[number] = fact

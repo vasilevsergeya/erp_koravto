@@ -55,8 +55,11 @@ REQUEST_SECONDS = 50
 LOOKUP_SECONDS = 2 * SUPPLIER_ATTEMPTS * (REQUEST_SECONDS + 5) + 5
 
 
-async def supplier_lookup(read, part, diagnostics, *, draft_mobis=False):
-    for attempt in range(1, SUPPLIER_ATTEMPTS + 1):
+async def supplier_lookup(read, part, diagnostics, *, draft_mobis=False, durable=False):
+    # The durable worker reschedules in PostgreSQL. Retrying here would hold its
+    # slot and multiply attempts already made inside the MOBIS service.
+    attempts = 1 if durable else SUPPLIER_ATTEMPTS
+    for attempt in range(1, attempts + 1):
         diagnostics["attempts"] = attempt
         pause = min(0.25 * 2 ** (attempt - 1), 4)
         try:
@@ -68,6 +71,9 @@ async def supplier_lookup(read, part, diagnostics, *, draft_mobis=False):
                 body = response.json()
             except ValueError:
                 body = None
+            retry_after = response.headers.get("Retry-After", "")
+            if durable and retry_after.isascii() and retry_after.isdecimal() and len(retry_after) <= 10:
+                diagnostics["retry_after"] = int(retry_after)
             if draft_mobis and response.status_code in (401, 403, 429):
                 diagnostics["error_code"] = f"http_{response.status_code}"
                 return None
@@ -94,7 +100,6 @@ async def supplier_lookup(read, part, diagnostics, *, draft_mobis=False):
                 return None
             if response.status_code < 500 and response.status_code not in (408, 425, 429):
                 return None
-            retry_after = response.headers.get("Retry-After", "")
             if retry_after.isascii() and retry_after.isdecimal() and len(retry_after) <= 5:
                 pause = min(5, max(pause, int(retry_after)))
         except (httpx.TransportError, TimeoutError):
@@ -107,7 +112,7 @@ async def supplier_lookup(read, part, diagnostics, *, draft_mobis=False):
         else:
             diagnostics.pop("error_code", None)
             return value
-        if attempt < SUPPLIER_ATTEMPTS:
+        if attempt < attempts:
             await asyncio.sleep(pause)
     return None
 

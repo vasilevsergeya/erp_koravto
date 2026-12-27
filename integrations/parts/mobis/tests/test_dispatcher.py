@@ -1,0 +1,232 @@
+"""Offline simulations. No supplier, credentials, customers or external network."""
+import asyncio
+import time
+from dataclasses import replace
+from email.utils import formatdate
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from mobis_api import main
+from mobis_api.client import MobisClient, MobisUnavailableError
+from mobis_api.control import dispatch
+from mobis_api.dispatcher import Dispatcher, Paused, retry_seconds, source
+from mobis_api.parser import MobisBlockedError
+from mobis_api.registry import Conflict, Registry
+
+EMPTY = '<div class="nodata">no results</div>'
+PRICE = ('<ul class="table-d"><li role="row"><span class="t-td">{}</span>'
+         '<span class="t-td">Test</span><span class="t-td">PART</span>'
+         '<span class="t-td">6,270 원</span></li></ul>')
+
+
+def settings(interval=0):
+    return replace(main.settings, proxies=tuple(f"http://p{i}.invalid:8000" for i in range(20)),
+                   proxy_min_interval_seconds=0, global_interval_seconds=interval)
+
+
+def managed(tmp_path, interval=0):
+    client = MobisClient(settings(interval))
+    client.pool = Registry(client, tmp_path / "pool.db")
+    return client
+
+
+async def mock_http(client, handler):
+    for state in client.pool.states:
+        original = client._make_http_client(state.proxy)
+        await original.aclose()
+        state.client = httpx.AsyncClient(
+            event_hooks=original.event_hooks, follow_redirects=True,
+            transport=httpx.MockTransport(handler), base_url="https://catalog.invalid",
+        )
+
+
+@pytest.mark.parametrize("overlap,expected", [(True, 600), (False, 900)])
+def test_two_lists_of_150(tmp_path, overlap, expected):
+    async def run():
+        client = managed(tmp_path)
+        counts = {"prices": 0, "inventory": 0, "warmup": 0}
+
+        async def handler(request):
+            await asyncio.sleep(0)
+            params = request.url.params
+            if "inText" in params:
+                counts["prices"] += 1
+                return httpx.Response(200, text=PRICE.format(params["inText"]))
+            counts["inventory" if "ptno" in params else "warmup"] += 1
+            return httpx.Response(200, text=EMPTY)
+
+        async def batch(kind, start):
+            source.set(kind)
+            for i in range(start, start + 150):
+                part = f"X{i:08d}"
+                quotes = await client.get_prices(part)
+                assert [v.price for v in quotes.values()] == ["6270", "6270"]
+                if kind == "bulk":
+                    assert await client.has_stock(part) is False
+        try:
+            await mock_http(client, handler)
+            await asyncio.gather(batch("onec", 0), batch("bulk", 0 if overlap else 150))
+            data = client.pool.snapshot()["dispatcher"]
+            assert counts == {"prices": expected - 300, "inventory": 300, "warmup": 40}
+            assert data["http_last_minute"] == expected + 40
+            assert data["cache_hits"] + data["joined"] == 900 - expected
+            assert data["active"] == sum(data["queued"].values()) == 0
+            assert not data["paused"] and not any(s.busy for s in client.pool.states)
+        finally:
+            await client.aclose()
+            client.pool.shutdown()
+    asyncio.run(run())
+
+
+def test_global_pacing_priority_cancellation_and_mass_stop():
+    async def run():
+        gate = Dispatcher(.04)
+        await gate.enter(0)
+        started = time.monotonic()
+        order = []
+
+        async def one(i, kind):
+            source.set(kind)
+            await gate.enter(i)
+            order.append((kind, time.monotonic()))
+            gate.leave(i)
+
+        tasks = [asyncio.create_task(one(i, k)) for i, k in
+                 enumerate(("service", "bulk", "ai", "onec", "onec"), 1)]
+        await asyncio.sleep(0)
+        tasks[-1].cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        assert [x[0] for x in order] == ["onec", "ai", "bulk", "service"]
+        times = [started] + [x[1] for x in order]
+        assert min(b - a for a, b in zip(times, times[1:])) >= .038
+        assert not gate._waiting
+        gate.leave(0)
+        gate.observe(1, TimeoutError())
+        gate.observe(1, TimeoutError())
+        gate.observe(2, TimeoutError())
+        assert not gate.paused
+        waiter = asyncio.create_task(one(9, "bulk"))
+        await asyncio.sleep(0)
+        gate.observe(3, TimeoutError())
+        with pytest.raises(Paused):
+            await waiter
+        assert gate.reason == "mass_errors" and not gate._waiting and not gate._active
+        gate.retry_at = time.time() - 1
+        assert not gate.paused
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status,reason", [(403, "blocked"), (429, "rate"), (503, "maintenance")])
+def test_shared_denial_stops_other_sources_and_survives_restart(tmp_path, status, reason):
+    async def run():
+        client = managed(tmp_path, .05)
+        calls = []
+
+        async def refuse(request):
+            calls.append(request.url.path)
+            await asyncio.sleep(.005)
+            return httpx.Response(status, headers={} if status == 403 else {"Retry-After": "720"})
+
+        await mock_http(client, refuse)
+        try:
+            results = await asyncio.gather(client.get_prices("X00001"), client.has_stock("X00002"),
+                                           return_exceptions=True)
+            assert all(isinstance(exc, MobisUnavailableError) for exc in results)
+            assert len(calls) == 1
+            assert not any(r["failures"] for r in client.pool.rows)
+            assert client.dispatcher.reason == reason
+            assert client.pool.lease()["reason"] == "source_" + reason
+            assert client.pool.snapshot()["pending"] == 1
+        finally:
+            await client.aclose()
+            client.pool.shutdown()
+        client = managed(tmp_path)
+        try:
+            gate = client.dispatcher
+            assert gate.reason == reason and gate.paused
+            with pytest.raises(Conflict):
+                await client.pool.check(1, 1)
+            with pytest.raises(MobisUnavailableError):
+                await client.get_prices("X00003")
+            resume = dict(op="resume", paused_at=gate.paused_at, confirmed=True)
+            with pytest.raises(ValueError):
+                await dispatch(client.pool, resume, True)
+            with pytest.raises(Conflict):
+                await dispatch(client.pool, dict(resume, paused_at=1), False)
+            if reason == "blocked":
+                await dispatch(client.pool, resume, False)
+                assert not gate.paused
+            else:
+                assert int(gate.retry_after()) >= 718
+                with pytest.raises(Conflict):
+                    await dispatch(client.pool, resume, False)
+        finally:
+            client.pool.shutdown()
+    asyncio.run(run())
+
+
+def test_old_disabled_pool_requires_confirmation_but_does_not_enable_proxies(tmp_path):
+    c = managed(tmp_path)
+    with c.pool.db:
+        for state, row in zip(c.pool.states, c.pool.rows):
+            row.update(reason="five_failures", last="blocked", last_at=time.time(), failures=5)
+            c.pool.save(state)
+        c.pool.db.execute("DROP TABLE source_pause")
+    c.pool.shutdown()
+    c = managed(tmp_path)
+    assert c.dispatcher.reason == "blocked"
+    assert c.dispatcher.resume({"confirmed": True, "paused_at": c.dispatcher.paused_at})
+    assert all(state.disabled == "five_failures" for state in c.pool.states)
+    c.pool.shutdown()
+    c = managed(tmp_path)
+    assert not c.dispatcher.paused
+    c.pool.shutdown()
+
+
+def test_explicit_and_timed_restrictions_both_apply():
+    assert 597 <= retry_seconds(formatdate(time.time() + 600, usegmt=True)) <= 600
+    assert retry_seconds("not-a-date") == 0
+    for first in (True, False):
+        gate = Dispatcher()
+        if first:
+            gate.pause("rate", 600)
+        gate.observe(0, MobisBlockedError())
+        if not first:
+            gate.pause("rate", 600)
+        data = {"confirmed": True, "paused_at": gate.paused_at}
+        assert gate.reason == "blocked" and not gate.resume(data)
+        gate.retry_at = time.time() - 1
+        assert gate.snapshot(type("Cache", (), dict(hits=0, joined=0)))["retry_at"] is None
+        assert gate.paused and gate.resume(data)
+
+
+def test_api_source_labels_cache_age_and_pause_headers(monkeypatch):
+    monkeypatch.setattr(main, "settings", settings())
+    monkeypatch.delenv("MOBIS_POOL_DIR", raising=False)
+    monkeypatch.delenv("ERP_MOBIS_PRICING_URL", raising=False)
+    seen = []
+
+    async def lookup(*args):
+        seen.append(source.get())
+        return EMPTY
+
+    with TestClient(main.app, base_url="http://mobis:8000") as client:
+        c = main.app.state.mobis_client
+        c._get_once = AsyncMock(side_effect=lookup)
+        auth = (main.settings.auth_username, main.settings.auth_password)
+        price = "/api/v1/parts/XX1001/price"
+        response = client.get(price, auth=auth, headers={"X-Mobis-Source": "bulk"})
+        assert response.status_code == 200 and int(response.headers["age"]) <= 2
+        assert seen == ["bulk", "bulk"]
+        client.get("https://public.invalid/api/v1/parts/XX1002/price", auth=auth,
+                   headers={"X-Mobis-Source": "bulk"})
+        assert seen[-2:] == ["onec", "onec"]
+        c.dispatcher.pause("rate", 600)
+        assert client.get(price, auth=auth).status_code == 200
+        error = client.get("/internal/assistant/parts/XX1001/availability", auth=auth)
+        assert error.status_code == 503 and int(error.headers["retry-after"]) >= 599
+        assert error.json()["detail"] == "Mobis access restricted"
+        assert len(seen) == 4

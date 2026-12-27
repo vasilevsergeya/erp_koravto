@@ -39,6 +39,7 @@ from app.services.ai_config import (
     settings,
     working_time,
 )
+from app.services.catalog_jobs import JOB, CatalogPending, forget, schedule
 from app.services.catalog_quotes import (
     LOOKUP_SECONDS,
     STOCK_LABELS,
@@ -139,7 +140,8 @@ def supersede(db, conversation_id, reason="new_message"):
     db.execute(
         update(AIDraft)
         .where(AIDraft.conversation_id == conversation_id, AIDraft.decision == "pending")
-        .values(decision="superseded", reason=reason, auto_at=None, updated_at=now())
+        .values(decision="superseded", reason=reason, auto_at=None, updated_at=now(),
+                entities=AIDraft.entities.op("-")(JOB))
     )
     # Cancel only messages that have never begun an external send. In-flight results stay auditable.
     db.execute(
@@ -666,7 +668,13 @@ async def process_draft(ctx, draft_id):
 
         context = collect(db, conversation, cfg)
         context["manual_requested"] = manual_requested
+        checkpoint = draft.entities.get(JOB)
+        context["_defer_catalog"] = True
+        context["_catalog_job"] = checkpoint
         draft.state = "generating"
+        if context.get("features", {}).get("parts"):
+            # Also covers a process crash immediately before the first checkpoint.
+            draft.reason = "checking_catalog"
         draft.lease_until = now() + timedelta(seconds=LOOKUP_SECONDS + 240)
         draft.updated_at = now()
         cid = conversation.id
@@ -680,6 +688,8 @@ async def process_draft(ctx, draft_id):
         emit("ai.changed", conversations=[cid])
 
     usage = DraftUsage(draft_id)
+    if checkpoint:
+        usage.requests, usage.pauses = checkpoint["requests"], checkpoint["pauses"]
     token = current_usage.set(usage)
     try:
         adapter = OpenAIAdapter.billed(key, draft_id=draft_id)
@@ -720,6 +730,7 @@ async def process_draft(ctx, draft_id):
             if not current(db, row, conversation):
                 row.decision, row.reason = "superseded", "new_message"
                 return
+            forget(row)
             row.mode = "draft"
             row.state = (
                 "awaiting_script"
@@ -751,6 +762,8 @@ async def process_draft(ctx, draft_id):
                 alert(db, conversation, conversation.human_reason, cfg)
             elif result["kind"] == "human" and result["reason"] != "script_not_approved":
                 alert(db, conversation, "AI: требуется проверка менеджера", cfg)
+    except CatalogPending as pending:
+        await asyncio.to_thread(schedule, draft_id, pending.job)
     except Exception as error:
         code = (
             str(error)
@@ -824,6 +837,14 @@ async def recovery(ctx):
     while True:
         try:
             with SessionLocal() as db:
+                # Re-enter the normal draft flow if the worker stopped before its
+                # first checkpoint (including older releases) or during final assembly.
+                db.execute(
+                    update(AIDraft)
+                    .where(AIDraft.state == "generating", AIDraft.lease_until < now(),
+                           AIDraft.decision == "pending", AIDraft.reason == "checking_catalog")
+                    .values(state="queued", lease_until=None)
+                )
                 db.execute(
                     update(AIDraft)
                     .where(

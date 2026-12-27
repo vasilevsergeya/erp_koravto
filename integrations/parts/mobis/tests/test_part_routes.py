@@ -48,7 +48,9 @@ def test_separate_price_stores_and_stock_calls_share_routes_and_wrap(tmp_path):
                 assert answer["status"] == "ok"
                 assert seen[number] == [client.settings.proxies[i % 20]] * 6
             await client.get_prices("87711 2k000", "KIA")
-            assert seen["87711 2k000"] == [client.settings.proxies[0]]
+            assert client.cache.hits == 1 and len(seen[A]) == 6
+            async with client.pool.bind("87711 2k000") as route:
+                assert route.state.proxy == client.settings.proxies[0]
             assert not any(state.busy for state in client.pool.states)
         finally:
             client.pool.shutdown()
@@ -149,8 +151,9 @@ def test_expiry_never_evicts_busy_route_and_cancelled_waiter_releases_it(tmp_pat
                 state = await pool.acquire(first)
                 first.expires_at = pool._next_sweep = 0
                 waiter = asyncio.create_task(client.get_prices(A, "KIA"))
-                await asyncio.sleep(0)
-                await asyncio.sleep(0)
+                async with asyncio.timeout(1):
+                    while first.users < 2:
+                        await asyncio.sleep(0)
                 assert first.users == 2
                 waiter.cancel()
                 with pytest.raises(asyncio.CancelledError):

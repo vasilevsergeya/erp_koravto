@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import math
+import time
 import os
 from pathlib import Path as FilePath
 import re
@@ -9,10 +11,12 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response, status
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from .client import MobisClient, MobisClientError, MobisUnavailableError
+from .cache import evidence_age
+from .dispatcher import source
 from .config import load_settings
 from .control import control
 from .models import AvailabilityResponse, BrandStores, PriceResponse, Store, StoresResponse
@@ -58,8 +62,24 @@ def verify_basic_auth(request: Request, credentials: HTTPBasicCredentials = Depe
         )
 
 
-def get_client(request: Request) -> MobisClient:
-    return request.app.state.mobis_client
+async def get_client(request: Request):
+    kind = request.headers.get("X-Mobis-Source") if request.url.hostname == "mobis" else None
+    if kind not in ("ai", "bulk"):
+        kind = "ai" if request.url.path.startswith("/internal/assistant/") else "onec"
+    token = source.set(kind)
+    age_token = evidence_age.set([])
+    try:
+        yield request.app.state.mobis_client
+    finally:
+        evidence_age.reset(age_token)
+        source.reset(token)
+
+
+def set_age(response: Response):
+    timestamps = evidence_age.get()
+    if timestamps:
+        response.headers["Age"] = str(max(0, math.ceil(time.monotonic() - min(timestamps))))
+        response.headers["Cache-Control"] = "private, no-store"
 
 
 def normalize_part_number(part_number: str = Path(..., min_length=1)) -> str:
@@ -82,6 +102,7 @@ async def health() -> dict[str, str]:
 )
 async def part_price(
     request: Request,
+    response: Response,
     part_number: str = Depends(normalize_part_number),
     client: MobisClient = Depends(get_client),
     brand: Literal["HYUNDAI", "KIA"] | None = Query(default=None),
@@ -89,7 +110,7 @@ async def part_price(
     try:
         prices = await client.get_prices(part_number, brand)
     except MobisUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "5"}) from exc
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": client.dispatcher.retry_after()}) from exc
     except MobisBlockedError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     except MobisClientError as exc:
@@ -102,14 +123,15 @@ async def part_price(
     params = {k: v for k, v in (("hyundai", hyundai), ("kia", kia)) if v is not None}
     if params and request.app.state.pricing_url and not getattr(request.state,"relay",False):
         try:
-            response = await request.app.state.pricing_client.get(
+            pricing_response = await request.app.state.pricing_client.get(
                 request.app.state.pricing_url, params={**params, "part_number": part_number}
             )
-            response.raise_for_status()
-            payload = response.json()
+            pricing_response.raise_for_status()
+            payload = pricing_response.json()
             sale_prices = {key: payload[key] for key in ("sale_usd_HYUNDAI", "sale_usd_KIA")}
         except (httpx.HTTPError, KeyError, ValueError, TypeError):
             raise HTTPException(503, "Sale pricing unavailable", headers={"Retry-After": "5"}) from None
+    set_age(response)
     return PriceResponse(
         part_number=part_number,
         korean_name=first.korean_name if first else None,
@@ -126,6 +148,7 @@ async def part_price(
     dependencies=[Depends(verify_basic_auth)],
 )
 async def part_stores(
+    response: Response,
     part_number: str = Depends(normalize_part_number),
     client: MobisClient = Depends(get_client),
     brand: Literal["HYUNDAI", "KIA"] | None = Query(default=None),
@@ -133,12 +156,13 @@ async def part_stores(
     try:
         stores_by_brand = await client.get_stores(part_number, brand)
     except MobisUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "5"}) from exc
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": client.dispatcher.retry_after()}) from exc
     except MobisBlockedError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     except MobisClientError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+    set_age(response)
     return StoresResponse(
         part_number=part_number,
         brands=[
@@ -166,6 +190,7 @@ async def part_stores(
 )
 async def assistant_availability(
     request: Request,
+    response: Response,
     part_number: str = Depends(normalize_part_number),
     client: MobisClient = Depends(get_client),
 ) -> AvailabilityResponse:
@@ -175,7 +200,8 @@ async def assistant_availability(
     try:
         available = await client.has_stock(part_number)
     except MobisUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "5"}) from exc
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": client.dispatcher.retry_after()}) from exc
     except (MobisBlockedError, MobisClientError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+    set_age(response)
     return AvailabilityResponse(part_number=part_number, available=available)

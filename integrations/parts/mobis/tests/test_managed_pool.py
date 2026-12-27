@@ -50,12 +50,13 @@ def test_three_consecutive_failures_stop_both_brands_before_lookup_limit(tmp_pat
                 await method(number)
         answer = await stock(c, "877112K002")
         assert c.settings.request_attempts == 5
-        assert seen == [proxy for proxy in c.settings.proxies[:3] for _ in range(3)]
+        assert seen == [proxy for proxy in c.settings.proxies[:2] for _ in range(3)] + [c.settings.proxies[2]]
+        assert c.dispatcher.reason == "mass_errors"
         assert answer["kia"] is None and answer["hyundai"] is None
-        assert sum(d["attempts"] for d in answer["details"].values()) == 3
+        assert sum(d["attempts"] for d in answer["details"].values()) == 1
         assert not any(s.busy for s in c.pool.states)
-        assert [t["failures"] for t in c.pool.rows] == [3] * 3 + [0] * 17
-        assert [s.disabled for s in c.pool.states[:3]] == ["three_failures"] * 3
+        assert [t["failures"] for t in c.pool.rows] == [3, 3, 1] + [0] * 17
+        assert [s.disabled for s in c.pool.states[:3]] == ["three_failures", "three_failures", ""]
         c.pool.shutdown()
 
     asyncio.run(run())

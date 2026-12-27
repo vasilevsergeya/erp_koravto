@@ -28,7 +28,36 @@ type Row = {
   per_minute: number;
   busy: boolean;
 };
-type Data = { proxies: Row[]; capacity: number; pending: number };
+type Dispatcher = {
+  queued: { onec: number; ai: number; bulk: number; service: number };
+  active: number;
+  http_last_minute: number;
+  cache_hits: number;
+  joined: number;
+  paused: boolean;
+  reason: string;
+  paused_at: number | null;
+  retry_at: number | null;
+  interval: number;
+};
+type Draft = {
+  draft_id: string;
+  conversation_id: string;
+  number: string | null;
+  total: number;
+  completed: number;
+  pending: number;
+  state: "running" | "waiting" | "paused";
+  updated_at: number;
+  resume_at: number | null;
+};
+type Data = {
+  proxies: Row[];
+  capacity: number;
+  pending: number;
+  dispatcher?: Dispatcher;
+  drafts?: Draft[] | null;
+};
 type Form = Pick<
   Row,
   "id" | "revision" | "name" | "endpoint" | "username" | "has_password"
@@ -38,6 +67,7 @@ const label: Record<string, string> = {
   ok: "Работает",
   blocked: "Доступ ограничен",
   rate: "Лимит MOBIS",
+  mass_errors: "Ошибки на нескольких прокси",
   session: "Сессия истекла",
   response: "Ошибка ответа",
   maintenance: "Сервис недоступен",
@@ -66,6 +96,129 @@ const duration = (ms: number | null) =>
 function msg(e: unknown) {
   return e instanceof Error ? e.message : "Не удалось выполнить запрос";
 }
+
+function Monitor({
+  status,
+  drafts,
+  resume,
+  resuming,
+}: {
+  status: Dispatcher;
+  drafts: Data["drafts"];
+  resume: (at: number) => void;
+  resuming: boolean;
+}) {
+  const { queued, paused, reason, paused_at, retry_at } = status;
+  return (
+    <section className="pa-monitor" aria-label="Диспетчер MOBIS">
+      {paused && (
+        <div className="pa-pause" role="status">
+          <div>
+            <strong>Обращения к MOBIS приостановлены</strong>
+            <div>
+              {label[reason] ?? "Пауза"} · с {time(paused_at)}
+              {retry_at && (
+                <>
+                  {" "}
+                  ·{" "}
+                  {reason === "blocked"
+                    ? "Подтверждение доступно с"
+                    : "Следующая попытка"}{" "}
+                  {time(retry_at)}
+                </>
+              )}
+            </div>
+          </div>
+          {reason === "blocked" && paused_at !== null && !retry_at && (
+            <Button
+              size="xs"
+              color="orange.9"
+              loading={resuming}
+              onClick={() => resume(paused_at)}
+            >
+              Подтвердить восстановление доступа
+            </Button>
+          )}
+        </div>
+      )}
+      <div className="pa-metrics">
+        <div>
+          <b>Запросы к MOBIS</b>
+          <span>
+            <strong>{status.http_last_minute}</strong> за 60 с
+          </span>
+          <span>Интервал от {status.interval.toLocaleString("ru-RU")} с</span>
+        </div>
+        <div>
+          <b>В очереди · выполняется {status.active}</b>
+          <span>
+            1С и другие внешние <strong>{queued.onec}</strong>
+          </span>
+          <span>
+            AI <strong>{queued.ai}</strong>
+          </span>
+          <span>
+            Массовые AI <strong>{queued.bulk}</strong>
+          </span>
+          <span>
+            Служебные <strong>{queued.service}</strong>
+          </span>
+        </div>
+        <div title="Операция — проверка цены одной марки или страницы наличия.">
+          <b>Сэкономлено операций с запуска</b>
+          <span>
+            Из кэша <strong>{status.cache_hits}</strong>
+          </span>
+          <span>
+            Объединено <strong>{status.joined}</strong>
+          </span>
+        </div>
+      </div>
+      {drafts == null ? (
+        <div className="pa-warn">
+          Данные о прогрессе диалогов временно недоступны
+        </div>
+      ) : drafts.length === 0 ? (
+        <div className="pa-idle">Нет незавершённых проверок в диалогах</div>
+      ) : (
+        <ul className="pa-drafts" aria-label="Проверка артикулов в диалогах">
+          {drafts.map((d) => (
+            <li key={d.draft_id}>
+              <a
+                href={"/?conversation=" + encodeURIComponent(d.conversation_id)}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Диалог {d.number || d.conversation_id.slice(0, 8)}
+              </a>
+              <span>
+                <progress
+                  aria-label="Проверено артикулов"
+                  value={d.completed}
+                  max={d.total || 1}
+                />
+                {d.completed} из {d.total}
+              </span>
+              <b>Осталось {d.pending}</b>
+              <span>
+                {d.state === "running"
+                  ? "Проверка"
+                  : d.state === "paused"
+                    ? "Пауза"
+                    : "В очереди"}
+              </span>
+              <small>
+                Обновлено {time(d.updated_at)}
+                {d.resume_at && <> · Проверка очереди с {time(d.resume_at)}</>}
+              </small>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export function Proxies() {
   const [data, setData] = useState<Data>(),
     [error, setError] = useState(""),
@@ -76,14 +229,17 @@ export function Proxies() {
     [saving, setSaving] = useState(false),
     [busy, setBusy] = useState<number[]>([]);
   const [batch, setBatch] = useState(false),
-    [progress, setProgress] = useState(0);
+    [progress, setProgress] = useState(0),
+    [resuming, setResuming] = useState(false);
   const generation = useRef(0),
-    mounted = useRef(true);
+    mounted = useRef(true),
+    stopChecks = useRef(false);
   async function refresh() {
     const stamp = ++generation.current;
     try {
       const v = await api<Data>(base);
       if (stamp === generation.current) {
+        if (v.dispatcher?.paused) stopChecks.current = true;
         setData(v);
         setError("");
       }
@@ -104,7 +260,8 @@ export function Proxies() {
     };
   }, []);
   const rows = data?.proxies ?? [],
-    active = rows.filter((r) => !r.reason).length;
+    active = rows.filter((r) => !r.reason).length,
+    paused = data?.dispatcher?.paused;
   const visible = rows.filter(
     (r) =>
       filter === "all" ||
@@ -156,6 +313,7 @@ export function Proxies() {
       const result = await api<Data>(base + "/" + r.id + "/" + action, "POST", {
         revision: r.revision,
       });
+      if (result.dispatcher?.paused) stopChecks.current = true;
       const row = result.proxies.find((x) => x.id === r.id);
       if (!group)
         setNote(
@@ -167,7 +325,8 @@ export function Proxies() {
         );
       return action !== "check" || row?.health === "ok";
     } catch (e) {
-      if (!group) setNote(msg(e));
+      if (group) stopChecks.current = true;
+      else setNote(msg(e));
       return false;
     } finally {
       setBusy((b) => b.filter((i) => i !== r.id));
@@ -175,22 +334,46 @@ export function Proxies() {
     }
   }
   async function checkAll() {
+    if (paused) return;
+    stopChecks.current = false;
     setBatch(true);
     setProgress(0);
     setNote("");
     const queue = rows.slice();
     let ok = 0;
     async function run() {
-      while (queue.length && mounted.current) {
+      while (queue.length && mounted.current && !stopChecks.current) {
         const r = queue.shift()!;
         if (await act(r, "check", true)) ok++;
         setProgress((n) => n + 1);
       }
     }
     await Promise.all([run(), run(), run()]);
-    setNote("Проверка завершена. Работают " + ok + " из " + rows.length + ".");
+    setNote(
+      stopChecks.current
+        ? "Проверка прервана. Обновляем состояние прокси."
+        : "Проверка завершена. Работают " + ok + " из " + rows.length + ".",
+    );
     setBatch(false);
     void refresh();
+  }
+  async function resume(paused_at: number) {
+    if (
+      !confirm(
+        "MOBIS подтвердил восстановление доступа? Возобновятся обращения к поставщику и штатные проверки. Отключённые прокси останутся вне ротации до успешной проверки.",
+      )
+    )
+      return;
+    setResuming(true);
+    try {
+      await api(base + "/resume", "POST", { paused_at, confirmed: true });
+      setNote("");
+    } catch (e) {
+      setNote(msg(e));
+    } finally {
+      await refresh();
+      setResuming(false);
+    }
   }
   return (
     <section className="proxy-admin">
@@ -207,7 +390,8 @@ export function Proxies() {
             Занято <b>{rows.filter((p) => p.busy).length}</b>
           </span>
           <span>
-            За минуту <b>{rows.reduce((n, r) => n + r.per_minute, 0)}</b>
+            Попыток за минуту{" "}
+            <b>{rows.reduce((n, r) => n + r.per_minute, 0)}</b>
           </span>
         </div>
         <div>
@@ -230,7 +414,7 @@ export function Proxies() {
             <RefreshCw size={15} />
           </button>
           <button
-            disabled={batch || !!busy.length || !rows.length}
+            disabled={paused || batch || !!busy.length || !rows.length}
             onClick={checkAll}
           >
             <Activity size={15} />
@@ -253,9 +437,19 @@ export function Proxies() {
           </button>
         </div>
       </div>
+      {data?.dispatcher && (
+        <Monitor
+          status={data.dispatcher}
+          drafts={data.drafts}
+          resume={resume}
+          resuming={resuming}
+        />
+      )}
       <div className="pa-info">
-        Интервал 2 с на прокси · До 5 неудачных попыток на запрос · Автопроверка
-        отключённых каждые 30 мин
+        Интервал 2 с на прокси · До 5 неудачных попыток на запрос ·{" "}
+        {paused
+          ? "Проверки приостановлены"
+          : "Автопроверка отключённых каждые 30 мин"}
         <details>
           <summary>Правила ротации</summary>Отключение после 3 ошибок подряд или
           3 ответов от 6 с среди последних 5. Для возврата медленного прокси
@@ -310,7 +504,7 @@ export function Proxies() {
                       color="teal"
                       size="sm"
                       checked={!r.reason}
-                      disabled={wait}
+                      disabled={wait || (paused && !!r.reason)}
                       aria-label={"Ротация " + r.name}
                       onChange={() => act(r, r.reason ? "enable" : "disable")}
                     />
@@ -358,12 +552,14 @@ export function Proxies() {
                   <td>
                     {label[r.reason] ?? "—"}
                     {r.since && <small>С {time(r.since)}</small>}
-                    {r.retry_at && <small>Проверка {time(r.retry_at)}</small>}
+                    {!paused && r.retry_at && (
+                      <small>Проверка {time(r.retry_at)}</small>
+                    )}
                   </td>
                   <td>
                     <div className="pa-actions">
                       <button
-                        disabled={wait || batch || r.busy}
+                        disabled={paused || wait || batch || r.busy}
                         onClick={() => act(r, "check")}
                       >
                         {wait ? "…" : "Проверить"}
