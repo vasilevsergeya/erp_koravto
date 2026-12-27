@@ -28,6 +28,9 @@ from .dispatcher import Paused, manual_slot, source
 RECHECK = 1800
 CAPACITY = 20
 FAILURE_LIMIT = 3
+# The manual check requires an actual Hyundai price. The legacy recovery
+# probe also accepts a confirmed empty result and keeps its original input.
+MANUAL_REFERENCE = "58310G7A30"
 log = logging.getLogger(__name__)
 
 
@@ -368,6 +371,8 @@ class Registry(ProxyPool):
             s.queue_seconds = 0.0
             start = time.monotonic()
             error = None
+            number = MANUAL_REFERENCE if manual else "877112K000"
+            detail = None
             try:
                 # A known query validates the actual catalogue response, not just TCP.
                 async with asyncio.timeout(25):
@@ -379,12 +384,13 @@ class Registry(ProxyPool):
                             vtyp="",
                             catSeq="",
                             srchType="ptno",
-                            inText="877112K000",
+                            inText=number,
                         ),
                         "/simple_search_part.do",
                         s.proxy,
                     )
-                    part = parse_price(html, "877112K000")
+                    part = parse_price(html, number)
+                    detail = "no_match" if part is None else "price" if part.price else "no_price"
                     if manual and (not part or not part.price):
                         raise MobisInvalidResponseError("Control part price not confirmed")
             except asyncio.CancelledError as exc:
@@ -402,6 +408,7 @@ class Registry(ProxyPool):
                 elapsed = max(0, time.monotonic() - start - s.queue_seconds)
                 r.update(
                     health=outcome(error),
+                    check_detail=detail,
                     checked_at=time.time(),
                     check_ms=round(elapsed * 1000),
                 )

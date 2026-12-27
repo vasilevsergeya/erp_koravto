@@ -246,12 +246,12 @@ def test_admin_checks_every_slot_once_after_a_denial_without_resuming(tmp_path):
                     if req.url.path == "/simple_search_part.do":
                         return httpx.Response(200, text="<html>Catalogue</html>")
                     assert req.url.path == "/simple_search_partLoad_v2.do"
-                    assert req.url.params["inText"] == "877112K000"
+                    assert req.url.params["inText"] == "58310G7A30"
                     if slot == 1:
                         return httpx.Response(403)
                     if slot in blocked:
                         return httpx.Response(200, text='<input id="black" value="Y">')
-                    return httpx.Response(200, text=PRICE.format("877112K000"))
+                    return httpx.Response(200, text=PRICE.format("58310G7A30"))
                 return answer
 
             for slot, state in enumerate(pool.states, 1):
@@ -273,7 +273,7 @@ def test_admin_checks_every_slot_once_after_a_denial_without_resuming(tmp_path):
                     with pytest.raises(Conflict):
                         await dispatch(pool, {"op": "check", "id": 1, "revision": 1}, False)
                     with pytest.raises(MobisUnavailableError):
-                        await client.get_prices("877112K000")
+                        await client.get_prices("58310G7A30")
                     with pytest.raises(Conflict):
                         await pool.check(2, 1)
                     with pytest.raises(ValueError):
@@ -330,7 +330,7 @@ def test_no_false_positive_or_rotation_change_on_manual_check(tmp_path):
         c = managed(tmp_path)
         try:
             c.dispatcher.pause("blocked")
-            c._get_once = AsyncMock(side_effect=[EMPTY, PRICE.format("877112K000")])
+            c._get_once = AsyncMock(side_effect=[EMPTY, PRICE.format("58310G7A30")])
             with c.pool.db:
                 c.pool.disable(c.pool.states[1], "three_failures")
                 c.pool.save(c.pool.states[1])
@@ -339,6 +339,8 @@ def test_no_false_positive_or_rotation_change_on_manual_check(tmp_path):
             for i in [1, 2]:
                 await dispatch(c.pool, dict(op="check", id=i, revision=c.pool.rows[i-1]["revision"]), False)
             assert c.pool.rows[0]["health"] == "response"
+            assert c.pool.rows[0]["check_detail"] == "no_match"
+            assert disabled["check_detail"] == "price"
             assert disabled["health"] == "ok" and disabled["reason"] == "three_failures"
             assert disabled["retry_at"] == original
             assert c.dispatcher.paused
