@@ -17,7 +17,13 @@ from .parser import (
 )
 
 source: ContextVar[str] = ContextVar("mobis_source", default="onec")
+# Only the fixed check on the private admin socket sets this value. Never
+# derive it from a request header, a part number or a public API parameter.
+manual_slot: ContextVar[int | None] = ContextVar("manual_slot", default=None)
 PRIORITIES = {"onec": 0, "ai": 1, "bulk": 2, "service": 3}
+
+
+DENIALS = ("blocked", "auth")
 
 
 class Paused(MobisSourceError):
@@ -61,7 +67,7 @@ class Dispatcher:
                            (self.reason, self.paused_at, self.retry_at))
                 if notify:
                     db.execute("""INSERT INTO alerts(proxy,endpoint,reason,created)
-                                  VALUES(0,'MOBIS',?,?)""", ("source_" + self.reason, self.paused_at))
+                                  VALUES(0,'MOBIS',?,?)""", ("source_" + self.display_reason, self.paused_at))
 
         self.persist = persist
         if saved:
@@ -78,9 +84,23 @@ class Dispatcher:
 
     @property
     def paused(self):
-        if self.reason != "blocked" and self.retry_at is not None and time.time() >= self.retry_at:
+        if self.reason not in DENIALS and self.retry_at is not None and time.time() >= self.retry_at:
             self._clear()
         return bool(self.reason)
+
+    @property
+    def display_reason(self):
+        return "blocked" if self.reason in DENIALS else self.reason
+
+    @property
+    def manual_check_allowed(self):
+        if not self.paused:
+            return True
+        return (self.reason == "blocked"
+                and (self.retry_at is None or self.retry_at <= time.time()))
+
+    def permits(self, index):
+        return not self.paused or (manual_slot.get() == index and self.manual_check_allowed)
 
     def _clear(self):
         self.reason = ""
@@ -91,7 +111,7 @@ class Dispatcher:
         self._changed.set()
 
     def resume(self, data):
-        if (self.reason != "blocked" or data.get("confirmed") is not True
+        if (self.reason not in DENIALS or data.get("confirmed") is not True
                 or (self.retry_at is not None and time.time() < self.retry_at)
                 or data.get("paused_at") != self.paused_at):
             return False
@@ -102,9 +122,9 @@ class Dispatcher:
         now = time.time()
         deadline = now + seconds if seconds is not None else None
         if self.paused:
-            if "blocked" in (reason, self.reason):
+            if reason in DENIALS or self.reason in DENIALS:
                 # A pending rate restriction and an explicit denial both apply.
-                reason = "blocked"
+                reason = "auth" if "auth" in (reason, self.reason) else "blocked"
                 deadline = max(deadline or 0, self.retry_at or 0) or None
                 if self.reason == reason and deadline == self.retry_at:
                     return
@@ -118,7 +138,8 @@ class Dispatcher:
 
     def observe(self, index, error):
         if isinstance(error, MobisBlockedError):
-            self.pause("blocked", getattr(error, "retry_after", 0) or None)
+            reason = "auth" if getattr(error, "authentication_required", False) else "blocked"
+            self.pause(reason, getattr(error, "retry_after", 0) or None)
         elif isinstance(error, MobisRateLimitedError):
             self.pause("rate", max(300, getattr(error, "retry_after", 0)))
         elif isinstance(error, MobisMaintenanceError):
@@ -134,7 +155,7 @@ class Dispatcher:
     def retry_after(self):
         if not self.paused:
             return "5"
-        return str(max(300 if self.reason == "blocked" else 1,
+        return str(max(300 if self.reason in DENIALS else 1,
                        math.ceil((self.retry_at or 0) - time.time())))
 
     def _trim(self, now):
@@ -156,7 +177,7 @@ class Dispatcher:
         self._changed.set()
         try:
             while True:
-                if self.paused:
+                if not self.permits(index):
                     raise Paused()
                 now = time.monotonic()
                 delay = None
@@ -187,6 +208,7 @@ class Dispatcher:
         self._trim(time.monotonic())
         return dict(queued={k: self._pending[k] for k in PRIORITIES}, active=len(self._active),
                     http_last_minute=len(self._starts), cache_hits=cache.hits, joined=cache.joined,
-                    paused=self.paused, reason=self.reason, paused_at=self.paused_at,
+                    paused=self.paused, reason=self.display_reason, paused_at=self.paused_at,
+                    manual_check_allowed=self.manual_check_allowed,
                     retry_at=self.retry_at if self.retry_at and self.retry_at > time.time() else None,
                     interval=self.interval)

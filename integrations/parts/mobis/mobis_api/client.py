@@ -255,7 +255,7 @@ class MobisClient:
         self, path: str, params: dict[str, str | int], referer_path: str, proxy: str | None,
     ) -> str:
         state = self._states_by_proxy[proxy]
-        if self.dispatcher.paused:
+        if not self.dispatcher.permits(state.index):
             raise Paused()
         if state.client is None:
             state.client = self._make_http_client(proxy)
@@ -274,6 +274,7 @@ class MobisClient:
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in (401, 403):
                 error = MobisBlockedError("Mobis denied access")
+                error.authentication_required = exc.response.status_code == 401
                 error.retry_after = retry_seconds(exc.response.headers.get("Retry-After"))
                 raise error from None
             if exc.response.status_code == 429:

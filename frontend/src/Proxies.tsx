@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Modal, TextInput, PasswordInput, Button, Switch } from "@mantine/core";
 import { Activity, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import "./proxies.css";
 type Row = {
   id: number;
@@ -35,6 +35,7 @@ type Dispatcher = {
   cache_hits: number;
   joined: number;
   paused: boolean;
+  manual_check_allowed?: boolean;
   reason: string;
   paused_at: number | null;
   retry_at: number | null;
@@ -64,7 +65,7 @@ type Form = Pick<
 > & { password: string; clear: boolean };
 const base = "/api/admin/proxies";
 const label: Record<string, string> = {
-  ok: "Работает",
+  ok: "Ответ получен",
   blocked: "Доступ ограничен",
   rate: "Лимит MOBIS",
   mass_errors: "Ошибки на нескольких прокси",
@@ -97,16 +98,34 @@ function msg(e: unknown) {
   return e instanceof Error ? e.message : "Не удалось выполнить запрос";
 }
 
+function canCheck(status?: Dispatcher) {
+  return status?.manual_check_allowed ?? !status?.paused;
+}
+
+function freshHealth(before: Row, result: Data) {
+  const row = result.proxies.find((item) => item.id === before.id);
+  if (
+    !row ||
+    row.endpoint !== before.endpoint ||
+    !row.checked_at ||
+    row.checked_at <= (before.checked_at ?? 0)
+  )
+    return null;
+  return row.health;
+}
+
 function Monitor({
   status,
   drafts,
   resume,
   resuming,
+  checking,
 }: {
   status: Dispatcher;
   drafts: Data["drafts"];
   resume: (at: number) => void;
   resuming: boolean;
+  checking: boolean;
 }) {
   const { queued, paused, reason, paused_at, retry_at } = status;
   return (
@@ -114,7 +133,7 @@ function Monitor({
       {paused && (
         <div className="pa-pause" role="status">
           <div>
-            <strong>Обращения к MOBIS приостановлены</strong>
+            <strong>Рабочие запросы и автопроверки MOBIS приостановлены</strong>
             <div>
               {label[reason] ?? "Пауза"} · с {time(paused_at)}
               {retry_at && (
@@ -128,12 +147,16 @@ function Monitor({
                 </>
               )}
             </div>
+            {canCheck(status) && (
+              <div>Ручная проверка не снимает паузу и не включает прокси.</div>
+            )}
           </div>
           {reason === "blocked" && paused_at !== null && !retry_at && (
             <Button
               size="xs"
               color="orange.9"
               loading={resuming}
+              disabled={checking}
               onClick={() => resume(paused_at)}
             >
               Подтвердить восстановление доступа
@@ -228,8 +251,11 @@ export function Proxies() {
     [formError, setFormError] = useState(""),
     [saving, setSaving] = useState(false),
     [busy, setBusy] = useState<number[]>([]);
-  const [batch, setBatch] = useState(false),
-    [progress, setProgress] = useState(0),
+  const [checking, setChecking] = useState<{
+      id: number;
+      position: number;
+      total: number;
+    } | null>(null),
     [resuming, setResuming] = useState(false);
   const generation = useRef(0),
     mounted = useRef(true),
@@ -239,12 +265,16 @@ export function Proxies() {
     try {
       const v = await api<Data>(base);
       if (stamp === generation.current) {
-        if (v.dispatcher?.paused) stopChecks.current = true;
+        if (!canCheck(v.dispatcher)) stopChecks.current = true;
         setData(v);
         setError("");
+        return v;
       }
     } catch (e) {
-      if (stamp === generation.current) setError(msg(e));
+      if (stamp === generation.current) {
+        stopChecks.current = true;
+        setError(msg(e));
+      }
     }
   }
   useEffect(() => {
@@ -261,7 +291,13 @@ export function Proxies() {
   }, []);
   const rows = data?.proxies ?? [],
     active = rows.filter((r) => !r.reason).length,
-    paused = data?.dispatcher?.paused;
+    paused = data?.dispatcher?.paused,
+    checksDisabled =
+      !canCheck(data?.dispatcher) ||
+      !!error ||
+      !!checking ||
+      resuming ||
+      !!busy.length;
   const visible = rows.filter(
     (r) =>
       filter === "all" ||
@@ -302,7 +338,7 @@ export function Proxies() {
       setSaving(false);
     }
   }
-  async function act(r: Row, action: string, group = false) {
+  async function act(r: Row, action: "delete" | "enable" | "disable") {
     if (
       action === "delete" &&
       !confirm("Удалить «" + r.name + "» из списка прокси?")
@@ -310,52 +346,82 @@ export function Proxies() {
       return false;
     setBusy((b) => [...b, r.id]);
     try {
-      const result = await api<Data>(base + "/" + r.id + "/" + action, "POST", {
+      await api<Data>(base + "/" + r.id + "/" + action, "POST", {
         revision: r.revision,
       });
-      if (result.dispatcher?.paused) stopChecks.current = true;
-      const row = result.proxies.find((x) => x.id === r.id);
-      if (!group)
-        setNote(
-          action === "check"
-            ? r.name + " · " + (label[row?.health || ""] ?? "Проверен")
-            : action === "delete"
-              ? "Прокси удалён"
-              : "Настройки обновлены",
-        );
-      return action !== "check" || row?.health === "ok";
+      setNote(action === "delete" ? "Прокси удалён" : "Настройки обновлены");
     } catch (e) {
-      if (group) stopChecks.current = true;
-      else setNote(msg(e));
-      return false;
+      setNote(msg(e));
     } finally {
       setBusy((b) => b.filter((i) => i !== r.id));
-      if (!group) void refresh();
+      void refresh();
     }
   }
-  async function checkAll() {
-    if (paused) return;
+  async function check(selected?: Row) {
+    if (!data || checksDisabled) return;
+    const targets = selected ? [selected] : rows;
+    let current = data;
+    let ok = 0,
+      denied = 0,
+      failed = 0;
+    let detail = "Пропущено";
     stopChecks.current = false;
-    setBatch(true);
-    setProgress(0);
     setNote("");
-    const queue = rows.slice();
-    let ok = 0;
-    async function run() {
-      while (queue.length && mounted.current && !stopChecks.current) {
-        const r = queue.shift()!;
-        if (await act(r, "check", true)) ok++;
-        setProgress((n) => n + 1);
+    // Keep the original set and revisions. Never retry a slot or follow an edited address.
+    for (const [index, target] of targets.entries()) {
+      if (
+        !mounted.current ||
+        stopChecks.current ||
+        !canCheck(current.dispatcher)
+      )
+        break;
+      const row = current.proxies.find((item) => item.id === target.id);
+      if (
+        !row ||
+        row.busy ||
+        row.revision !== target.revision ||
+        row.endpoint !== target.endpoint
+      )
+        continue;
+      setChecking({ id: row.id, position: index + 1, total: targets.length });
+      try {
+        const result = await api<Data>(base + "/" + row.id + "/check", "POST", {
+          revision: row.revision,
+        });
+        if (!mounted.current) return;
+        const health = freshHealth(row, result);
+        ++generation.current;
+        current = result;
+        setData((prev) => ({ ...result, drafts: prev?.drafts }));
+        detail =
+          health && health !== "interrupted"
+            ? (label[health] ?? "Ошибка")
+            : "Нет нового результата";
+        if (health === "ok") ok++;
+        else if (health === "blocked" || health === "rate") denied++;
+        else if (health && health !== "interrupted") failed++;
+        if (health === "rate" || health === "maintenance") break;
+      } catch (e) {
+        detail = msg(e);
+        if (!(e instanceof ApiError && e.status === 409)) {
+          failed++;
+          break;
+        }
+        // A busy or changed proxy is skipped. A global restriction stops the run.
+        const refreshed = await refresh();
+        if (!refreshed) break;
+        current = refreshed;
       }
     }
-    await Promise.all([run(), run(), run()]);
+    if (!mounted.current) return;
+    const skipped = targets.length - ok - denied - failed;
     setNote(
-      stopChecks.current
-        ? "Проверка прервана. Обновляем состояние прокси."
-        : "Проверка завершена. Работают " + ok + " из " + rows.length + ".",
+      selected
+        ? selected.name + " · " + detail
+        : `Прокси ${targets.length} · Успешно ${ok} · Отказы MOBIS ${denied} · Ошибки ${failed} · Пропущено ${skipped}`,
     );
-    setBatch(false);
-    void refresh();
+    await refresh();
+    setChecking(null);
   }
   async function resume(paused_at: number) {
     if (
@@ -414,12 +480,12 @@ export function Proxies() {
             <RefreshCw size={15} />
           </button>
           <button
-            disabled={paused || batch || !!busy.length || !rows.length}
-            onClick={checkAll}
+            disabled={checksDisabled || !rows.length}
+            onClick={() => void check()}
           >
             <Activity size={15} />
-            {batch
-              ? "Проверено " + progress + " / " + rows.length
+            {checking && checking.total > 1
+              ? "Проверяем " + checking.position + " / " + checking.total
               : "Проверить все"}
           </button>
           <button
@@ -429,7 +495,7 @@ export function Proxies() {
                 ? "Все 20 мест заняты. Измените существующую запись."
                 : "Добавить прокси"
             }
-            disabled={!data || rows.length >= data.capacity}
+            disabled={!data || !!checking || rows.length >= data.capacity}
             onClick={() => edit()}
           >
             <Plus size={15} />
@@ -443,18 +509,22 @@ export function Proxies() {
           drafts={data.drafts}
           resume={resume}
           resuming={resuming}
+          checking={!!checking}
         />
       )}
       <div className="pa-info">
-        Интервал 2 с на прокси · До 5 неудачных попыток на запрос ·{" "}
-        {paused
-          ? "Проверки приостановлены"
-          : "Автопроверка отключённых каждые 30 мин"}
+        Интервал 2 с на прокси · Одна ручная проверка на адрес ·{" "}
+        {!canCheck(data?.dispatcher)
+          ? "Ручные проверки приостановлены"
+          : paused
+            ? "Ручные проверки доступны"
+            : "Автопроверка отключённых каждые 30 мин"}
         <details>
-          <summary>Правила ротации</summary>Отключение после 3 ошибок подряд или
-          3 ответов от 6 с среди последних 5. Для возврата медленного прокси
-          нужен успешный ответ быстрее 4 с. Выключенные вручную остаются вне
-          ротации. При отключении уходит письмо администратору.
+          <summary>Правила ротации</summary>До 5 неудачных попыток на рабочий
+          запрос. Отключение после 3 ошибок подряд или 3 ответов от 6 с среди
+          последних 5. Для возврата медленного прокси нужен успешный ответ
+          быстрее 4 с. Выключенные вручную остаются вне ротации. При отключении
+          уходит письмо администратору.
         </details>
       </div>
       {data?.pending ? (
@@ -462,13 +532,12 @@ export function Proxies() {
           Ожидают отправки уведомлений — {data.pending}
         </div>
       ) : null}
-      {error ? (
+      {error && (
         <div className="pa-warn" role="alert">
-          {error}
+          {error} Данные могут быть устаревшими.
         </div>
-      ) : (
-        note && <div role="status">{note}</div>
       )}
+      {note && <div role="status">{note}</div>}
       <div className="pa-scroll">
         <table>
           <thead>
@@ -477,7 +546,7 @@ export function Proxies() {
                 "№",
                 "Ротация",
                 "Название и адрес",
-                "Проверка MOBIS",
+                "Последний ответ MOBIS",
                 "Среднее время",
                 "Нагрузка",
                 "Попытки",
@@ -504,7 +573,7 @@ export function Proxies() {
                       color="teal"
                       size="sm"
                       checked={!r.reason}
-                      disabled={wait || (paused && !!r.reason)}
+                      disabled={wait || !!checking || (paused && !!r.reason)}
                       aria-label={"Ротация " + r.name}
                       onChange={() => act(r, r.reason ? "enable" : "disable")}
                     />
@@ -525,7 +594,9 @@ export function Proxies() {
                     >
                       {result ? label[result] : "Нет данных"}
                     </span>
-                    <small>{time(r.last_at)}</small>
+                    <small>
+                      {time(Math.max(r.checked_at ?? 0, r.last_at ?? 0))}
+                    </small>
                   </td>
                   <td title={"По последним " + r.samples + " попыткам"}>
                     <b className={(r.average_ms ?? 0) >= 6000 ? "bad" : ""}>
@@ -559,13 +630,13 @@ export function Proxies() {
                   <td>
                     <div className="pa-actions">
                       <button
-                        disabled={paused || wait || batch || r.busy}
-                        onClick={() => act(r, "check")}
+                        disabled={checksDisabled || r.busy}
+                        onClick={() => void check(r)}
                       >
-                        {wait ? "…" : "Проверить"}
+                        {checking?.id === r.id ? "Проверяем…" : "Проверить"}
                       </button>
                       <button
-                        disabled={wait}
+                        disabled={wait || !!checking}
                         aria-label={"Изменить " + r.name}
                         title="Изменить"
                         onClick={() => edit(r)}
@@ -573,7 +644,7 @@ export function Proxies() {
                         <Pencil size={14} />
                       </button>
                       <button
-                        disabled={wait || r.busy}
+                        disabled={wait || !!checking || r.busy}
                         title="Удалить"
                         aria-label={"Удалить " + r.name}
                         onClick={() => act(r, "delete")}

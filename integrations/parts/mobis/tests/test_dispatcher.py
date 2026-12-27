@@ -230,3 +230,118 @@ def test_api_source_labels_cache_age_and_pause_headers(monkeypatch):
         assert error.status_code == 503 and int(error.headers["retry-after"]) >= 599
         assert error.json()["detail"] == "Mobis access restricted"
         assert len(seen) == 4
+
+
+def test_admin_checks_every_slot_once_after_a_denial_without_resuming(tmp_path):
+    async def run():
+        client = managed(tmp_path)
+        pool = client.pool
+        seen = []
+        blocked = {1, 7, 17}
+        await pool.change("disable", 8, {"revision": 1})
+        try:
+            def handler(slot):
+                async def answer(req):
+                    seen.append((slot, req.url.path))
+                    if req.url.path == "/simple_search_part.do":
+                        return httpx.Response(200, text="<html>Catalogue</html>")
+                    assert req.url.path == "/simple_search_partLoad_v2.do"
+                    assert req.url.params["inText"] == "877112K000"
+                    if slot == 1:
+                        return httpx.Response(403)
+                    if slot in blocked:
+                        return httpx.Response(200, text='<input id="black" value="Y">')
+                    return httpx.Response(200, text=PRICE.format("877112K000"))
+                return answer
+
+            for slot, state in enumerate(pool.states, 1):
+                original = client._make_http_client(state.proxy)
+                await original.aclose()
+                state.client = httpx.AsyncClient(
+                    event_hooks=original.event_hooks, transport=httpx.MockTransport(handler(slot)),
+                    base_url="https://catalog.invalid",
+                )
+            for i, row in enumerate(pool.rows, 1):
+                data = await dispatch(pool, {"op": "check", "id": i, "revision": row["revision"]}, False)
+                assert data["dispatcher"]["paused"]
+                assert data["dispatcher"]["manual_check_allowed"]
+                assert row["health"] == ("blocked" if i in blocked else "ok")
+                assert not pool.states[i - 1].busy
+                assert not client.dispatcher.permits(i - 1)
+                if i == 1:
+                    paused_at = client.dispatcher.paused_at
+                    with pytest.raises(Conflict):
+                        await dispatch(pool, {"op": "check", "id": 1, "revision": 1}, False)
+                    with pytest.raises(MobisUnavailableError):
+                        await client.get_prices("877112K000")
+                    with pytest.raises(Conflict):
+                        await pool.check(2, 1)
+                    with pytest.raises(ValueError):
+                        await dispatch(pool, {"op": "check", "id": 2, "revision": 1}, True)
+            assert paused_at == client.dispatcher.paused_at
+            assert pool.states[7].disabled == "manual"
+            assert client.pool.snapshot()["pending"] == 2  # manual disable + one source pause
+            assert [i for i, path in seen if "Load" in path] == list(range(1, 21))
+            assert len(seen) == 40
+            assert client.cache.hits == client.cache.joined == 0
+            assert data["dispatcher"]["active"] == 0
+        finally:
+            await client.aclose()
+            pool.shutdown()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status,headers", [
+    (429, {}), (503, {"Retry-After": "720"}), (403, {"Retry-After": "720"}), (401, {}),
+])
+def test_admin_diagnostics_respect_provider_wide_limits(tmp_path, status, headers):
+    async def run():
+        c = managed(tmp_path)
+        seen = []
+
+        async def answer(req):
+            seen.append(req.url.path)
+            return httpx.Response(status, headers=headers)
+
+        try:
+            c.dispatcher.pause("blocked")
+            await mock_http(c, answer)
+            data = await dispatch(c.pool, {"op": "check", "id": 1, "revision": 1}, False)
+            assert data["dispatcher"]["paused"]
+            assert not data["dispatcher"]["manual_check_allowed"]
+            if headers:
+                assert data["dispatcher"]["retry_at"] > time.time() + 700
+            with pytest.raises(Conflict):
+                await dispatch(c.pool, {"op": "check", "id": 2, "revision": 1}, False)
+            assert len(seen) == 1 and not any(s.busy for s in c.pool.states)
+        finally:
+            await c.aclose()
+            c.pool.shutdown()
+        c = managed(tmp_path)
+        try:
+            assert not c.dispatcher.manual_check_allowed
+        finally:
+            c.pool.shutdown()
+    asyncio.run(run())
+
+
+def test_no_false_positive_or_rotation_change_on_manual_check(tmp_path):
+    async def run():
+        c = managed(tmp_path)
+        try:
+            c.dispatcher.pause("blocked")
+            c._get_once = AsyncMock(side_effect=[EMPTY, PRICE.format("877112K000")])
+            with c.pool.db:
+                c.pool.disable(c.pool.states[1], "three_failures")
+                c.pool.save(c.pool.states[1])
+            disabled = c.pool.rows[1]
+            original = disabled["retry_at"]
+            for i in [1, 2]:
+                await dispatch(c.pool, dict(op="check", id=i, revision=c.pool.rows[i-1]["revision"]), False)
+            assert c.pool.rows[0]["health"] == "response"
+            assert disabled["health"] == "ok" and disabled["reason"] == "three_failures"
+            assert disabled["retry_at"] == original
+            assert c.dispatcher.paused
+        finally:
+            c.pool.shutdown()
+    asyncio.run(run())

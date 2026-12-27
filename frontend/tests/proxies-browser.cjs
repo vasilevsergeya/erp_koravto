@@ -9,11 +9,14 @@ async function run() {
     const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
     page.setDefaultTimeout(7500);
     const errors = [], actions = [];
+    const checked = [];
+    let active = 0, peak = 0, scenario = "full", timestamp = 1700000000;
     page.on("pageerror", e => errors.push(e.message));
     await page.addInitScript(() => { window.WebSocket = class { addEventListener() {} close() {} }; });
     const data = {
       proxies: Array.from({ length: 20 }, (_, i) => ({
-        id: i + 1, revision: 1, name: "Прокси " + (i + 1), endpoint: "test.invalid",
+        id: i + 1, revision: 1, name: "Прокси " + (i + 1), endpoint: "test.invalid:" + (8000 + i),
+        health: "ok", checked_at: 1699999900, last_at: 1699999900,
         reason: "five_failures", last: "blocked", failures: 5, per_minute: 0,
         average_ms: 340, check_ms: null, failed: 5, total: 25, ok: 20, busy: false,
       })),
@@ -28,7 +31,7 @@ async function run() {
         pending: 63, state: "paused", updated_at: 1700000000, resume_at: null,
       }],
     };
-    await page.route("**/*", route => {
+    await page.route("**/*", async route => {
       const req = route.request();
       const p = new URL(req.url()).pathname;
       const send = json => route.fulfill({ json });
@@ -39,6 +42,30 @@ async function run() {
       if (p === "/api/me/notifications") return send({ preferences: {} });
       if (p === "/api/tasks" || p === "/api/notifications") return send({ items: [], total: 0, unread: 0 });
       if (p === "/api/admin/proxies" && req.method() === "GET") return send(data);
+      const check = /^\/api\/admin\/proxies\/(\d+)\/check$/.exec(p);
+      if (check) {
+        const id = Number(check[1]);
+        checked.push(id);
+        peak = Math.max(peak, ++active);
+        await new Promise(resolve => setTimeout(resolve, 12));
+        --active;
+        const row = data.proxies[id - 1];
+        assert.equal(req.method(), "POST");
+        assert.equal(req.headers()["x-csrf-token"], "mock");
+        assert.deepEqual(req.postDataJSON(), { revision: row.revision });
+        if (scenario === "limited" && id === 2)
+          return route.fulfill({ status: 409, json: { detail: "Прокси занят" } });
+        if (scenario === "limited" && id === 3) {
+          Object.assign(data.dispatcher, { manual_check_allowed: false, retry_at: timestamp + 600 });
+          row.health = "rate";
+        } else if (scenario === "stale") {
+          return send(data);
+        } else {
+          row.health = id === 1 ? "blocked" : id === 2 ? "timeout" : "ok";
+        }
+        row.checked_at = row.last_at = ++timestamp;
+        return send(data);
+      }
       if (p.startsWith("/api/admin/proxies/")) {
         actions.push([p, req.method(), req.headers()["x-csrf-token"], req.postDataJSON()]);
         Object.assign(data.dispatcher, { paused: false, reason: "", paused_at: null });
@@ -77,6 +104,33 @@ async function run() {
     assert.equal(await confirm.count(), 0);
     await page.setViewportSize({ width: 395, height: 810 });
     assert.equal(await monitor.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+
+    // A provider denial pauses production. A separate diagnostic may only run
+    // if the server explicitly allows one. It never triggers resume or enable.
+    Object.assign(data.dispatcher, { manual_check_allowed: true, retry_at: null });
+    await button("Обновить").click();
+    await monitor.getByText(/Ручная проверка не снимает паузу/).waitFor();
+    await button("Проверить все").click();
+    await page.getByText("Прокси 20 · Успешно 18 · Отказы MOBIS 1 · Ошибки 1 · Пропущено 0").waitFor();
+    assert.deepEqual(checked, Array.from({ length: 20 }, (_, i) => i + 1));
+    assert.equal(peak, 1);
+    assert.equal(actions.length, 1);
+    assert.equal(await page.getByLabel("Ротация Прокси 1", { exact: true }).isChecked(), false);
+    assert.equal(await monitor.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+    await monitor.getByText(/Рабочие запросы и автопроверки MOBIS приостановлены/).waitFor();
+    checked.length = 0;
+    scenario = "stale";
+    await button("Проверить").nth(2).click();
+    await page.getByText("Прокси 3 · Нет нового результата").waitFor();
+    assert.deepEqual(checked, [3]);
+    checked.length = 0;
+    scenario = "limited";
+    await button("Проверить все").click();
+    await page.getByText("Прокси 20 · Успешно 0 · Отказы MOBIS 2 · Ошибки 0 · Пропущено 18").waitFor();
+    assert.deepEqual(checked, [1, 2, 3]);
+    assert.equal(await button("Проверить все").isDisabled(), true);
+    assert.equal(await button("Проверить").first().isDisabled(), true);
+    assert.equal(actions.length, 1);
     assert.deepEqual(errors, []);
     console.log("MOBIS monitoring, pause and confirmed recovery passed");
   } finally {

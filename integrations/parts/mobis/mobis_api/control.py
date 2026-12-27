@@ -138,7 +138,7 @@ async def dispatch(pool, data, stock_only):
         if not pool.client.dispatcher.resume(data):
             raise Conflict("Пауза изменилась или возобновление пока недоступно.")
     elif op == "check":
-        await pool.check(data["id"], data["revision"])
+        await pool.check(data["id"], data["revision"], manual=True)
     elif op != "list":
         await pool.change(op, data.get("id"), data)
     return pool.snapshot()

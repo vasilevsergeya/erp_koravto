@@ -16,13 +16,14 @@ from .client import MobisClientError, ProxyPool
 from .parser import (
     MobisSourceError,
     MobisBlockedError,
+    MobisInvalidResponseError,
     MobisRateLimitedError,
     MobisSessionExpiredError,
     MobisMaintenanceError,
     parse_price,
 )
 from .config import SUPPORTED_PROXY_SCHEMES
-from .dispatcher import Paused, source
+from .dispatcher import Paused, manual_slot, source
 
 RECHECK = 1800
 CAPACITY = 20
@@ -138,7 +139,7 @@ class Registry(ProxyPool):
             raise ValueError("MOBIS requires 20 different proxies")
         self.hosts = {urlsplit(s.proxy).hostname for s in self.states}
         self.client = client
-        self.check_slots = asyncio.Semaphore(3)
+        self.check_slots = asyncio.Lock()
         self.db = sqlite3.connect(path)
         Path(path).chmod(0o600)
         self.db.row_factory = sqlite3.Row
@@ -251,7 +252,7 @@ class Registry(ProxyPool):
         self.start(s)
         return s
 
-    async def release(self, s, elapsed, error):
+    async def release(self, s, elapsed, error, *, diagnostic=False):
         # Record before releasing the slot. There is only one operation per slot.
         r = self.rows[s.index]
         code = outcome(error)
@@ -264,7 +265,7 @@ class Registry(ProxyPool):
             r["times"] = (r["times"] + [ms])[-20:]
         try:
             with self.db:
-                if not s.disabled and code not in ("interrupted", "blocked", "rate", "maintenance"):
+                if not diagnostic and not s.disabled and code not in ("interrupted", "blocked", "rate", "maintenance"):
                     r["failures"] = 0 if code == "ok" else r["failures"] + 1
                     r["window"] = (r.get("window", []) + [ms])[-5:]
                     if r["failures"] >= FAILURE_LIMIT:
@@ -348,18 +349,22 @@ class Registry(ProxyPool):
         if old_client:
             await old_client.aclose()
 
-    async def check(self, i, revision):
+    async def check(self, i, revision, *, manual=False):
         async with self.check_slots:
             async with self.condition:
-                if self.client.dispatcher.paused:
+                gate = self.client.dispatcher
+                if gate.paused and not (manual and gate.manual_check_allowed):
                     raise Conflict("Запросы к MOBIS приостановлены.")
                 s = self.slot(i, revision)
                 if s.busy:
                     raise Conflict("Прокси занят.")
+                if s.denied_until > time.monotonic():
+                    raise Conflict("Для этого прокси ещё действует пауза после отказа MOBIS.")
                 s.busy = True
                 r = self.rows[s.index]
                 self.start(s)
             token = source.set("service")
+            slot_token = manual_slot.set(s.index if manual else None)
             s.queue_seconds = 0.0
             start = time.monotonic()
             error = None
@@ -379,7 +384,9 @@ class Registry(ProxyPool):
                         "/simple_search_part.do",
                         s.proxy,
                     )
-                    parse_price(html, "877112K000")
+                    part = parse_price(html, "877112K000")
+                    if manual and (not part or not part.price):
+                        raise MobisInvalidResponseError("Control part price not confirmed")
             except asyncio.CancelledError as exc:
                 error = exc
                 raise
@@ -388,6 +395,7 @@ class Registry(ProxyPool):
                 self.client.dispatcher.observe(s.index, exc)
                 await self.client._discard_client(s)
             finally:
+                manual_slot.reset(slot_token)
                 source.reset(token)
                 if error is None:
                     self.client.dispatcher.observe(s.index, None)
@@ -397,12 +405,12 @@ class Registry(ProxyPool):
                     checked_at=time.time(),
                     check_ms=round(elapsed * 1000),
                 )
-                if r["revision"] == revision and r["retry_at"]:
+                if not manual and r["revision"] == revision and r["retry_at"]:
                     if error is None and (s.disabled != "slow" or elapsed < 4):
                         self.enable(s)
                     else:
                         r["retry_at"] = time.time() + RECHECK
-                await self.release(s, elapsed, error)
+                await self.release(s, elapsed, error, diagnostic=manual)
             return r["health"]
 
     async def recover(self):
