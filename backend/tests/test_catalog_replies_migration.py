@@ -46,4 +46,10 @@ def test_downgrade_removes_only_draft_confirmation_setting():
         assert connection.scalar(select(Setting.value).where(
             Setting.key == "ai.config_rollback.0037_order_warnings"
         )) == {"value": {"order_warnings_enabled": enabled}}
+        status = {key: expected.pop(key) for key in (
+            "order_lookup_days", "order_delay_days", "order_status_enabled", "order_work_statuses",
+        )}
+        assert connection.scalar(select(Setting.value).where(
+            Setting.key == "ai.config_rollback.0038_order_status"
+        )) == {"value": status}
         assert connection.scalar(stored) == {"value": expected}

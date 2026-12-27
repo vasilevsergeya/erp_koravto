@@ -19,7 +19,7 @@ import "./v1-i18n";
 import { api } from "./api";
 import "./ai.css";
 import { SendLanguageMenu, languageName } from "./MessageTools";
-import { MarketSettings, marketError, type MarketConfig } from "./MarketSettings";
+import { MarketSettings, confirmOrderStatuses, marketError, type MarketConfig } from "./MarketSettings";
 
 const fail = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const intents: Record<string, string> = {
@@ -79,6 +79,9 @@ const reasons: Record<string, string> = {
   missing_order: "Принадлежность заказа клиенту не подтверждена",
   missing_tracking: "У подтверждённого заказа нет трек-номера",
   ambiguous_order: "В 1С несколько возможных совпадений по заказу",
+  order_needs_manager: "Заказ требует решения менеджера",
+  order_status_unknown: "Нет данных о приёмке заказа в 1С",
+  order_delayed: "Заказ в работе дольше обычного срока",
   onec_stale: "Данные заказа в 1С устарели",
   onec_unavailable: "Данные 1С недоступны",
   card_unavailable: "Нет действующей редакции шаблона",
@@ -147,6 +150,7 @@ type Draft = {
     missing_facts?: string[]; not_found_numbers?: string[]; catalog_error_numbers?: string[];
     suggestions?: string[]; options?: {code:string;text:string}[]; translation_comparison?: {source:string;translation:string};
     basis?: {script_version:number|null;templates:Record<string,number>;rules:Record<string,number>;examples:string[];
+      order_status?: {number:string; status:string; received:number | null; total:number; checked_at:string};
       facts:{source:string;kind:string;value:string|boolean|number;checked_at:string;number:string}[];
       template_titles?:Record<string,string>;removed:Record<string,string>;photo:boolean} };
   catalog_stale?: boolean;
@@ -237,6 +241,7 @@ export function DraftPanel({
   }, []);
   const d = data.data?.item,
     pending = d?.decision === "pending";
+  const order = d?.policy.basis?.order_status;
   const readable = !!d?.manager_text && d.manager_language === managerLanguage;
   useEffect(() => { if (!translateOutgoing) setSendLanguage(null); }, [translateOutgoing]);
   const target =
@@ -516,6 +521,14 @@ export function DraftPanel({
           {d?.catalog_stale && <div>Проверка каталога устарела. <Button size="xs" onClick={regenerate} disabled={busy}>Проверить заново</Button></div>}
           {d?.policy.basis && <details>
             <summary>На чём основан ответ</summary>
+            {order && <p>
+              Заказ №{order.number} · {order.status} · {order.received === null ? "Нет данных о приёмке" : <>Принято позиций {order.received} из {order.total}</>}
+              <br />Проверено в 1С <time dateTime={order.checked_at}>
+                {new Date(order.checked_at).toLocaleString("ru-RU", {
+                  timeZone: "Asia/Seoul", dateStyle: "short", timeStyle: "short",
+                })}
+              </time> по Сеулу
+            </p>}
             {d.policy.basis.photo && <p>Клиент прислал фото</p>}
             <p>Редакция скрипта {d.policy.basis.script_version ?? "не утверждена"}</p>
             {Object.entries({...d.policy.basis.rules,...d.policy.basis.templates}).map(([code,version])=><p key={code}>{code} · ред. {version}</p>)}
@@ -623,6 +636,7 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
     set((x) => ({ ...x, [key]: value }));
   const marketIssue = marketError(c);
   async function save() {
+    if (marketIssue || !confirmOrderStatuses(initial.config, c)) return;
     setBusy("save");
     setFeedback("");
     try {

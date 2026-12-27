@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Button, Checkbox, NativeSelect, Textarea, TextInput } from "@mantine/core";
+import { Button, Checkbox, Group as FieldGroup, NativeSelect, Textarea, TextInput } from "@mantine/core";
 
 type Group = {
   key: string;
@@ -13,6 +13,10 @@ type Group = {
 export type MarketConfig = {
   market_enabled: boolean;
   order_warnings_enabled: boolean;
+  order_lookup_days: number;
+  order_delay_days: number;
+  order_status_enabled: boolean;
+  order_work_statuses: string[];
   rhd_countries: string[];
   part_groups: Group[];
   unit_names: string[];
@@ -24,6 +28,24 @@ const kinds = [
   { value: "market", label: "Рынок" },
   { value: "rhd", label: "Правый руль" },
 ];
+const workStatuses = ["Заказ принят", "Ждем товары", "Частично получен"];
+const terms = [
+  ["order_lookup_days", "Срок поиска заказа без номера, дней"],
+  ["order_delay_days", "Обычный срок заказа, дней"],
+] as const;
+
+function invalidDays(days: number) {
+  return !Number.isInteger(days) || days < 1 || days > 365;
+}
+
+export function confirmOrderStatuses(before: MarketConfig, after: MarketConfig) {
+  if (!after.order_status_enabled) return true;
+  const statuses = after.order_work_statuses;
+  if (before.order_status_enabled && before.order_work_statuses.length === statuses.length &&
+      statuses.every(status => before.order_work_statuses.includes(status))) return true;
+  return window.confirm("Владелец утвердил этот список статусов для подготовки черновиков?\n\n" +
+    statuses.join("\n") + "\n\nЕсли согласования ещё нет, нажмите «Отмена» и сохраните список с выключенной настройкой.");
+}
 
 function parseList(raw: string, kind: ListKind) {
   // Commas and spaces may be part of a catalog name.
@@ -51,6 +73,13 @@ function groupError(group: Group) {
 }
 
 export function marketError(c: MarketConfig) {
+  for (const [key, label] of terms) {
+    if (invalidDays(c[key])) return label + ". Укажите целое число от 1 до 365.";
+  }
+  if (c.order_status_enabled && !c.order_work_statuses.length)
+    return "Выберите хотя бы один утверждённый статус заказа или выключите подготовку ответа.";
+  if (c.order_work_statuses.some(status => !workStatuses.includes(status)))
+    return "Проверьте список разрешённых статусов заказа.";
   const countries = listError(c.rhd_countries, "countries");
   if (countries) return "Страны с левосторонним движением. " + countries;
   const units = listError(c.unit_names, "names") || listError(c.unit_prefixes, "prefixes");
@@ -174,6 +203,28 @@ export function MarketSettings({ config: c, change }: {
             values={c.unit_names} onChange={v => change("unit_names", v)} />
           <ListField kind="prefixes" label="Начала номеров агрегатов"
             values={c.unit_prefixes} onChange={v => change("unit_prefixes", v)} />
+        </div>
+      </details>
+      <details>
+        <summary>Вопросы клиента о заказе</summary>
+        <div className="market-fields">
+          <FieldGroup grow align="flex-start">
+            {terms.map(([key, label]) => <TextInput key={key} type="number" label={label}
+              min={1} max={365} step={1} value={Number.isFinite(c[key]) ? c[key] : ""}
+              onChange={e => change(key, e.currentTarget.valueAsNumber)}
+              error={invalidDays(c[key]) && "Укажите целое число от 1 до 365."} />)}
+          </FieldGroup>
+          <Checkbox.Group label="Разрешённые статусы в 1С"
+            description="Выберите только статусы, которые означают оплаченный заказ в работе. «Упакован» и «Готов к отправке» проверяются отдельно."
+            value={c.order_work_statuses} onChange={v => change("order_work_statuses", v)}>
+            <FieldGroup mt="xs">
+              {workStatuses.map(status => <Checkbox key={status} label={status} value={status} />)}
+            </FieldGroup>
+          </Checkbox.Group>
+          <Checkbox label="Готовить ответ о неотправленном заказе по данным 1С"
+            description="Включите после утверждения списка владельцем. Список можно сохранить заранее. Ответ T19 по трек-номеру настраивается отдельно."
+            checked={c.order_status_enabled} disabled={!c.order_status_enabled && !c.order_work_statuses.length}
+            onChange={e => change("order_status_enabled", e.currentTarget.checked)} />
         </div>
       </details>
     </div>

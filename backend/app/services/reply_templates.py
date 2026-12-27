@@ -22,7 +22,8 @@ BRACES = set(SLOTS.values()) | {"days", "client_name", "manager_name", "имя",
 UNFILLED = re.compile("|".join(map(re.escape, SLOTS)) + r"|\{\s*(?:" +
                       "|".join(map(re.escape, sorted(BRACES))) + r")\s*\}", re.I)
 BRACKET = re.compile(r"\[[^\]\n]+\]")
-REPEATS = {"T24": 1, "T39": 2, "T40": 1, "order_warning_market": 1, "order_warning_rhd": 1}
+REPEATS = {"T24": 1, "T39": 2, "T40": 1, "order_warning_market": 1, "order_warning_rhd": 1,
+           "order_partial": 2}
 DAYS = {"on " + day for day in ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")}
 
 
@@ -70,6 +71,10 @@ def layout(code, body):
             fields.extend(keys)
     if len(groups) != REPEATS.get(code, 0):
         raise ValueError("Проверьте строки списка позиций")
+    if code in {"order_processing", "order_partial", "order_ready"} and (
+        fields != ["order_no"] or any(group != ["part_no", "description"] for group in groups)
+    ):
+        raise ValueError("Сохраните номер заказа и метки позиций в каждой группе")
     if code.startswith("order_warning_") and (
         fields != ["order_no"] or groups != [["part_no", "description"]]
         or len(body.strip().split("\n\n")) < 6
@@ -120,7 +125,9 @@ def signed_template(body, sender_name):
 
 def render(code, body, values, groups, customer_name="", sender_name=""):
     spec = layout(code, body)
-    if len(groups) != len(spec["groups"]) or any(not group for group in groups):
+    if len(groups) != len(spec["groups"]) or any(
+        not group and not (code == "order_partial" and i == 0) for i, group in enumerate(groups)
+    ):
         raise ValueError("Добавьте хотя бы одну позицию в каждый список")
     def fill(line, fields):
         if not fields.get("description"):
@@ -136,6 +143,9 @@ def render(code, body, values, groups, customer_name="", sender_name=""):
     for line in body.splitlines(keepends=True):
         if code in REPEATS and line.startswith("•") and BRACKET.search(line):
             if line != previous:
+                # A shipment can have units received without a single complete line.
+                if not groups[group_index]:
+                    lines.append("—\n")
                 lines.extend(fill(line, row) for row in groups[group_index])
                 group_index += 1
             previous = line

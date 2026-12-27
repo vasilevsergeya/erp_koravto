@@ -13,6 +13,8 @@ from app.services.market_config import (
     NAMES, PREFIXES, RHD_COUNTRIES, Country, Name, PartGroup, Prefix, part_groups,
 )
 
+# Only these 1C status values may be selected. None is enabled by default.
+ORDER_WORK_STATUSES = frozenset({"Заказ принят", "Ждем товары", "Частично получен"})
 INTENTS = [
     "greeting",
     "order_status",
@@ -57,6 +59,10 @@ class AIConfig(BaseModel):
     tracking_enabled: bool = True
     market_enabled: bool = True
     order_warnings_enabled: bool = True
+    order_lookup_days: int = Field(90, ge=1, le=365, strict=True)
+    order_delay_days: int = Field(14, ge=1, le=365, strict=True)
+    order_status_enabled: bool = False
+    order_work_statuses: list[str] = Field(default_factory=list, max_length=len(ORDER_WORK_STATUSES))
     rhd_countries: list[Country] = Field(default_factory=lambda: RHD_COUNTRIES.copy(), max_length=249)
     part_groups: list[PartGroup] = Field(default_factory=part_groups, max_length=40)
     unit_names: list[Name] = Field(default_factory=lambda: NAMES['unit'].copy(), max_length=2000)
@@ -105,6 +111,11 @@ class AIConfig(BaseModel):
             raise ValueError("Неизвестный часовой пояс") from None
         if len(set(g.key for g in self.part_groups)) != len(self.part_groups):
             raise ValueError("Ключи групп должны быть уникальны")
+        statuses = set(self.order_work_statuses)
+        if self.order_status_enabled and not statuses:
+            raise ValueError("Для включения ответов выберите хотя бы один статус заказа в работе")
+        if not statuses <= ORDER_WORK_STATUSES or len(statuses) != len(self.order_work_statuses):
+            raise ValueError("Выберите статусы оплаченных заказов в работе без повторов")
         if self.delay_max < self.delay_min:
             raise ValueError("Пауза: максимум меньше минимума")
         if set(self.modes) != set(INTENTS) or any(len(v) != 2 for v in self.modes.values()):

@@ -23,11 +23,11 @@ from app.services.draft_assembly import (
     select_reply,
     site_decision,
     template_reply,
-    verified_order,
 )
 from app.services.market_country import market_customer
 from app.services.market_rules import identify, part_catalog, recent_sent, unit_reply, warn
 from app.services.onec_customers import customer_snapshot
+from app.services.order_status import resolve
 from app.template_data.market_replies import market_cards
 from app.services.parts_pricing import SaleFormula
 from app.services.reply_templates import has_unfilled
@@ -188,6 +188,7 @@ def collect(db, conversation, cfg):
     except (OSError, sqlite3.Error):
         private_catalog = None
     return {
+        "conversation_id": conversation.id,
         "market_cards": keyed,
         "market_customer": market_customer(
             conversation, customer, history + [m.body for m in rows], cfg, snapshot=orders,
@@ -252,7 +253,7 @@ def public_facts(quotes, tracking):
             v = q.get("mobs_catalog", {}).get(k)
             if v is not None:
                 add("MOBS", k, v, at, n)
-    if tracking:
+    if tracking.get("tracking"):
         add("1C", "tracking", tracking["tracking"], tracking["at"])
     return facts
 
@@ -352,11 +353,18 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
     unit_reason, units, warnings, drive = identify(cfg, ctx, f, d, quotes)
     if unit_reason is not None:
         return unit_reply(ctx, cfg, unit_reason, units, base, finish)
-    tracking, order_error = ({}, "missing_order")
+    tracking, order_error, order_note = {}, "missing_order", ""
     if set(d.facts) & {"tracking", "order_status"} or d.delay_complaint or "T19" in d.templates:
-        tracking, order_error = verified_order(
-            ctx["orders"], f["orders"], ctx["manual"], wording=f.get("wording", "")
-        )
+        tracking, order_error, order_note, evidence = await resolve(ctx, cfg, f, d.delay_complaint)
+        if evidence:
+            base["order_status"] = evidence
+        if tracking.get("key"):
+            card = ctx.get("market_cards", {}).get(tracking["key"])
+            if not card or not card.get("active") or card.get("review") or card.get("mode") != "fact":
+                return finish("human", "card_unavailable")
+            # Bind a verified fact only after classification. Never expose 1C items to the model.
+            tracking["status_code"] = card["code"]
+            ctx = {**ctx, "cards": {**ctx["cards"], card["code"]: card}}
     base["facts"] = public_facts(quotes, tracking)
     result = select_reply(
         d,
@@ -390,7 +398,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
             result["kind"],
             result["reason"],
             suggestions=result["suggestions"] if result["kind"] == "no_reply" else result["templates"],
-            manager_note="Клиент просит счёт. Выставьте счёт и отправьте быстрый ответ T74" if result["reason"] == "invoice_request" else "",
+            manager_note="Клиент просит счёт. Выставьте счёт и отправьте быстрый ответ T74" if result["reason"] == "invoice_request" else (order_note if result["reason"] == order_error else ""),
             client_language=ctx["client_language"],
         )
     manager = {
