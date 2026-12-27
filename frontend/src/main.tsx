@@ -370,6 +370,7 @@ type CatalogHealth = {
   last_success_at?: string;
   last_error_at?: string;
   last_error_code?: string;
+  last_error_label?: string;
   failures?: number;
   warning?: string;
   readable?: boolean;
@@ -445,6 +446,7 @@ function SettingsPage({ catalog }: { catalog?: CatalogHealth }) {
         <div className="metrics">
           <div><small>Последняя успешная проверка</small><b>{stamp(catalog?.last_success_at || null)}</b></div>
           <div><small>Последняя ошибка</small><b>{stamp(catalog?.last_error_at || null)}</b>
+            {catalog?.last_error_label && <small>{catalog.last_error_label}</small>}
             <small>{catalog?.last_error_code || "—"}</small></div>
           <div><small>Ошибок подряд</small><b>{catalog?.failures ?? 0}</b></div>
         </div>
