@@ -33,6 +33,10 @@ class MobisClientError(RuntimeError):
 class MobisUnavailableError(MobisClientError):
     """All bounded attempts failed; the result is unknown, never absent."""
 
+    def __init__(self, message, *, retryable=True):
+        super().__init__(message)
+        self.retryable = retryable
+
 
 class FailureBudget:
     """Reserve outstanding attempts so the two brands cannot overshoot."""
@@ -141,6 +145,8 @@ class ProxyPool:
         async with state.queue, self.condition:
             while True:
                 now = time.monotonic()
+                if state.disabled == "blocked":
+                    raise MobisUnavailableError("Mobis request denied", retryable=False)
                 if state.disabled or state.generation != route.generation:
                     raise MobisUnavailableError("Assigned proxy unavailable")
                 if state.denied_until > now:
@@ -266,10 +272,12 @@ class MobisClient:
             if warmed_at is None or time.monotonic() - warmed_at >= self.settings.session_ttl_seconds:
                 warmup = await client.get(referer_path, headers=headers)
                 warmup.raise_for_status()
+                self._respect_deadline(warmup)
                 validate_source_status(warmup.text)
                 state.warmed[referer_path] = time.monotonic()
             response = await client.get(path, params=params, headers=headers)
             response.raise_for_status()
+            self._respect_deadline(response)
             return response.text
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code in (401, 403):
@@ -296,6 +304,20 @@ class MobisClient:
         finally:
             # Failed connections/cancellations can skip the response hook.
             self.dispatcher.leave(state.index)
+
+    @staticmethod
+    def _respect_deadline(response):
+        # Some catalogue refusals are flags inside an HTTP 200 page.
+        wait = retry_seconds(response.headers.get("Retry-After"))
+        if wait:
+            try:
+                validate_source_status(response.text)
+            except MobisSourceError as exc:
+                exc.retry_after = wait
+                raise
+            error = MobisRateLimitedError("Mobis requested a delay")
+            error.retry_after = wait
+            raise error
 
     async def _collect_with_retry(
         self, path: str, params: dict[str, str | int], referer_path: str, parser: Callable[[str], T], tried=None,
@@ -346,6 +368,8 @@ class MobisClient:
                         )
                         # A concurrent admin resume during aclose must not replay
                         # the denied request, even if the global pause has ended.
+                        if self.dispatcher.individual_denial(exc):
+                            raise MobisUnavailableError("Mobis request denied", retryable=False) from exc
                         if isinstance(exc, MobisBlockedError) or self.dispatcher.paused:
                             raise MobisUnavailableError("Mobis access restricted") from None
                     finally:

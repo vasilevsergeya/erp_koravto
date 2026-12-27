@@ -43,6 +43,7 @@ def requested_numbers(parts: list[str], messages: list[dict]) -> list[str]:
 
 # Keep in sync with MobisUnavailableError in the separately packaged Mobis service.
 MOBIS_TERMINAL_ERRORS = {
+    "Mobis request denied": "mobis_request_denied",
     "Mobis access restricted": "mobis_blocked",
     "No available proxies": "mobis_no_proxies",
     "Assigned proxy unavailable": "mobis_proxy_unavailable",

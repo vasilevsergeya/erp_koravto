@@ -18,7 +18,7 @@ async def admin(pool, op, slot, **data):
 async def deny(pool, slot):
     pool.client._get_once = AsyncMock(side_effect=MobisBlockedError())
     await admin(pool, "check", slot)
-    assert pool.rows[slot - 1]["blocked"] and pool.client.dispatcher.paused
+    assert pool.rows[slot - 1]["blocked"] and not pool.client.dispatcher.paused
 
 
 @pytest.mark.parametrize("operation", ["edit", "delete_and_add"])
@@ -49,7 +49,7 @@ def test_endpoint_requires_reference_price_after_admin_change(tmp_path, operatio
                 await admin(pool, "check", slot)
             assert [call.args[1]["inText"] for call in probe.await_args_list] == ["58310G7A30"] * 2
             assert not state.disabled and not pool.rows[slot - 1]["blocked"]
-            assert pool.client.dispatcher.paused
+            assert not pool.client.dispatcher.paused
         finally:
             pool.shutdown()
 
@@ -77,7 +77,7 @@ def test_manual_disable_while_probe_in_flight_wins(tmp_path):
             pool.client._get_once = AsyncMock(return_value=PRICE.format("58310G7A30"))
             await admin(pool, "check", 1)
             assert not pool.rows[0]["blocked"] and pool.rows[0]["retry_at"] is None
-            assert state.disabled == "manual" and pool.client.dispatcher.paused
+            assert state.disabled == "manual" and not pool.client.dispatcher.paused
         finally:
             pool.shutdown()
 

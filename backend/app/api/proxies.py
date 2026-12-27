@@ -23,6 +23,7 @@ router = APIRouter(
 SOCKET = "/run/mobis-admin/pool.sock"
 log = logging.getLogger("crm")
 REASONS = {
+    "blocked": "MOBIS заблокировал доступ с этого адреса",
     "three_failures": "3 ошибки подряд",
     "five_failures": "5 ошибок подряд",
     "slow": "3 ответа от 6 секунд среди последних 5",
@@ -160,11 +161,17 @@ def deliver(row, recipient):
     else:
         title = f"MOBIS · прокси №{row['proxy']} исключён из ротации"
         detail = f"Прокси №{row['proxy']} ({row['endpoint']})\nПричина — {REASONS[code]}"
-        next_step = (
-            "Повторная проверка через 30 минут. После успешной проверки прокси вернётся в ротацию."
-            if code in ("three_failures", "five_failures", "slow")
-            else "Автовозврат отключён."
-        )
+        if code == "blocked":
+            next_step = (
+                "Прокси исключён из ротации до подтверждения цены контрольного артикула 58310G7A30 "
+                "при ручной или автоматической проверке.\n"
+                "ERP автоматически проверит прокси через 30 минут, если MOBIS доступен. "
+                "При общей паузе ERP отложит автопроверку до возобновления запросов."
+            )
+        elif code in ("three_failures", "five_failures", "slow"):
+            next_step = "Повторная проверка через 30 минут. После успешной проверки прокси вернётся в ротацию."
+        else:
+            next_step = "Автовозврат отключён."
     when = datetime.fromtimestamp(row["created"], timezone.utc).strftime(
         "%d.%m.%Y %H:%M UTC"
     )

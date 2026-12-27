@@ -201,9 +201,8 @@ class Registry(ProxyPool):
     def shutdown(self):
         self.db.close()
 
-    def _block(self, s, when):
+    def _block(self, s, when, *, notify=False):
         # Also remember the endpoint across removal, re-addition and edits.
-        # The dispatcher already sends one alert for the shared access pause.
         r = self.rows[s.index]
         self.db.execute(
             "INSERT OR REPLACE INTO denials VALUES(?,?,?)",
@@ -215,6 +214,11 @@ class Registry(ProxyPool):
         if not s.disabled:
             s.disabled = r["reason"] = "blocked"
             r["since"] = when
+            if notify:
+                self.db.execute(
+                    "INSERT INTO alerts(proxy,endpoint,reason,created) VALUES(?,?,?,?)",
+                    (r["id"], address(r["url"]), "blocked", when),
+                )
         if s.disabled != "manual":
             r["retry_at"] = max(r["retry_at"] or 0, when + RECHECK)
         remaining = min(30, when + 30 - time.time())
@@ -331,7 +335,7 @@ class Registry(ProxyPool):
         try:
             with self.db:
                 if code == "blocked":
-                    self._block(s, r["last_at"])
+                    self._block(s, r["last_at"], notify=self.client.dispatcher.individual_denial(error))
                 elif check_revision is not None:
                     if r["revision"] == check_revision:
                         self._finish_check(s, diagnostic, elapsed, error)
@@ -472,7 +476,7 @@ class Registry(ProxyPool):
                 raise
             except (MobisSourceError, MobisClientError, TimeoutError) as exc:
                 error = exc
-                self.client.dispatcher.observe(s.index, exc)
+                self.client.dispatcher.observe(s.index, exc, check=True)
                 await self.client._discard_client(s)
             except Exception as exc:
                 # A failed parser or transport must never look like a successful check.

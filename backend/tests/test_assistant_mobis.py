@@ -56,6 +56,10 @@ def catalog(monkeypatch, tmp_path):
         busy = True
         try:
             await asyncio.sleep(0)
+            if req.url.host == "renault":
+                part, = json.loads(req.content)["part_numbers"]
+                requests.append((part, "renault"))
+                return replies[part, "renault"]
             assert req.url.host == "mobis"
             assert req.headers["authorization"].startswith("Basic ")
             part, method = req.url.path.split("/")[-2:]
@@ -203,3 +207,79 @@ def test_draft_usage_counts_http_calls_and_isolates_cache_and_pauses(catalog):
     assert first.requests == len(seen) == 3
     assert (first.pauses, following.pauses, following.requests, following.skipped) == (1, 0, 0, True)
     assert current_usage.get() is None
+
+
+@pytest.mark.parametrize("method", ["price", "availability"])
+@pytest.mark.parametrize("durable", [False, True])
+def test_individual_denial_only_marks_one_part(catalog, monkeypatch, method, durable):
+    from app.services import catalog_jobs as jobs
+
+    cache, seen, replies = catalog
+    replies["SB02", method] = httpx.Response(503, json={"detail": "Mobis request denied"})
+    replies["R.100", "renault"] = httpx.Response(
+        200, json={"items": [{"part_number": "R.100", "price": "12000", "stock": 1}]}
+    )
+    numbers = ["SB02", "R.100", "SC03"]
+    if durable:
+        job = dict(numbers=numbers, facts={}, attempts=0, completed=0, requests=0, pauses=0)
+
+        def checkpoint(draft_id, token, fact, requests):
+            nonlocal job
+            job = jobs.advance(job, fact, requests, 1000)
+            assert job["due_at"] == job["attempts"] == job["pauses"] == 0
+            return True
+
+        monkeypatch.setattr(jobs, "assistant_parts_client", facts.assistant_parts_client)
+        monkeypatch.setattr(jobs, "checkpoint", checkpoint)
+        monkeypatch.setattr(jobs, "report", AsyncMock())
+        monkeypatch.setattr(jobs, "enrich", AsyncMock())
+        for number in job["numbers"]:
+            ticket = ("draft", "lease", number, "0.001*W+0*EXP(-W/1)", len(numbers))
+            asyncio.run(jobs.run_position(ticket))
+            assert number in job["facts"]
+        assert job["completed"] == len(numbers) and job["requests"] == len(seen) - 1
+        denied, renault, following = job["facts"].values()
+        monitor = jobs.report
+    else:
+        denied, renault, following = fetch(numbers)
+        monitor = catalog_health.report
+
+    expected = [("SB02", "price")]
+    if method == "availability":
+        expected.append(("SB02", "availability"))
+    assert seen == [*expected, ("R.100", "renault"), ("SC03", "price"), ("SC03", "availability")]
+    assert memo._PAUSE not in cache.data
+    field = "price" if method == "price" else "stores"
+    assert denied["mobis"][field] == {"state": "error", "error_code": "mobis_request_denied"}
+    if method == "availability":
+        assert denied["mobis"]["price"]["state"] == "ok"
+    assert facts.outcome(denied, 2012, 300).kind == facts.CatalogKind.CHECK_PRICE
+    assert facts.outcome(renault, 2012, 300).kind == facts.CatalogKind.AVAILABLE
+    assert facts.outcome(following, 2012, 300).kind == facts.CatalogKind.AVAILABLE
+    code = field + "_mobis_request_denied"
+    assert [call.args[0] for call in monitor.await_args_list] == [[code], [None], [None]]
+    state = catalog_health.update({}, code, "t0")
+    assert "требует проверки" in state["last_error_label"] and "warning" not in state
+    assert catalog_health.update(state, None, "t1")["failures"] == 0
+
+
+@pytest.mark.parametrize("detail,pauses,attempts", [
+    ("Mobis access restricted", 1, 0), ("No available proxies", 1, 0),
+    ("Sale pricing unavailable", 0, 1),
+])
+def test_shared_and_temporary_failures_still_respect_retry_after(catalog, detail, pauses, attempts):
+    from app.services.catalog_jobs import advance
+
+    _, seen, replies = catalog
+    replies["SB02", "price"] = httpx.Response(
+        503, json={"detail": detail}, headers={"Retry-After": "720"}
+    )
+
+    async def lookup():
+        async with facts.assistant_parts_client() as client:
+            return await facts.fetch_part(client, "SB02", FORMULA, durable=True)
+
+    job = dict(numbers=["SB02"], facts={}, attempts=0, completed=0, requests=0, pauses=0)
+    job = advance(job, asyncio.run(lookup()), 1, 1000)
+    assert seen == [("SB02", "price")] and not job["facts"]
+    assert (job["due_at"], job["pauses"], job["attempts"]) == (1720, pauses, attempts)

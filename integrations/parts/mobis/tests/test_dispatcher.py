@@ -119,7 +119,7 @@ def test_global_pacing_priority_cancellation_and_mass_stop():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("status,reason", [(403, "blocked"), (429, "rate"), (503, "maintenance")])
+@pytest.mark.parametrize("status,reason", [(401, "auth"), (429, "rate"), (503, "maintenance")])
 def test_shared_denial_stops_other_sources_and_survives_restart(tmp_path, status, reason):
     async def run():
         client = managed(tmp_path, .05)
@@ -128,7 +128,7 @@ def test_shared_denial_stops_other_sources_and_survives_restart(tmp_path, status
         async def refuse(request):
             calls.append(request.url.path)
             await asyncio.sleep(.005)
-            return httpx.Response(status, headers={} if status == 403 else {"Retry-After": "720"})
+            return httpx.Response(status, headers={} if status == 401 else {"Retry-After": "720"})
 
         await mock_http(client, refuse)
         try:
@@ -137,9 +137,9 @@ def test_shared_denial_stops_other_sources_and_survives_restart(tmp_path, status
             assert all(isinstance(exc, MobisUnavailableError) for exc in results)
             assert len(calls) == 1
             assert not any(r["failures"] for r in client.pool.rows)
-            assert sum(bool(s.disabled) for s in client.pool.states) == (status == 403)
+            assert sum(bool(s.disabled) for s in client.pool.states) == (status == 401)
             assert client.dispatcher.reason == reason
-            assert client.pool.lease()["reason"] == "source_" + reason
+            assert client.pool.lease()["reason"] == "source_" + client.dispatcher.display_reason
             assert client.pool.snapshot()["pending"] == 1
         finally:
             await client.aclose()
@@ -157,7 +157,7 @@ def test_shared_denial_stops_other_sources_and_survives_restart(tmp_path, status
                 await dispatch(client.pool, resume, True)
             with pytest.raises(Conflict):
                 await dispatch(client.pool, dict(resume, paused_at=1), False)
-            if reason == "blocked":
+            if reason == "auth":
                 await dispatch(client.pool, resume, False)
                 assert not gate.paused
                 assert sum(s.disabled == "blocked" for s in client.pool.states) == 1
@@ -239,6 +239,8 @@ def test_admin_checks_every_slot_once_after_a_denial_without_resuming(tmp_path):
         client = managed(tmp_path)
         pool = client.pool
         seen = []
+        # Running a diagnostic must not clear a pre-existing, independent pause.
+        client.dispatcher.pause("blocked")
         blocked = {1, 7, 17}
         await pool.change("disable", 8, {"revision": 1})
         try:
@@ -284,7 +286,7 @@ def test_admin_checks_every_slot_once_after_a_denial_without_resuming(tmp_path):
             assert pool.states[7].disabled == "manual"
             assert {r["id"] for r in pool.rows if r["reason"] == "blocked"} == blocked
             assert {s.index + 1 for s in pool.states if s.disabled} == blocked | {8}
-            assert client.pool.snapshot()["pending"] == 2  # manual disable + one source pause
+            assert client.pool.snapshot()["pending"] == 5  # manual disable + existing pause + three new denials
             assert [i for i, path in seen if "Load" in path] == list(range(1, 21))
             assert len(seen) == 40
             assert client.cache.hits == client.cache.joined == 0
@@ -410,8 +412,9 @@ def test_denial_needs_fresh_price_from_same_proxy(tmp_path, manual):
             assert c._get_once.await_count == 1
             assert row["blocked"] and state.disabled == row["reason"] == "blocked"
             assert row["failures"] == 0 and 1795 < row["retry_at"] - time.time() <= 1800
-            if not manual:
-                assert c.dispatcher.resume(dict(confirmed=True, paused_at=c.dispatcher.paused_at))
+            assert not c.dispatcher.paused
+            if manual:
+                c.dispatcher.pause("blocked")
             with pytest.raises(Conflict):
                 await p.check(1, row["revision"], manual=manual)
             state.denied_until = 0
@@ -445,6 +448,8 @@ def test_scheduled_recovery_respects_gate_and_never_uses_expiry_as_success(tmp_p
         try:
             c._get_once = AsyncMock(side_effect=[MobisBlockedError(), EMPTY, PRICE.format("58310G7A30")])
             await p.check(1, row["revision"], manual=True)
+            assert not c.dispatcher.paused
+            c.dispatcher.pause("blocked")
             state.denied_until = 0
             row["retry_at"] = time.time() - 1
             tick = 0

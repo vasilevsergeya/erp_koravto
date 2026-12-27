@@ -75,6 +75,11 @@ async def get_client(request: Request):
         source.reset(token)
 
 
+def unavailable(client: MobisClient, exc: MobisUnavailableError) -> HTTPException:
+    headers = {"Retry-After": client.dispatcher.retry_after()} if exc.retryable else None
+    return HTTPException(status_code=503, detail=str(exc), headers=headers)
+
+
 def set_age(response: Response):
     timestamps = evidence_age.get()
     if timestamps:
@@ -110,7 +115,7 @@ async def part_price(
     try:
         prices = await client.get_prices(part_number, brand)
     except MobisUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": client.dispatcher.retry_after()}) from exc
+        raise unavailable(client, exc) from exc
     except MobisBlockedError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     except MobisClientError as exc:
@@ -156,7 +161,7 @@ async def part_stores(
     try:
         stores_by_brand = await client.get_stores(part_number, brand)
     except MobisUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": client.dispatcher.retry_after()}) from exc
+        raise unavailable(client, exc) from exc
     except MobisBlockedError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     except MobisClientError as exc:
@@ -200,7 +205,7 @@ async def assistant_availability(
     try:
         available = await client.has_stock(part_number)
     except MobisUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": client.dispatcher.retry_after()}) from exc
+        raise unavailable(client, exc) from exc
     except (MobisBlockedError, MobisClientError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     set_age(response)

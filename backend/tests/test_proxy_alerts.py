@@ -11,6 +11,7 @@ from app.api import auth, proxies
 @pytest.mark.parametrize(
     "reason,description,automatic",
     [
+        ("blocked", "MOBIS заблокировал доступ с этого адреса", True),
         ("three_failures", "3 ошибки подряд", True),
         ("five_failures", "5 ошибок подряд", True),
         ("slow", "3 ответа от 6 секунд", True),
@@ -29,10 +30,17 @@ def test_proxy_alert_describes_reason_and_recovery(monkeypatch, reason, descript
         "alerts@example.invalid",
     )
     send.assert_called_once()
-    body = send.call_args.args[3]
+    title, body = send.call_args.args[2:]
+    assert "прокси №1 исключён из ротации" in title
     assert description in body
-    assert ("Повторная проверка через 30 минут" in body) == automatic
+    assert ("через 30 минут" in body) == automatic
     assert ("Автовозврат отключён" in body) != automatic
+    if reason == "blocked":
+        assert "до подтверждения цены контрольного артикула 58310G7A30" in body
+        assert "при ручной или автоматической проверке" in body
+        assert "автоматически проверит прокси через 30 минут, если MOBIS доступен" in body
+        assert "При общей паузе" in body
+        assert send.call_args.kwargs["delivery_id"] == "mobis-proxy-1-1700000000"
 
 
 @pytest.mark.parametrize("reason", ["blocked", "rate", "mass_errors", "maintenance"])
@@ -52,6 +60,7 @@ def test_source_alert_describes_common_pause(monkeypatch, reason):
     expected = "восстановления доступа" if reason == "blocked" else "следующей попытки"
     assert expected in body
     assert "/administration/proxies" in body
+    assert "58310G7A30" not in body
 
 
 @pytest.fixture

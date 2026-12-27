@@ -20,6 +20,12 @@ from app.services.draft_usage import current_usage
 from app.services.parts_pricing import amount_usd, catalog_articles
 from app.services.site_prices import search_url
 
+# An individual denial ends this lookup only. The durable worker also records
+# it immediately as unverified, outside both PAUSED and TRANSIENT.
+BATCH_PAUSE_ERRORS = {
+    *MOBIS_TERMINAL_ERRORS.values(), "http_401", "http_403", "http_429"
+} - {"mobis_request_denied"}
+
 
 async def checked(read, number, *, mobis=True, durable=False):
     details = {}
@@ -165,7 +171,7 @@ async def fetch_parts(numbers, formula):
                     # Neither a skipped row nor a cache hit is a live health check.
                     continue
                 refused = any(
-                    r.get("error_code") in {*MOBIS_TERMINAL_ERRORS.values(), "http_401", "http_403", "http_429"}
+                    r.get("error_code") in BATCH_PAUSE_ERRORS
                     for r in fact.get("mobis", {}).values()
                 )
                 if refused:

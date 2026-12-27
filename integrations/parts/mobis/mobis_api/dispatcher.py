@@ -136,8 +136,21 @@ class Dispatcher:
         if self.persist:
             self.persist(notify)
 
-    def observe(self, index, error):
-        if isinstance(error, MobisBlockedError):
+    def individual_denial(self, error):
+        # Only the managed pool can quarantine an endpoint durably. A standalone
+        # client must still stop. Authentication and provider deadlines are shared.
+        return (self.persist is not None and isinstance(error, MobisBlockedError)
+                and not getattr(error, "authentication_required", False)
+                and not getattr(error, "retry_after", 0))
+
+    def observe(self, index, error, *, check=False):
+        if self.individual_denial(error):
+            # A probe of a known denied endpoint is not another failure of the
+            # working pool. Independent failures during real work still count
+            # towards the existing three-address circuit breaker.
+            if not check:
+                self._record_failure(index)
+        elif isinstance(error, MobisBlockedError):
             reason = "auth" if getattr(error, "authentication_required", False) else "blocked"
             self.pause(reason, getattr(error, "retry_after", 0) or None)
         elif isinstance(error, MobisRateLimitedError):
@@ -146,7 +159,11 @@ class Dispatcher:
             self.pause("maintenance", max(300, getattr(error, "retry_after", 0)))
         elif error is None:
             self._failures.pop(index, None)
-        elif not isinstance(error, (Paused, asyncio.CancelledError)) and not self.paused:
+        elif not isinstance(error, (Paused, asyncio.CancelledError)):
+            self._record_failure(index)
+
+    def _record_failure(self, index):
+        if not self.paused:
             now = time.monotonic()
             self._failures[index] = now
             if sum(t >= now - 60 for t in self._failures.values()) >= 3:
