@@ -30,7 +30,7 @@ def order_date(order):
         return None
 
 
-def choose_order(snapshot, requested, manual=(), *, wording="", days=90):
+def choose_order(snapshot, requested, manual=(), *, wording="", days=90, implicit=None):
     """Do not fall back to another invoice when an explicit identifier fails."""
     labels = {
         "number_1c": r"(?:1[cс]|onec)\s*(?:order|заказ|номер|number)?",
@@ -51,6 +51,17 @@ def choose_order(snapshot, requested, manual=(), *, wording="", days=90):
     references = set(typed)
     typed_values = {number for _, number in typed}
     references.update(("number", n) for n in requested if n not in typed_values)
+    # Unknown formats must never fall through to a different, implicit order.
+    # Treat longer, hyphenated and alphanumeric references as exact website IDs.
+    if not references:
+        named = re.findall(
+            r"(?:\b(?:order|заказ|pedido|commande)\s*(?:no\.?|number|номер|nº)?\s*[#№:]?\s*|[#№]\s*)"
+            r"(?<![A-Z0-9])(?=[A-Z0-9_-]*\d)[A-Z0-9][A-Z0-9_-]*", wording, re.I,
+        )
+        for phrase in named:
+            match = re.search(r"[A-Z0-9][A-Z0-9_-]*$", phrase, re.I)
+            if match:
+                references.add(("number", match[0]))
     if not references:
         references.update(("number", n) for n in manual if n)
     orders = [o for c in snapshot.get("clients", []) for o in c.get("orders", [])
@@ -61,12 +72,14 @@ def choose_order(snapshot, requested, manual=(), *, wording="", days=90):
         today = now().astimezone(KST).date()
         matches = [o for o in orders if not o.get("cancelled") and not o.get("fully_returned")
                    and (day := order_date(o)) and 0 <= (today - day).days < days]
+        if implicit is not None:
+            implicit.extend(matches)
     if not matches:
         return None, "", "missing_order", ""
     if len(matches) > 1:
-        labels = [f'№{o.get("number") or o.get("number_1c")} ({o.get("date") or "без даты"})'
+        choices = [f'№{o.get("number") or o.get("number_1c")} ({o.get("date") or "без даты"})'
                   for o in matches]
-        return None, "", "ambiguous_order", "Уточните заказ. " + ", ".join(labels)
+        return None, "", "ambiguous_order", "Уточните заказ. " + ", ".join(choices)
     order = matches[0]
     number = next((n for k, n in [*typed, *sorted(references)] if order.get(k) == n),
                   order.get("number") or order.get("number_1c"))
@@ -111,7 +124,9 @@ async def invoice_id(order):
     if order.get("order_id"):
         return str(UUID(order["order_id"]))
     # The legacy contact response can contain the 1C number but no invoice UUID.
-    params = dict(q=(order.get("number_1c") or order["number"]).strip(), page=1, page_size=100)
+    if not (order_date(order) and order.get("project") and order.get("number_1c")):
+        return None
+    params = dict(q=order["number_1c"].strip(), page=1, page_size=100)
     if not params["q"]:
         return None
     page = parse_page(await asyncio.to_thread(_get, params), params)
@@ -143,7 +158,8 @@ def receipt(detail, cfg, number, checked):
     items = detail.items
     valid = (detail.receipt_status == "ok" and not detail.extra_received and bool(items)
              and all(x.part.strip() and x.qty > 0 and x.received_qty is not None
-                     and x.received_qty >= 0 for x in items))
+                     and x.qty == int(x.qty) and x.received_qty >= 0
+                     and x.received_qty == int(x.received_qty) for x in items))
     complete = [x.received_qty >= x.qty for x in items] if valid else []
     count = sum(complete) if valid else None
     basis = dict(number=number, status=status, received=count, total=len(items), checked_at=checked.isoformat())
@@ -176,7 +192,7 @@ def receipt(detail, cfg, number, checked):
             key = "order_partial"
         else:
             key = "order_processing"
-    groups = []
+    groups: list[list[dict[str, str]]] = []
     if key == "order_partial":
         groups = [[], []]
         for x, name, done in zip(items, item_names(items), complete, strict=True):
@@ -203,28 +219,63 @@ async def fresh_orders(snapshot, conversation_id):
     return {**snapshot, "error": "unavailable"}
 
 
+async def checked_card(order):
+    invoice = await invoice_id(order)
+    if not invoice:
+        raise ValueError("Unverified invoice")
+    detail = await fetch_detail(invoice)
+    if (not detail or str(detail.id) != invoice
+            or (order.get("number_1c") and not same_invoice(order, detail))):
+        raise ValueError("Unverified invoice")
+    return detail
+
+
+async def eligible_legacy(orders):
+    """Where the contact API omits eligibility flags, check the exact invoice before guessing."""
+    choices, details = [], {}
+    for order in orders:
+        if "cancelled" not in order or "fully_returned" not in order:
+            detail = await checked_card(order)
+            if detail.status.strip() in {"Отменён", "Отменен", "Отмена", "Отменить"}:
+                continue
+            if detail.amount > 0 and detail.refunded >= detail.amount:
+                continue
+            details[id(order)] = detail
+        choices.append(order)
+    return choices, details
+
+
 async def resolve(ctx, cfg, features, delay):
     snapshot = await fresh_orders(ctx["orders"], ctx.get("conversation_id"))
+    implicit = []
     order, number, reason, note = choose_order(
         snapshot, features["orders"], ctx["manual"], wording=features.get("wording", ""),
-        days=cfg.order_lookup_days,
+        days=cfg.order_lookup_days, implicit=implicit,
     )
-    if reason or delay:
+    if delay or (reason and not implicit):
         return {}, reason, note, {}
-    facts, reason = as_tracking(order, number, snapshot)
-    if reason == "order_needs_manager":
-        status = "Отменён" if order.get("cancelled") else "Полный возврат"
-        return {}, reason, f"Заказ №{number}. Статус 1С — {status}.", {}
-    if facts or not cfg.order_status_enabled:
-        return facts, reason, "", {}
     try:
         async with asyncio.timeout(TIMEOUT):
-            invoice = await invoice_id(order)
-            if not invoice:
-                return {}, "order_status_unknown", "", {}
-            detail = await fetch_detail(invoice)
-            if str(detail.id) != invoice or (order.get("number_1c") and not same_invoice(order, detail)):
-                return {}, "order_status_unknown", "", {}
+            detail = None
+            if implicit:
+                choices, details = await eligible_legacy(implicit)
+                if len(choices) != len(implicit):
+                    order, number, reason, note = choose_order(
+                        {**snapshot, "clients": [{"orders": choices}]}, [], days=cfg.order_lookup_days,
+                    )
+                if reason:
+                    return {}, reason, note, {}
+                detail = details.get(id(order))
+                if detail and (detail.returns or detail.refunded > 0 or detail.status.strip() in HOLD):
+                    return {}, "order_needs_manager", f"Заказ №{number}. Статус 1С — {detail.status}.", {}
+            facts, reason = as_tracking(order, number, snapshot)
+            if reason == "order_needs_manager":
+                status = "Отменён" if order.get("cancelled") else "Полный возврат"
+                return {}, reason, f"Заказ №{number}. Статус 1С — {status}.", {}
+            if facts or not cfg.order_status_enabled:
+                return facts, reason, "", {}
+            if detail is None:
+                detail = await checked_card(order)
             return await asyncio.to_thread(receipt, detail, cfg, number, now())
     except (TimeoutError, HTTPException, OneCError, OSError, ValueError):
         return {}, "order_status_unknown", "", {}

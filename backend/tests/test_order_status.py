@@ -376,3 +376,42 @@ def test_customer_ambiguous_never_reads_an_invoice(api):
     cache = {**snapshot(record()), "status": "multiple"}
     human(draft(api, cache=cache), "ambiguous_order")
     api.fetch.assert_not_awaited()
+
+
+@pytest.mark.parametrize("reference", ["order #1234567", "order #ABC-789", "Order no. 111", "заказ №123-45"])
+def test_explicit_nonstandard_reference_blocks_implicit_fallback(api, reference):
+    reply = draft(api, record(shipping_number=TRACK), text=f"Did you ship {reference}?", manual=["7001"])
+    human(reply, "missing_order")
+    api.fetch.assert_not_awaited()
+
+
+def test_no_legacy_lookup_using_only_a_website_number(api, monkeypatch):
+    legacy = record()
+    legacy.pop("order_id")
+    monkeypatch.setattr(order_status, "_get", lambda _: pytest.fail("unsafe lookup"))
+    human(draft(api, legacy), "order_status_unknown")
+    api.fetch.assert_not_awaited()
+
+
+@pytest.mark.parametrize("received,qty", [(0.5, 1), (0, 1.5)])
+def test_fractional_line_quantities_are_inconsistent(api, received, qty):
+    order = record()
+    human(draft(api, order, card=invoice(order, received=(received,), qty=(qty,))), "order_status_unknown")
+
+
+@pytest.mark.parametrize("changes", [{"status": "Отмена"}, {"returns": True, "refunded": PRIVATE[0]}])
+def test_legacy_contacts_without_cancellation_and_return_flags_are_verified(api, changes):
+    active = record(shipping_number=TRACK)
+    obsolete = record(number="7777", shipping_number="OTHER")
+    for item in (active, obsolete):
+        item.pop("cancelled")
+        item.pop("fully_returned")
+    api.fetch.side_effect = [invoice(obsolete, **changes), invoice(active, status="Отправлен", tracking=TRACK)]
+    tracked(draft(api, obsolete, active))
+    assert api.fetch.await_count == 2
+
+
+def test_unverified_legacy_order_is_never_used_for_implicit_tracking(api):
+    order = record(shipping_number=TRACK)
+    order.pop("cancelled")
+    human(draft(api, order, card=None), "order_status_unknown")
