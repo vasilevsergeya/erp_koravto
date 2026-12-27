@@ -1684,7 +1684,9 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                           title={m.author_name || undefined}
                         >
                           {m.is_private_note ? t("privateNote") + " · " : ""}
-                          {m.author_name ? (
+                          {m.author_type === "whatsapp_auto" ? (
+                            t("whatsapp_auto")
+                          ) : m.author_name ? (
                             <bdi>{m.author_name}</bdi>
                           ) : m.author_type === "system" ? (
                             taskLabel("system")

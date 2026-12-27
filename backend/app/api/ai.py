@@ -50,6 +50,7 @@ from app.services.dialog_summary import message_batches, summarize
 from app.services.outbox import emit
 from app.services.reply_templates import already_signed, has_unfilled, signed_template
 from app.services.translation_values import EditCheck, changed, confirm_edits
+from app.services.whatsapp_auto import AUTO
 
 router = APIRouter(prefix="/api", tags=["ai"])
 
@@ -294,7 +295,7 @@ def conversation_summary(
             Message.conversation_id == conversation_id,
             ~Message.deleted,
             ~Message.is_private_note,
-            Message.author_type != "system",
+            Message.author_type.notin_(("system", AUTO)),
             ~select(MessageHidden.message_id)
             .where(MessageHidden.message_id == Message.id, MessageHidden.user_id == user.id)
             .exists(),

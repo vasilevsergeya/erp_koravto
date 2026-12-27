@@ -29,6 +29,7 @@ i18n.addResourceBundle("ru", "inbox", {
   customer: "Клиент",
   user: "Сотрудник",
   employee_phone: "С телефона",
+  whatsapp_auto: "Автоответ WhatsApp",
   ai: "AI",
   system: "Система",
   edited: "изменено",
@@ -103,6 +104,7 @@ i18n.addResourceBundle("ru", "inbox", {
 i18n.addResourceBundle("ru","inbox",{ai:"AI",status_cancelled:"Отменено"},true,true);
 i18n.addResourceBundle("en","inbox",{ai:"AI",status_cancelled:"Cancelled"},true,true);
 i18n.addResourceBundle("en", "inbox", {
+  whatsapp_auto: "WhatsApp auto-reply",
   audioPlay: "Play audio message",
   audioPause: "Pause",
   audioCancel: "Cancel download",

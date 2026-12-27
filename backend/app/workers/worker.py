@@ -40,6 +40,7 @@ from app.services.shopify_checkouts import sync_loop as shopify_checkout_loop
 from app.services.storage import download_attachment, save_file
 from app.services.tasks import overdue_reminders
 from app.services.webhook_queue import MAX_ATTEMPTS, error_code, pending_condition
+from app.services.whatsapp_auto import AUTO, is_auto
 
 log = logging.getLogger("crm")
 
@@ -229,13 +230,15 @@ async def process_webhook(ctx, event_id: str):
                 if inbound:
                     conversation.inbound_seq += 1
                     message.inbound_seq = conversation.inbound_seq
+                elif conversation.chat_type == "whatsapp" and is_auto(db, message):
+                    message.author_type = AUTO
                 db.add(message)
                 db.flush()
                 if inbound:
                     from app.services.dialog_languages import remember_first_language
                     remember_first_language(db, conversation, message)
                     queue_inbound(db, conversation.id)
-                else:
+                elif message.author_type != AUTO:
                     supersede(db, conversation.id, "manual_reply")
                 if created_at >= conversation.updated_at:
                     conversation.updated_at = created_at
