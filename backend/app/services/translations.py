@@ -18,12 +18,13 @@ from app.services.catalog_quotes import STOCK_LABELS
 from app.services.dialog_languages import client_language, incoming_enabled, manager_language
 from app.services.outbox import emit
 from app.services.reply_templates import has_unfilled
+from app.services.whatsapp_auto import AUTO
 
 
 def languages(message, customer):
     if (
         message.is_private_note
-        or message.author_type == "system"
+        or message.author_type in ("system", AUTO)
         or not message.body
         or message.deleted
         or message.kind in ("geo", "vcard")
@@ -92,7 +93,7 @@ def view_translation(db, message, customer, user):
     if (
         message.deleted
         or message.is_private_note
-        or message.author_type == "system"
+        or message.author_type in ("system", AUTO)
         or not message.body
         or message.kind in ("geo", "vcard")
     ):
@@ -323,7 +324,7 @@ async def translate_one():
         # All paths lock the message before its translation, including manual retries.
         msg = db.scalar(
             select(Message)
-            .where(~Message.deleted, due)
+            .where(~Message.deleted, Message.author_type != AUTO, due)
             .order_by(Message.created_at)
             .limit(1)
             .with_for_update(skip_locked=True)
@@ -358,6 +359,7 @@ async def translate_one():
                 select(Message)
                 .where(
                     Message.status == "translating",
+                    Message.author_type != AUTO,
                     ~Message.deleted,
                     ~queued,
                 )

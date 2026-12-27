@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.api.inbox import writer
 from app.core.db import get_db
+from app.services.whatsapp_auto import AUTO
 
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
@@ -19,6 +20,7 @@ def report(start: date, end: date, user=Depends(writer), db: Session = Depends(g
     params = {
         "start": datetime.combine(start, time(), zone),
         "end": datetime.combine(end + timedelta(days=1), time(), zone),
+        "auto_author": AUTO,
         "owner": None if user.role == "admin" else user.id,
     }
     # Each unanswered sequence is matched to its first successfully sent reply.
@@ -36,7 +38,7 @@ def report(start: date, end: date, user=Depends(writer), db: Session = Depends(g
           FROM incoming i LEFT JOIN LATERAL (
             SELECT m.id, m.author_id, m.author_type, COALESCE(m.sent_at,m.created_at) reply_at
             FROM messages m WHERE m.conversation_id=i.conversation_id
-              AND m.direction='out' AND NOT m.is_private_note AND m.author_type!='system'
+              AND m.direction='out' AND NOT m.is_private_note AND m.author_type NOT IN ('system',:auto_author)
               AND m.status IN ('sent','delivered','read')
               AND COALESCE(m.sent_at,m.created_at)>=i.created_at
             ORDER BY COALESCE(m.sent_at,m.created_at),m.id LIMIT 1

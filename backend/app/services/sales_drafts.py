@@ -37,6 +37,7 @@ from app.services.supplier_facts import (
     outcome,
     recognized_number,
 )
+from app.services.whatsapp_auto import AUTO
 
 
 def supplier_note(numbers, limit=None):
@@ -82,7 +83,7 @@ def collect(db, conversation, cfg):
         Message.conversation_id == conversation.id,
         ~Message.deleted,
         ~Message.is_private_note,
-        Message.author_type != "system",
+        Message.author_type.notin_(("system", AUTO)),
     )
     sent_messages = visible.where(
         Message.direction == "out", Message.status.in_(["sent", "delivered", "read"]))
@@ -136,7 +137,8 @@ def collect(db, conversation, cfg):
     quoted = " ".join(
         m.body
         for m in quotes
-        if m and m.conversation_id == conversation.id and not m.deleted and not m.is_private_note
+        if m and m.author_type != AUTO and m.conversation_id == conversation.id
+        and not m.deleted and not m.is_private_note
     )
     fact = features(block, quoted)
     # Outside the 30-day window retain only a private hint for the manager.

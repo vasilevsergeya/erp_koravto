@@ -50,6 +50,7 @@ from app.services.onec_customers import customer_snapshot
 from app.services.outbox import emit
 from app.services.parts_pricing import SaleFormula
 from app.services.reply_templates import has_unfilled
+from app.services.whatsapp_auto import AUTO
 
 DetectorFactory.seed = 0
 
@@ -192,7 +193,7 @@ def current(db, draft, conversation):
             Message.conversation_id == conversation.id,
             Message.direction == "out",
             ~Message.is_private_note,
-            Message.author_type != "system",
+            Message.author_type.notin_(("system", AUTO)),
             Message.created_at >= draft.created_at,
             Message.status != "cancelled",
             Message.id != (draft.message_id or ""),
@@ -337,7 +338,7 @@ def context_snapshot(db, conversation, cfg):
         .where(
             Message.conversation_id == conversation.id,
             ~Message.is_private_note,
-            Message.author_type != "system",
+            Message.author_type.notin_(("system", AUTO)),
             ~Message.deleted,
         )
         .order_by(Message.created_at.desc(), Message.id.desc())
