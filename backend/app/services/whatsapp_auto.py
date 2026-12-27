@@ -52,6 +52,8 @@ def is_auto(db, message):
         return False
     if body.startswith(prefixes(db)):
         return True
+    if len(body) < 40:
+        return False
     other = phone_rows().where(
         Message.created_at.between(message.created_at - WINDOW, message.created_at),
         Message.conversation_id != message.conversation_id,
@@ -92,11 +94,11 @@ def backfill(db, *, apply=True):
         elif body and body.startswith(starts):
             totals["prefix"] += 1
             ids.append(row.id)
-        elif body and len(seen[body]) - (row.conversation_id in seen[body]) >= 2:
-            totals["repeated"] += 1
-            ids.append(row.id)
         else:
             totals["unmarked"] += 1
+            # Keep the original all-length repeat count for comparison only.
+            if body and len(seen[body]) - (row.conversation_id in seen[body]) >= 2:
+                totals["repeated"] += 1
         if body:
             seen[body][row.conversation_id] += 1
             recent.append((row.created_at, body, row.conversation_id))

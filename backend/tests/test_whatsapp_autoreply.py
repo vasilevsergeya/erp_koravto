@@ -227,7 +227,7 @@ def test_185_personal_phone_reply(question):
 @pytest.mark.parametrize("days,expected", [(6, AUTO), (8, PHONE)], ids=["186-week", "187-expired"])
 def test_distinct_other_chats(days, expected):
     channel, a, b, c = uid(), uid(), uid(), uid()
-    body = "New automatic wording " + uid()
+    body = "Our synthetic support office will reopen next week. " + uid()
     first = now() - timedelta(days=days)
     rows = [
         asyncio.run(receive(channel, chat, body, phone=True, at=first + timedelta(seconds=i)))
@@ -315,7 +315,7 @@ def test_191_repeat_backfill():
         with SessionLocal.begin() as db:
             backfill(db)
         with SessionLocal() as db:
-            assert [db.get(Message, m.id).author_type for m in rows] == [PHONE, PHONE, AUTO, AUTO]
+            assert [db.get(Message, m.id).author_type for m in rows] == [PHONE, PHONE, PHONE, AUTO]
 
 
 def test_192_erp_reply_after_auto(question, manager):
@@ -328,3 +328,38 @@ def test_192_erp_reply_after_auto(question, manager):
         chat = db.get(Conversation, question.conversation_id)
         assert (old.decision, old.reason) == ("superseded", "manual_reply")
         assert (chat.state, chat.unread_count) == ("waiting_customer", 0)
+
+
+def test_192b_short_greetings_are_manual_replies():
+    channel = uid()
+    for _ in range(3):
+        inbound = asyncio.run(receive(channel, uid(), QUESTION))
+        draft = pending(inbound)
+        assert echo(inbound, "Hello!").author_type == PHONE
+        with SessionLocal() as db:
+            old = db.get(AIDraft, draft.id)
+            assert (old.decision, old.reason) == ("superseded", "manual_reply")
+
+
+def test_192v_historical_repetition_is_only_counted():
+    channel = uid()
+    body = "The synthetic response was reused by a manager. " + uid()
+    start = now() - timedelta(days=90)
+    with SessionLocal.begin() as db:
+        before = backfill(db, apply=False)
+        for i in range(3):
+            chat = Conversation(channel_id=channel, chat_id=uid(), chat_type="whatsapp")
+            db.add(chat)
+            db.flush()
+            db.add(Message(
+                conversation_id=chat.id, channel_id=channel, external_id=uid(), body=body,
+                direction="out", author_type=PHONE, status="sent",
+                created_at=start + timedelta(days=i),
+            ))
+        db.flush()
+        after = backfill(db)
+        assert after["repeated"] == before["repeated"] + 1
+        assert after["unmarked"] == before["unmarked"] + 3
+    with SessionLocal() as db:
+        authors = db.scalars(select(Message.author_type).where(Message.channel_id == channel))
+        assert authors.all() == [PHONE, PHONE, PHONE]
