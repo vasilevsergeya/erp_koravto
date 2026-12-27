@@ -27,6 +27,18 @@ GREETING = re.compile(
     re.I,
 )
 LIST_ITEM = re.compile(r"^(?:[•*-]|\d+[.)])\s*")
+# Check immediately after a bare number, both in feature extraction (4–6 digits)
+# and in the fallback parser for other order reference formats.
+QUANTITY_OR_DATE = re.compile(
+    r"[ \t]*(?:[./]\d{1,2}\b|(?:days?|weeks?|months?|hours?|ago|items?|pcs?|parts?"
+    r"|день|дн\w*|недел\w*|месяц\w*|час\w*|шт|штук\w*"
+    r"|d[ií]as?|semanas?|mes(?:es)?|horas?|piezas?|jours?|semaines?|mois|heures?|pi[eè]ces?"
+    r"|january|february|march|april|may|june|july|august|september|october|november|december"
+    r"|январ[ья]|феврал[ья]|марта?|апрел[ья]|ма[йя]|июн[ья]|июл[ья]|августа?|(?:сентя|октя|ноя|дека)бр[ья]"
+    r"|(?:de )?(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)"
+    r"|janvier|f[ée]vrier|mars|avril|mai|juin|juillet|ao[uû]t|septembre|octobre|novembre|d[ée]cembre)\b)",
+    re.I,
+)
 # Keep the customer's words separate from labels used to type identifiers.
 # Spaces in labels must never consume the next field on a new line.
 SITE_INTRO = re.compile(

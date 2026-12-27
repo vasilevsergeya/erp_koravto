@@ -1,0 +1,17 @@
+[
+  {
+    "templates": ["T01", "T07", "T31", "T33", "T41", "T55", "T61", "T70", "T77", "order_processing"],
+    "before": "5–10 business days",
+    "after": "5–15 business days"
+  },
+  {
+    "templates": ["T15"],
+    "before": "up to 10 business days",
+    "after": "up to 15 business days"
+  },
+  {
+    "rules": [17, 30],
+    "before": "5–10 рабочих дней",
+    "after": "5–15 рабочих дней"
+  }
+]

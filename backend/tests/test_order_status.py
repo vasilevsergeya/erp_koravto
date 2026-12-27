@@ -13,7 +13,7 @@ from app.api.onec_orders import Detail
 from app.services import order_status
 from app.services.ai_config import AIConfig
 from app.services.sales_drafts import assemble
-from app.template_data.order_status import ORDER_STATUS
+from app.template_data.editions_0039 import ORDER_STATUS
 from tests.sales_acceptance import fixture
 from tests.test_onec_orders import detail
 from tests.test_sales_script_v32 import decision, output

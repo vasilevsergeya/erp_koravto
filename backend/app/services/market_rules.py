@@ -21,7 +21,7 @@ WORD_GROUPS = {
     "steering": r"steering (?:rack|gear|column|shaft|joint)|рулев\w* (?:рейк|колонк|механизм)"
                 r"|cremallera de direcci[oó]n|cr[ée]maill[eè]re de direction",
     "switches": r"подрулев\w* переключател|(?:combination|multifunction|turn signal) switch",
-    "mirrors": r"(?:side|wing|outside|exterior) mirrors?\b|(?:боков|наружн)\w+ зеркал",
+    "mirrors": r"\b(?:side|wing|outside(?: rear[ -]?view)?|exterior|door) mirrors?\b|(?:боков|наружн)\w+ зеркал",
     "interior": r"floor console|glove box housing|front door trim|pedal assembly|педальный узел",
     "wipers": r"(?:front|windscreen|windshield) wiper (?:motor|arm|linkage)|трапеци[яию] дворников",
     "subframe": r"front sub[ -]?frame|передн\w+ подрамник",
@@ -41,6 +41,19 @@ COMPONENT = re.compile(
     r"|\b(?:mount|filter|injector|head|gasket|valve|pump|turbo|sensor)\w* (?:of|for) (?:the )?engine"
     r"|\b(?:опор|подушк|головк|фильтр|сальник|прокладк|датчик|масл|детал|крышк)\w* (?:блока )?"
     r"(?:двигател|мотор|кпп|коробк)\w*|(?:support|filtre|joint|culasse|filtro|soporte|sensor) (?:de |du |del )?(?:motor|moteur)", re.I
+)
+# These component names only qualify the keyword fallback. Leave an explicit
+# classifier decision and any other mention of a complete engine intact.
+MOTOR_COMPONENT = re.compile(
+    r"\bmotor(?:es)? (?:(?:de|del|para) (?:el |la |los |las )?)?"
+    r"(?:arranque|limpiaparabrisas|limpiavidrios|calefacci[oó]n|soplador|ventilador|"
+    r"elevalunas|(?:levanta|alza)[ -]?(?:cristales|vidrios)|lavaparabrisas)\b"
+    r"|\bmoteurs? (?:d['’]|de (?:l['’]|la )?|du |des |pour (?:le |la |les |l['’])?)?"
+    r"(?:d[ée]marreur|d[ée]marrage|essuie[ -]?glaces?|chauffage|pulseur|ventilateur|"
+    r"l[eè]ve[ -]?vitres?|lave[ -]?glaces?)\b"
+    r"|\bмотор[ауы]? (?:переднего |заднего )?(?:стартера|стеклоочистител(?:я|ей)|"
+    r"дворник(?:а|ов)|печки|отопителя|вентилятора|стеклоподъ[её]мник(?:а|ов)|омывателя)\b",
+    re.I,
 )
 BULK = re.compile(
     r"\b(?:fcl|containers?|wholesale|bulk|опт\w*|контейнер\w*|al por mayor|contenedor\w*"
@@ -124,6 +137,7 @@ def identify(cfg, ctx, features, decision, quotes):
     words = set(decision.part_kinds)
     plain = COMPONENT.sub(" ", text)
     if not words:
+        plain = MOTOR_COMPONENT.sub(" ", plain)
         detail = re.sub(r"\b(?:headlights?|headlamps?) (?:bulbs?|brackets?|trim|covers?)\b", " ", text, flags=re.I)
         detail = re.sub(r"\b(?:dashboard|crash pad) (?:cover|trim|frame|panel clip)\b", "floor console", detail, flags=re.I)
         words.update(k for k, pattern in WORD_GROUPS.items() if re.search(pattern, detail, re.I))

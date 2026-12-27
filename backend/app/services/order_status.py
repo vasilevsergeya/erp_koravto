@@ -14,6 +14,7 @@ from app.integrations.onec import OneCError
 from app.models import now
 from app.services.onec_customers import connection_settings, refresh_customer
 from app.services.parts_pricing import CATALOG
+from app.services.reply_text import QUANTITY_OR_DATE
 
 TIMEOUT = 15
 KST = ZoneInfo("Asia/Seoul")
@@ -54,14 +55,17 @@ def choose_order(snapshot, requested, manual=(), *, wording="", days=90, implici
     # Unknown formats must never fall through to a different, implicit order.
     # Treat longer, hyphenated and alphanumeric references as exact website IDs.
     if not references:
-        named = re.findall(
-            r"(?:\b(?:order|заказ|pedido|commande)\s*(?:no\.?|number|номер|nº)?\s*[#№:]?\s*|[#№]\s*)"
-            r"(?<![A-Z0-9])(?=[A-Z0-9_-]*\d)[A-Z0-9][A-Z0-9_-]*", wording, re.I,
+        named = re.finditer(
+            r"(?:\b(?:order|заказ|pedido|commande)\s*(?:(?P<label>no\.?|number|номер|nº)\s*)?"
+            r"(?::\s*)?(?:(?P<sign>[#№])\s*)?|(?P<bare>[#№])\s*)"
+            r"(?<![A-Z0-9])(?P<number>(?=[A-Z0-9_-]*\d)[A-Z0-9][A-Z0-9_-]*)", wording, re.I,
         )
-        for phrase in named:
-            match = re.search(r"[A-Z0-9][A-Z0-9_-]*$", phrase, re.I)
-            if match:
-                references.add(("number", match[0]))
+        for match in named:
+            number = match["number"]
+            explicit = match["label"] or match["sign"] or match["bare"]
+            if not explicit and number.isdigit() and QUANTITY_OR_DATE.match(wording, match.end()):
+                continue
+            references.add(("number", number))
     if not references:
         references.update(("number", n) for n in manual if n)
     orders = [o for c in snapshot.get("clients", []) for o in c.get("orders", [])

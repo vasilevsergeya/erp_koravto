@@ -47,6 +47,7 @@ from app.services.catalog_quotes import (
     requested_numbers,
 )
 from app.services.dialog_languages import manager_language, neutral_greeting
+from app.services.draft_usage import DraftUsage, current_usage
 from app.services.onec_customers import customer_snapshot
 from app.services.outbox import emit
 from app.services.parts_pricing import SaleFormula
@@ -678,6 +679,8 @@ async def process_draft(ctx, draft_id):
                 row.reason = "checking_catalog"
         emit("ai.changed", conversations=[cid])
 
+    usage = DraftUsage(draft_id)
+    token = current_usage.set(usage)
     try:
         adapter = OpenAIAdapter.billed(key, draft_id=draft_id)
         result = await assemble(adapter, cfg, context, checking=checking)
@@ -738,6 +741,7 @@ async def process_draft(ctx, draft_id):
             row.policy = {
                 "manual_requested": manual_requested,
                 "passed": row.state == "ready",
+                **usage.summary(),
                 "reasons": [row.reason] if row.reason else [],
                 **{k: v for k, v in result.items() if k not in ("text", "reason", "language")},
             }
@@ -759,10 +763,13 @@ async def process_draft(ctx, draft_id):
             row = db.get(AIDraft, draft_id)
             if row and row.decision == "pending":
                 row.state = "unavailable"
+                row.policy = {**row.policy, **usage.summary()}
                 row.reason = code
                 row.lease_until = None
                 row.updated_at = now()
                 db.commit()
+    finally:
+        current_usage.reset(token)
     emit("ai.changed", conversations=[draft.conversation_id])
 
 

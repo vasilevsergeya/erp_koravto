@@ -1,7 +1,8 @@
 """Initial, disabled and re-enabled runs must never trigger historical warnings."""
 import os
 import sqlite3
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import select
@@ -27,6 +28,62 @@ def test_scan_reconciles_count_change_beyond_the_most_recent_page(monkeypatch):
     last["id"] = first[0]["id"]
     with pytest.raises(ValueError):
         service.scan(None, {}, set())
+
+
+def test_6001_orders_reconcile_once_per_seoul_night_and_on_activation(monkeypatch):
+    clock = datetime(2026, 12, 27, 16, 10, tzinfo=UTC)  # 01:10 on Dec 28 in Seoul
+    cfg = AIConfig()
+    invoices = [row() for _ in range(6001)]
+    calls = []
+
+    def fetch(link, params):
+        calls.append(params["page"])
+        start = (params["page"] - 1) * 100
+        return dict(**params, total=len(invoices), orders=invoices[start:start + 100])
+
+    # Existing order IDs and an old poll record, before the nightly marker existed.
+    state = Setting(key=service.POLL, value={
+        "started": (clock - service.INTERVAL).isoformat(), "baseline": "done",
+        "source": "test", "total": len(invoices), "full": False,
+    })
+    db = MagicMock()
+    db.get.return_value = state
+    db.scalars.return_value = {x["id"] for x in invoices}
+    monkeypatch.setattr(service, "SessionLocal", lambda: db)
+    db.__enter__.return_value = db
+    monkeypatch.setattr(service, "settings", lambda db: cfg)
+    monkeypatch.setattr(service, "now", lambda: clock)
+    monkeypatch.setattr(service, "connection_settings", lambda db: (("test",), "test"))
+    monkeypatch.setattr(service, "fetch_connected", fetch)
+
+    def check(elapsed, pages):
+        nonlocal clock
+        clock += elapsed
+        calls.clear()
+        service.poll()
+        assert calls == list(range(1, pages + 1))
+
+    check(timedelta(), 1)
+    check(timedelta(seconds=599), 0)
+    check(timedelta(seconds=1), 1)
+    for _ in range(3):
+        check(service.INTERVAL, 1)
+    check(service.INTERVAL, 61)  # 02:00
+    assert state.value["last_nightly"] == "2026-12-28"
+    for _ in range(5):
+        check(service.INTERVAL, 1)
+    check(timedelta(hours=23, minutes=15), 61)  # next night at 02:05
+    check(service.INTERVAL, 1)
+    invoices.pop()
+    check(service.INTERVAL, 60)  # unexpected deletion, even after the nightly run
+    check(service.INTERVAL, 1)
+    cfg.order_warnings_enabled = False
+    service.reset_baseline(db)
+    check(timedelta(seconds=20), 0)
+    cfg.order_warnings_enabled = True
+    service.reset_baseline(db)
+    check(timedelta(seconds=20), 60)
+    check(service.INTERVAL, 1)
 
 
 @pytest.mark.skipif(os.getenv("CRM_INTEGRATION_TEST") != "1", reason="isolated PostgreSQL")

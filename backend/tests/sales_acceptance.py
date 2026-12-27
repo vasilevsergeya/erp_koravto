@@ -11,7 +11,8 @@ from app.services.draft_assembly import features
 from app.services.parts_pricing import DEFAULT_FORMULA
 from app.services.sales_drafts import assemble
 from app.template_data.editions_0027 import DATA, previous_editions
-from app.template_data.editions_0030 import approved_cards, rule_21
+from app.template_data.editions_0030 import rule_21
+from app.template_data.editions_0039 import PERIODS, approved_cards, revised_script
 from app.template_data.market_replies import MARKET_REPLIES
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,12 +33,25 @@ def cases_0030():
 
 CASES = cases_0030()
 PREVIOUS = previous_editions()
-CARDS = {code: {**card, "version": PREVIOUS[code][0] + (1 if code == "T16" else 2) if code in PREVIOUS else (2 if code <= "T69" else 1)}
-         for code, card in approved_cards().items() if card["mode"] in ("fact", "base")}
+
+
+def card_version(code):
+    if code in PREVIOUS:
+        version = PREVIOUS[code][0] + (1 if code == "T16" else 2)
+    else:
+        version = 2 if code <= "T69" else 1
+    return version + int(code in PERIODS)
+
+
+CARDS = {
+    code: {**card, "version": card_version(code)}
+    for code, card in approved_cards().items() if card["mode"] in ("fact", "base")
+}
 SCRIPT = json.loads((DATA / "sales_script_v1.json").read_text())
 
 
 SCRIPT["general"][20]["rule"] = rule_21()
+SCRIPT["general"] = revised_script("general", {"rules": SCRIPT["general"]})["rules"]
 
 
 def fixture(case):
@@ -82,7 +96,7 @@ def fixture(case):
                     "scope": "Все вопросы о наклейке на коробке",
                 },
             )
-    rules["general"] = dict(version=2, content={"rules": SCRIPT["general"]})
+    rules["general"] = dict(version=3, content={"rules": SCRIPT["general"]})
     cfg = AIConfig(tracking_enabled=i != 40)
     ctx = dict(
         block=block,
