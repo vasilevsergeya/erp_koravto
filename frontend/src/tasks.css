@@ -363,6 +363,13 @@
   font-size: 11px;
   color: #72857a;
 }
+.order-market-notice {cursor:default}
+.order-market-notice p {white-space:pre-wrap;line-height:1.45;margin:8px 0}
+.order-market-notice .task-actions {margin:8px 0;gap:14px}
+.order-market-notice .task-actions a,
+.order-market-notice .template-link {font:inherit;color:#1768a6;text-decoration:underline}
+.order-market-copy {border-top:1px solid #dfe9e7;padding:4px 0}
+.order-market-copy p {user-select:text}
 .conversation-tasks {
   border-top: 1px solid #e0e8e3;
   margin-top: 18px;

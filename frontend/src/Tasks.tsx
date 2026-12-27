@@ -3,6 +3,8 @@ import { linkCustomerNumbers } from "./customer-markdown";
 import { NumberLinks } from "./CustomerNumber";
 import { memberOptions, type Member } from "./team";
 import { openConversation } from "./customer-api";
+import { DialogOrderDrawer } from "./OnecOrders";
+import type { DialogOrder } from "./OneCCustomerDetails";
 import Markdown from "react-markdown";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -117,11 +119,15 @@ type TaskEvent = {
 };
 type Notice = {
   id: string;
+  kind: string;
   read_at: string | null;
   created_at: string;
   payload: {
     number?: number;
     conversation_id?: string;
+    order_id?: string;
+    order_number?: string;
+    copy_body?: string;
     title: string;
     text: string;
   };
@@ -1061,10 +1067,53 @@ export function ConversationTasks({
   );
 }
 
+function OrderMarketNotice({ item, onRead, onOrder, onChat }: {
+  item: Notice;
+  onRead: () => void;
+  onOrder: (order: DialogOrder) => void;
+  onChat: (id: string) => void;
+}) {
+  const [feedback, setFeedback] = useState("");
+  const { text, title, copy_body, order_id, order_number, conversation_id } = item.payload;
+  async function copy(body: string) {
+    try {
+      await navigator.clipboard.writeText(body);
+      setFeedback("Текст скопирован");
+      onRead();
+    } catch {
+      setFeedback("Выделите текст выше и скопируйте вручную.");
+    }
+  }
+  return <article className={"task-notice order-market-notice" + (item.read_at ? "" : " unread")}>
+    <b>{title}</b>
+    <p>{text}</p>
+    {copy_body && <div className="order-market-copy">
+      <b>Текст для клиента</b>
+      <p dir="auto">{copy_body}</p>
+      <Button size="compact-xs" variant="light" onClick={() => void copy(copy_body)}>Скопировать текст</Button>
+      {feedback && <small role="status">{feedback}</small>}
+    </div>}
+    <div className="task-actions">
+      {order_id && <button className="template-link" type="button" onClick={() => {
+        onRead();
+        onOrder({ order_id, number: order_number || "" });
+      }}>Открыть заказ</button>}
+      {conversation_id && <a href={"/?conversation=" + encodeURIComponent(conversation_id)} onClick={event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+        event.preventDefault();
+        onRead();
+        onChat(conversation_id);
+      }}>Открыть диалог</a>}
+    </div>
+    <small>{dateText(item.created_at)}</small>
+  </article>;
+}
+
 export function NotificationBell() {
   const { t } = useTranslation("tasks");
   const query = useQueryClient();
   const [opened, setOpened] = useState(false);
+  const [order, setOrder] = useState<DialogOrder>();
   const [page, setPage] = useState(0);
   const [error, setError] = useState("");
   const notices = useQuery({
@@ -1114,7 +1163,12 @@ export function NotificationBell() {
           </Button>
         )}
         {!notices.data?.items.length && <p>{t("noNotifications")}</p>}
-        {notices.data?.items.map((n) => (
+        {notices.data?.items.map((n) => n.kind === "order.market" ? (
+          <OrderMarketNotice key={n.id} item={n}
+            onRead={() => { if (!n.read_at) void read([n.id]); }}
+            onOrder={value => { setOpened(false); setOrder(value); }}
+            onChat={id => { setOpened(false); openConversation(id); }} />
+        ) : (
           <button
             key={n.id}
             className={"task-notice " + (!n.read_at ? "unread" : "")}
@@ -1151,6 +1205,8 @@ export function NotificationBell() {
           </Button>
         </div>
       </Drawer>
+      {order && <DialogOrderDrawer order={order} backLabel="К уведомлениям"
+        onClose={() => { setOrder(undefined); setOpened(true); }} />}
     </>
   );
 }

@@ -22,7 +22,7 @@ BRACES = set(SLOTS.values()) | {"days", "client_name", "manager_name", "имя",
 UNFILLED = re.compile("|".join(map(re.escape, SLOTS)) + r"|\{\s*(?:" +
                       "|".join(map(re.escape, sorted(BRACES))) + r")\s*\}", re.I)
 BRACKET = re.compile(r"\[[^\]\n]+\]")
-REPEATS = {"T24": 1, "T39": 2, "T40": 1}
+REPEATS = {"T24": 1, "T39": 2, "T40": 1, "order_warning_market": 1, "order_warning_rhd": 1}
 DAYS = {"on " + day for day in ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")}
 
 
@@ -70,6 +70,11 @@ def layout(code, body):
             fields.extend(keys)
     if len(groups) != REPEATS.get(code, 0):
         raise ValueError("Проверьте строки списка позиций")
+    if code.startswith("order_warning_") and (
+        fields != ["order_no"] or groups != [["part_no", "description"]]
+        or len(body.strip().split("\n\n")) < 6
+    ):
+        raise ValueError("Сохраните номер заказа, список деталей и абзацы предупреждения")
     return {"fields": list(dict.fromkeys(fields)), "groups": groups}
 
 

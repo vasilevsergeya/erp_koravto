@@ -24,6 +24,7 @@ from app.models import (
     LoginSession,
     Message,
     MessageAction,
+    OrderWarning,
     WebhookEvent,
     now,
 )
@@ -112,6 +113,19 @@ async def process_webhook(ctx, event_id: str):
                 )
                 timestamp = message_time(item.get("dateTime"))
                 original = not item.get("isEdited") and not item.get("isDeleted")
+                # An order warning may be echoed before the HTTP send returns. It is
+                # unrelated to the inbound block, even during that short race.
+                local = item.get("crmMessageId")
+                if not existing and original and item.get("isEcho") and isinstance(local, str) and len(local) == 36:
+                    existing = db.scalar(
+                        select(Message).join(OrderWarning, OrderWarning.message_id == Message.id)
+                        .join(Conversation, Conversation.id == Message.conversation_id)
+                        .where(Message.id == local, Message.channel_id == item["channelId"],
+                               Conversation.chat_id == item["chatId"], Message.direction == "out",
+                               Message.external_id.startswith("local:"), Message.send_started_at.is_not(None))
+                    )
+                    if existing:
+                        existing.external_id = item["messageId"]
                 if existing:
                     if existing.direction == "out" and original and existing.provider_at is None:
                         existing.provider_at = timestamp

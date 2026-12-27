@@ -8,6 +8,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Identity,
+    Index,
     Integer,
     LargeBinary,
     Numeric,
@@ -393,6 +394,31 @@ class CustomerEvent(Base):
     action: Mapped[str] = mapped_column(String(40))
     details: Mapped[dict] = mapped_column(JSONB, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class OrderWarning(Base):
+    """One event per 1C invoice UUID, independent of the current incoming message."""
+
+    __tablename__ = "order_warnings"
+    __table_args__ = (
+        Index("ix_order_warnings_conversation_decision", "conversation_id", "decision"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    number: Mapped[str] = mapped_column(Text, default="", server_default="")
+    conversation_id: Mapped[str | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="SET NULL")
+    )
+    body: Mapped[str] = mapped_column(Text, default="", server_default="")
+    basis: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    decision: Mapped[str] = mapped_column(String(20), default="seen", server_default="seen")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=now, server_default=func.now()
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    message_id: Mapped[str | None] = mapped_column(ForeignKey("messages.id", ondelete="SET NULL"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decided_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    decision_input: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
 
 
 class AIDraft(Base):

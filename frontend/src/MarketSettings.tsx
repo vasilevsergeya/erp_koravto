@@ -12,6 +12,7 @@ type Group = {
 
 export type MarketConfig = {
   market_enabled: boolean;
+  order_warnings_enabled: boolean;
   rhd_countries: string[];
   part_groups: Group[];
   unit_names: string[];
@@ -120,6 +121,9 @@ export function MarketSettings({ config: c, change }: {
     <div className="market-fields">
       <Checkbox label="Предупреждать о различии рынков в ответах"
         checked={c.market_enabled} onChange={e => change("market_enabled", e.currentTarget.checked)} />
+      <Checkbox label="Предупреждать о различии рынков в заказах"
+        description="Предупреждения начнут действовать после первой сверки с 1С. Только для новых заказов. Отправляет менеджер."
+        checked={c.order_warnings_enabled} onChange={e => change("order_warnings_enabled", e.currentTarget.checked)} />
       <ListField label="Страны с левосторонним движением" kind="countries"
         values={c.rhd_countries} onChange={v => change("rhd_countries", v)} />
       <p className="muted">

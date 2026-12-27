@@ -13,6 +13,7 @@ from app.models import AuditEvent, Conversation, Customer, QuickReply, QuickRepl
 from app.services.outbox import emit
 from app.services.reply_templates import BRACKET, UNFILLED, import_templates, layout, render
 from app.services.translations import translate_text
+from app.template_data.market_replies import bound_codes
 
 router = APIRouter(prefix="/api/reply-templates", tags=["reply templates"])
 
@@ -43,10 +44,10 @@ class RenderInput(BaseModel):
     groups: list[list[dict[str, str]]] = Field(default_factory=list, max_length=2)
 
 
-def describe(revision):
+def describe(revision, codes):
     record = revision.snapshot
     return {**record, "version": revision.version, "created_at": revision.created_at,
-            "author_id": revision.author_id, **layout(record["code"], record["body"])}
+            "author_id": revision.author_id, **layout(codes.get(record["code"], record["code"]), record["body"])}
 
 
 def current_versions():
@@ -57,12 +58,14 @@ def current_versions():
 
 @router.get("")
 def available(user=Depends(current_user), db: Session = Depends(get_db)):
-    return [describe(r) for r in db.scalars(current_versions()) if r.snapshot["active"] and r.snapshot["code"] != "T61"]
+    codes = bound_codes(db)
+    return [describe(r, codes) for r in db.scalars(current_versions()) if r.snapshot["active"] and r.snapshot["code"] != "T61"]
 
 
 @router.get("/admin")
 def all_templates(user=Depends(admin_user), db: Session = Depends(get_db)):
-    return [describe(r) for r in db.scalars(current_versions())]
+    codes = bound_codes(db)
+    return [describe(r, codes) for r in db.scalars(current_versions())]
 
 
 @router.post("/import")
@@ -78,10 +81,12 @@ def load(user=Depends(admin_user), db: Session = Depends(get_db)):
 @router.get("/{code}/history")
 def history(code: str, user=Depends(admin_user), db: Session = Depends(get_db)):
     query = select(QuickReplyRevision).join(QuickReply).where(QuickReply.template_code == code)
-    return [describe(r) for r in db.scalars(query.order_by(QuickReplyRevision.version.desc()))]
+    codes = bound_codes(db)
+    return [describe(r, codes) for r in db.scalars(query.order_by(QuickReplyRevision.version.desc()))]
 
 
 def publish(code, row, data, user, db):
+    codes = bound_codes(db)
     record = data.model_dump(mode="json", exclude={"version"})
     if record["mode"] != "fact" and code != "T70":
         record["manager_note"] = ""
@@ -95,7 +100,7 @@ def publish(code, row, data, user, db):
             raise ValueError("Укажите ответственного и срок проверки")
         if any(not (r in {"S01", "S02"} or r.isascii() and r.isdecimal() and 1 <= int(r) <= 66) for r in record["rules"]):
             raise ValueError("Неизвестный номер правила")
-        layout(code, record["body"])
+        layout(codes.get(code, code), record["body"])
         if UNFILLED.search(BRACKET.sub("", record["body"])):
             raise ValueError("Используйте утверждённые квадратные метки")
     except ValueError as exc:
@@ -108,7 +113,7 @@ def publish(code, row, data, user, db):
             raise HTTPException(409, "Шаблон уже изменён. Обновите список")
         previous = db.get(QuickReplyRevision, (row.id, row.version))
         if {**{"responsible": "", "review_due": None, "manager_note": ""}, **previous.snapshot} == record:
-            return describe(previous)
+            return describe(previous, codes)
         row.version += 1
     row.body, row.title = record["body"], record["title"]
     db.flush()
@@ -117,7 +122,7 @@ def publish(code, row, data, user, db):
     db.add(AuditEvent(user_id=user.id, action="reply_template.published", target=code))
     db.commit()
     emit("quick_replies.changed")
-    return describe(revision)
+    return describe(revision, codes)
 
 
 @router.post("")
@@ -148,6 +153,7 @@ async def fill(code: str, data: RenderInput, user=Depends(current_user), db: Ses
         raise HTTPException(404, "Диалог не найден")
     customer = db.get(Customer, conversation.customer_id) if conversation.customer_id else None
     values = data.values.copy()
+    layout_code = bound_codes(db).get(code, code)
     body = revision.snapshot["body"]
     revision_number = revision.version
     name = customer.name if customer and customer.name_manual else ""
@@ -158,7 +164,7 @@ async def fill(code: str, data: RenderInput, user=Depends(current_user), db: Ses
             from app.services.reply_templates import value_for
             from app.services.site_prices import quick_link
             values["product_link"] = await quick_link(value_for("part_no", values))
-        result = render(code, body, values, data.groups, name, sender_name)
+        result = render(layout_code, body, values, data.groups, name, sender_name)
         if len(result) > 10000:
             raise ValueError("Текст превышает лимит сообщения")
     except ValueError as exc:

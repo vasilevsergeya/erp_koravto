@@ -1137,7 +1137,7 @@ def notifications(
         select(Notification)
         .where(
             Notification.user_id == user.id,
-            or_(Notification.kind.like("task.%"), Notification.kind == "ai.escalation"),
+            or_(Notification.kind.like("task.%"), Notification.kind.in_(("ai.escalation", "order.market"))),
         )
         .order_by(Notification.created_at.desc(), Notification.id)
         .offset(offset)
@@ -1148,7 +1148,7 @@ def notifications(
         .select_from(Notification)
         .where(
             Notification.user_id == user.id,
-            or_(Notification.kind.like("task.%"), Notification.kind == "ai.escalation"),
+            or_(Notification.kind.like("task.%"), Notification.kind.in_(("ai.escalation", "order.market"))),
             Notification.read_at.is_(None),
         )
     )
