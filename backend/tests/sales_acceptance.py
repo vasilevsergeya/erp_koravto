@@ -12,6 +12,7 @@ from app.services.parts_pricing import DEFAULT_FORMULA
 from app.services.sales_drafts import assemble
 from app.template_data.editions_0027 import DATA, previous_editions
 from app.template_data.editions_0030 import approved_cards, rule_21
+from app.template_data.market_replies import MARKET_REPLIES
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,6 +23,8 @@ def cases_0030():
         # Keep the historical suite immutable. Apply the approved VIN policy here.
         if case["id"] == 34:
             case.update(kind="template", codes=["T77"])
+        if case["id"] == 44:
+            case.update(kind="human", codes=[])
         if case["id"] == 95:
             case["message"] = "Test contact " + " ".join("0" * n for n in (3, 4, 4)) + ", I need a front bumper"
     return cases
@@ -93,6 +96,8 @@ def fixture(case):
         review_sent=False,
         # Case 74 explicitly has no available template for either question.
         cards={} if i == 74 else CARDS,
+        market_cards={key: dict(data, code=f"T{n}", version=1)
+                      for n, (key, data) in enumerate(MARKET_REPLIES.items(), 901)},
         scripts=rules,
         orders=cache,
         manual=[],
@@ -220,7 +225,10 @@ async def run_case(case, adapter):
     i = case["id"]
     codes = set(r["basis"]["templates"])
     good = r["kind"] == case["kind"] and (not case["codes"] or codes == set(case["codes"]))
-    if i in (31, 32, 44):
+    if i == 44:
+        good &= (r["reason"] == "unit_mixed" and not r["text"]
+                 and ctx["market_cards"]["units"]["code"] in r.get("suggestions", []))
+    if i in (31, 32):
         good &= "S01" in r["basis"]["rules"]
     if i == 33:
         good &= "S02" in r["basis"]["rules"]

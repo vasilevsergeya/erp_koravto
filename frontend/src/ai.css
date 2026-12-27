@@ -9,3 +9,16 @@
 .reply-templates-table th,.reply-templates-table td {padding:8px;border-bottom:1px solid #dee2e6}
 .reply-templates-table small {display:block}
 .template-link {background:none;border:0;padding:0;color:#1768a6;text-align:left;cursor:pointer}
+
+.market-settings {min-width:0;overflow-wrap:anywhere}
+.market-fields {display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding-top:6px}
+.market-fields p {margin:0}
+.market-fields summary small,.market-error {display:block;font-weight:400;margin:4px 0 0 18px}
+.market-fields summary small {color:#576c67}
+.market-error {color:#b42318}
+.market-row {display:grid;grid-template-columns:minmax(0,2fr) minmax(160px,1fr) auto;gap:12px;align-items:end}
+.market-row .mantine-Checkbox-root {padding-bottom:8px}
+.market-list textarea {resize:vertical;line-height:1.55;font-family:var(--mantine-font-family-monospace)}
+.market-search {display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:6px}
+.market-fields > button {justify-self:start}
+@media(max-width:700px){.market-row{grid-template-columns:minmax(0,1fr)}}

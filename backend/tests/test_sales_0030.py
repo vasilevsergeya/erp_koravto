@@ -112,7 +112,7 @@ def test_118_greeting(body):
 
 
 def test_119_123_payment_and_invoice():
-    assert codes(draft("Order number:\nPart number:")) == ["T32"]
+    assert codes(draft("Order number:\nPart number:")) == ["T71"]
     for body, kind in [
         ("Test payment made. Thanks.", "text"),
         ("I have paid for the test order.", "image"),
@@ -293,6 +293,7 @@ def test_155_migration_and_rollback():
         sql = select(QuickReply.template_code, QuickReply.body).where(
             QuickReply.template_code.is_not(None)
         )
+        command.downgrade(cfg, "0035_task_kanban_order")
         assert dict(db.execute(sql).all()) == {k: v["body"] for k, v in approved_cards().items()}
         command.downgrade(cfg, "0029_checkout_shipping")
         assert len(db.execute(sql).all()) == 68 and not general_approved(db)

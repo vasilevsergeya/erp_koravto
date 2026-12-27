@@ -9,6 +9,9 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.settings import get_setting
+from app.services.market_config import (
+    NAMES, PREFIXES, RHD_COUNTRIES, Country, Name, PartGroup, Prefix, part_groups,
+)
 
 INTENTS = [
     "greeting",
@@ -52,6 +55,11 @@ class AIConfig(BaseModel):
     auto_prepare_thanks: bool = False
     confirm_draft_value_changes: bool = True
     tracking_enabled: bool = True
+    market_enabled: bool = True
+    rhd_countries: list[Country] = Field(default_factory=lambda: RHD_COUNTRIES.copy(), max_length=249)
+    part_groups: list[PartGroup] = Field(default_factory=part_groups, max_length=40)
+    unit_names: list[Name] = Field(default_factory=lambda: NAMES['unit'].copy(), max_length=2000)
+    unit_prefixes: list[Prefix] = Field(default_factory=lambda: PREFIXES['unit'].copy(), max_length=2000)
     monthly_limit: float = Field(50, ge=0, le=100000, allow_inf_nan=False)
     timezone: str = "Asia/Seoul"
     hours: dict[str, list[str]] = Field(
@@ -94,6 +102,8 @@ class AIConfig(BaseModel):
             ZoneInfo(self.timezone)
         except Exception:
             raise ValueError("Неизвестный часовой пояс") from None
+        if len(set(g.key for g in self.part_groups)) != len(self.part_groups):
+            raise ValueError("Ключи групп должны быть уникальны")
         if self.delay_max < self.delay_min:
             raise ValueError("Пауза: максимум меньше минимума")
         if set(self.modes) != set(INTENTS) or any(len(v) != 2 for v in self.modes.values()):

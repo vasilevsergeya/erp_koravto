@@ -34,4 +34,12 @@ def test_downgrade_removes_only_draft_confirmation_setting():
         del expected["auto_prepare_thanks"]
         del expected["auto_prepare_email"]
         del expected["use_higher_site_price"]
+        # A 0024 installation cannot parse 0036 fields. They must be preserved in the
+        # rollback archive, not silently discarded or fed to the previous AIConfig.
+        archived = {key: expected.pop(key) for key in (
+            "market_enabled", "rhd_countries", "part_groups", "unit_names", "unit_prefixes",
+        )}
+        assert connection.scalar(select(Setting.value).where(
+            Setting.key == "ai.config_rollback.0036_market_replies"
+        )) == {"value": archived}
         assert connection.scalar(stored) == {"value": expected}

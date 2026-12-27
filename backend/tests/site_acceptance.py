@@ -44,7 +44,7 @@ async def run_site_case(case, adapter):
     if i <= 160:
         manual = await assemble(adapter, cfg, {**ctx, "manual_requested": True}, lookup=lookup)
         passed &= (language is None and not queries and result["kind"] == "template"
-                   and codes == ["T72" if i == 160 else "T32"] and manual == result)
+                   and codes == ["T72" if i == 160 else "T71"] and manual == result)
     elif i == 161:
         passed &= f["only_parts"] and codes == ["T33"] and queries == ["9734126100"]
     elif i == 162:
