@@ -30,8 +30,14 @@
   letter-spacing: 0.04em;
 }
 .pa-actions {
-  flex-wrap: nowrap;
+  display: grid;
+  grid-template-columns: minmax(96px, 1fr) 30px 30px;
   gap: 4px;
+}
+.pa-actions .pa-reset {
+  grid-column: 1 / -1;
+  height: 24px;
+  color: #536b7e;
 }
 .pa-tools button,
 .pa-actions button,
@@ -189,7 +195,7 @@
 }
 .pa-scroll th,
 .pa-scroll td {
-  padding: 7px 9px;
+  padding: 6px;
   border-bottom: 1px solid #e8eef2;
   white-space: nowrap;
   vertical-align: middle;
@@ -201,6 +207,16 @@
   background: #eef3f6;
   color: #536879;
   font-weight: 600;
+}
+.pa-scroll th:nth-child(4),
+.pa-scroll th:nth-child(5),
+.pa-scroll th:nth-child(8),
+.pa-scroll td:nth-child(8) {
+  white-space: normal;
+  min-width: 105px;
+}
+.pa-scroll td:nth-child(8) {
+  min-width: 124px;
 }
 .pa-scroll th:last-child,
 .pa-scroll td:last-child {

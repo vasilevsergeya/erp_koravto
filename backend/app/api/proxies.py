@@ -128,7 +128,7 @@ async def save_proxy(proxy_id: int, data: Edit):
 @router.post("/{proxy_id}/{action}")
 async def update_proxy(
     proxy_id: int,
-    action: Literal["enable", "disable", "check", "delete"],
+    action: Literal["enable", "disable", "check", "reset-counters", "delete"],
     data: Revision,
 ):
     return await call_pool(action, id=proxy_id, revision=data.revision)

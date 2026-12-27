@@ -148,7 +148,6 @@ class Registry(ProxyPool):
             raise ValueError("MOBIS requires 20 different proxies")
         self.hosts = {urlsplit(s.proxy).hostname for s in self.states}
         self.client = client
-        self.check_slots = asyncio.Lock()
         self.db = sqlite3.connect(path)
         Path(path).chmod(0o600)
         self.db.row_factory = sqlite3.Row
@@ -381,6 +380,13 @@ class Registry(ProxyPool):
                 elif op == "disable":
                     if s.disabled != "manual":
                         self.disable(s, "manual")
+                elif op == "reset-counters":
+                    # Preserve the last diagnosis, rotation state and all cooldowns.
+                    r.update(
+                        total=0, ok=0, failed=0, interrupted=0, failures=0,
+                        times=[], starts=[], window=[], revision=r["revision"] + 1,
+                    )
+                    s.failures = 0
                 elif op == "delete":
                     self.disable(s, "deleted")
                     self.rows[s.index] = initial(s.index, None, r["revision"])
@@ -429,73 +435,73 @@ class Registry(ProxyPool):
             await old_client.aclose()
 
     async def check(self, i, revision, *, manual=False):
-        async with self.check_slots:
-            async with self.condition:
-                gate = self.client.dispatcher
-                if gate.paused and not (manual and gate.manual_check_allowed):
-                    raise Conflict("Запросы к MOBIS приостановлены.")
-                s = self.slot(i, revision)
-                if s.busy:
-                    raise Conflict("Прокси занят.")
-                if s.denied_until > time.monotonic():
-                    raise Conflict("Для этого прокси ещё действует пауза после отказа MOBIS.")
-                s.busy = True
-                r = self.rows[s.index]
-                self.start(s)
-            token = source.set("service")
-            slot_token = manual_slot.set(s.index if manual else None)
-            s.queue_seconds = 0.0
-            start = time.monotonic()
-            error = None
-            require_price = manual or r.get("blocked")
-            number = PRICE_REFERENCE if require_price else "877112K000"
-            detail = None
-            try:
-                # A known query validates the actual catalogue response, not just TCP.
-                async with asyncio.timeout(25):
-                    html = await self.client._get_once(
-                        "/simple_search_partLoad_v2.do",
-                        dict(
-                            pageIndex=1,
-                            hkgb="H",
-                            vtyp="",
-                            catSeq="",
-                            srchType="ptno",
-                            inText=number,
-                        ),
-                        "/simple_search_part.do",
-                        s.proxy,
-                    )
-                    part = parse_price(html, number)
-                    priced = part and part.price and int(part.price) > 0
-                    detail = "no_match" if part is None else "price" if priced else "no_price"
-                    if require_price and not priced:
-                        raise MobisInvalidResponseError("Control part price not confirmed")
-            except asyncio.CancelledError as exc:
-                error = exc
-                raise
-            except (MobisSourceError, MobisClientError, TimeoutError) as exc:
-                error = exc
-                self.client.dispatcher.observe(s.index, exc, check=True)
-                await self.client._discard_client(s)
-            except Exception as exc:
-                # A failed parser or transport must never look like a successful check.
-                error = exc
-                raise
-            finally:
-                manual_slot.reset(slot_token)
-                source.reset(token)
-                if error is None:
-                    self.client.dispatcher.observe(s.index, None)
-                elapsed = max(0, time.monotonic() - start - s.queue_seconds)
-                r.update(
-                    health=outcome(error),
-                    check_detail=detail,
-                    checked_at=time.time(),
-                    check_ms=round(elapsed * 1000),
+        # Reserve just this slot. The dispatcher still limits all outbound HTTP.
+        async with self.condition:
+            gate = self.client.dispatcher
+            if gate.paused and not (manual and gate.manual_check_allowed):
+                raise Conflict("Запросы к MOBIS приостановлены.")
+            s = self.slot(i, revision)
+            if s.busy:
+                raise Conflict("Прокси занят.")
+            if s.denied_until > time.monotonic():
+                raise Conflict("Для этого прокси ещё действует пауза после отказа MOBIS.")
+            s.busy = True
+            r = self.rows[s.index]
+            self.start(s)
+        token = source.set("service")
+        slot_token = manual_slot.set(s.index if manual else None)
+        s.queue_seconds = 0.0
+        start = time.monotonic()
+        error = None
+        require_price = manual or r.get("blocked")
+        number = PRICE_REFERENCE if require_price else "877112K000"
+        detail = None
+        try:
+            # A known query validates the actual catalogue response, not just TCP.
+            async with asyncio.timeout(25):
+                html = await self.client._get_once(
+                    "/simple_search_partLoad_v2.do",
+                    dict(
+                        pageIndex=1,
+                        hkgb="H",
+                        vtyp="",
+                        catSeq="",
+                        srchType="ptno",
+                        inText=number,
+                    ),
+                    "/simple_search_part.do",
+                    s.proxy,
                 )
-                await self.release(s, elapsed, error, diagnostic=manual, check_revision=revision)
-            return r["health"]
+                part = parse_price(html, number)
+                priced = part and part.price and int(part.price) > 0
+                detail = "no_match" if part is None else "price" if priced else "no_price"
+                if require_price and not priced:
+                    raise MobisInvalidResponseError("Control part price not confirmed")
+        except asyncio.CancelledError as exc:
+            error = exc
+            raise
+        except (MobisSourceError, MobisClientError, TimeoutError) as exc:
+            error = exc
+            self.client.dispatcher.observe(s.index, exc, check=True)
+            await self.client._discard_client(s)
+        except Exception as exc:
+            # A failed parser or transport must never look like a successful check.
+            error = exc
+            raise
+        finally:
+            manual_slot.reset(slot_token)
+            source.reset(token)
+            if error is None:
+                self.client.dispatcher.observe(s.index, None)
+            elapsed = max(0, time.monotonic() - start - s.queue_seconds)
+            r.update(
+                health=outcome(error),
+                check_detail=detail,
+                checked_at=time.time(),
+                check_ms=round(elapsed * 1000),
+            )
+            await self.release(s, elapsed, error, diagnostic=manual, check_revision=revision)
+        return r["health"]
 
     async def recover(self):
         while True:

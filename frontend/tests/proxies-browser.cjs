@@ -10,15 +10,18 @@ async function run() {
     page.setDefaultTimeout(7500);
     const errors = [], actions = [];
     const checked = [];
+    let releaseFirst, releaseRefresh;
+    const firstResponse = new Promise(resolve => { releaseFirst = resolve; });
+    const refreshResponse = new Promise(resolve => { releaseRefresh = resolve; });
     let active = 0, peak = 0, scenario = "full", timestamp = 1700000000;
     page.on("pageerror", e => errors.push(e.message));
     await page.addInitScript(() => { window.WebSocket = class { addEventListener() {} close() {} }; });
     const data = {
       proxies: Array.from({ length: 20 }, (_, i) => ({
-        id: i + 1, revision: 1, name: "Прокси " + (i + 1), endpoint: "test.invalid:" + (8000 + i),
+        id: i + 1, revision: i + 7, name: "Прокси " + (i + 1), endpoint: "test.invalid:" + (8000 + i),
         health: "ok", checked_at: 1699999900, last_at: 1699999900,
-        reason: "five_failures", last: "blocked", failures: 5, per_minute: 0,
-        average_ms: 340, check_ms: null, failed: 5, total: 25, ok: 20, busy: false,
+        reason: "five_failures", last: "blocked", failures: 5, per_minute: 3,
+        average_ms: 340, samples: 20, check_ms: null, failed: 5, total: 27, ok: 20, interrupted: 2, busy: false,
       })),
       capacity: 20, pending: 0,
       dispatcher: {
@@ -41,18 +44,30 @@ async function run() {
       if (p === "/api/integrations/health") return send({ warnings: [] });
       if (p === "/api/me/notifications") return send({ preferences: {} });
       if (p === "/api/tasks" || p === "/api/notifications") return send({ items: [], total: 0, unread: 0 });
-      if (p === "/api/admin/proxies" && req.method() === "GET") return send(data);
+      if (p === "/api/admin/proxies" && req.method() === "GET") {
+        if (scenario === "late") await refreshResponse;
+        return send(data);
+      }
       const check = /^\/api\/admin\/proxies\/(\d+)\/check$/.exec(p);
       if (check) {
         const id = Number(check[1]);
         checked.push(id);
         peak = Math.max(peak, ++active);
-        await new Promise(resolve => setTimeout(resolve, 12));
-        --active;
         const row = data.proxies[id - 1];
         assert.equal(req.method(), "POST");
         assert.equal(req.headers()["x-csrf-token"], "mock");
         assert.deepEqual(req.postDataJSON(), { revision: row.revision });
+        if (scenario === "parallel" && id === 1) {
+          // The first response arrives last and still has the old values for the other rows.
+          const snapshot = structuredClone(data);
+          Object.assign(snapshot.proxies[0], { health: "blocked", checked_at: ++timestamp, last_at: timestamp });
+          await firstResponse;
+          --active;
+          Object.assign(row, snapshot.proxies[0]);
+          return send(snapshot);
+        }
+        await new Promise(resolve => setTimeout(resolve, 12));
+        --active;
         if (scenario === "limited" && id === 2)
           return route.fulfill({ status: 409, json: { detail: "Прокси занят" } });
         if (scenario === "limited" && id === 3) {
@@ -68,6 +83,15 @@ async function run() {
       }
       if (p.startsWith("/api/admin/proxies/")) {
         actions.push([p, req.method(), req.headers()["x-csrf-token"], req.postDataJSON()]);
+        const reset = /^\/api\/admin\/proxies\/(\d+)\/reset-counters$/.exec(p);
+        if (reset) {
+          const row = data.proxies[Number(reset[1]) - 1];
+          Object.assign(row, {
+            revision: row.revision + 1,
+            total: 0, ok: 0, failed: 0, interrupted: 0, failures: 0, per_minute: 0, average_ms: null, samples: 0,
+          });
+          return send(data);
+        }
         Object.assign(data.dispatcher, { paused: false, reason: "", paused_at: null });
         return send(data);
       }
@@ -93,6 +117,54 @@ async function run() {
     assert.deepEqual(actions, [["/api/admin/proxies/resume", "POST", "mock", { paused_at: 1700000000.25, confirmed: true }]]);
     assert.equal(await button("Проверить все").isEnabled(), true);
     assert.equal(await page.getByLabel("Ротация Прокси 1", { exact: true }).isChecked(), false);
+
+    const row = id => page.getByRole("row").filter({ has: page.getByText("Прокси " + id, { exact: true }) });
+    const check = id => row(id).getByRole("button", { name: "Проверить", exact: true });
+    const reset = id => row(id).getByText("Сбросить счетчики", { exact: true });
+    assert.equal(await page.getByText("Сбросить счетчики", { exact: true }).count(), 20);
+    scenario = "parallel";
+    await Promise.all([page.waitForRequest("**/proxies/1/check"), check(1).click()]);
+    assert.equal(await row(1).getByText("Проверяем…").isDisabled(), true);
+    assert.equal(await reset(1).isDisabled(), true);
+    assert.equal(await button("Проверить все").isDisabled(), true);
+    assert.equal(await row(2).getByRole("switch").isEnabled(), true);
+    assert.equal(await button("Изменить Прокси 2").isEnabled(), true);
+    assert.equal(await button("Удалить Прокси 2").isEnabled(), true);
+    assert.equal(await check(2).isEnabled(), true);
+    await check(2).click();
+    await row(2).getByText("Тайм-аут", { exact: true }).waitFor();
+    await check(2).click({ trial: true });
+    assert.equal(await row(1).getByText("Проверяем…").isDisabled(), true);
+    assert.deepEqual(checked, [1, 2]);
+    assert.equal(peak, 2);
+
+    page.once("dialog", dialog => dialog.dismiss());
+    await reset(3).click();
+    assert.equal(actions.length, 1);
+    await row(3).getByText("Прервано 2").waitFor();
+    page.once("dialog", dialog => dialog.accept());
+    await reset(3).click();
+    await row(3).getByText("Успех 0 · Ошибки 0").waitFor();
+    assert.deepEqual(actions[1], ["/api/admin/proxies/3/reset-counters", "POST", "mock", { revision: 9 }]);
+    assert.equal(actions.length, 2);
+    // A fresh GET must not mask a stale check overwriting either completed operation.
+    scenario = "late";
+    releaseFirst();
+    await check(1).waitFor();
+    await row(1).getByText("Доступ ограничен", { exact: true }).waitFor();
+    await row(2).getByText("Тайм-аут", { exact: true }).waitFor();
+    for (const text of ["0 всего", "Успех 0 · Ошибки 0", "0 за минуту", "Ошибок подряд 0", "5 ошибок подряд"])
+      await row(3).getByText(text).waitFor();
+    assert.equal(await row(3).getByText(/Прервано/).count(), 0);
+    assert.equal(await row(3).getByRole("switch").isChecked(), false);
+    await row(3).getByTitle("По последним 0 попыткам").getByText("—", { exact: true }).waitFor();
+    await row(4).getByText("Успех 20 · Ошибки 5").waitFor();
+    await row(4).getByText("Прервано 2").waitFor();
+    releaseRefresh();
+    checked.length = 0;
+    peak = 0;
+    scenario = "full";
+
     Object.assign(data.dispatcher, { paused: true, reason: "rate", paused_at: 1700000010, retry_at: 1700000400 });
     await button("Обновить").click();
     await monitor.getByText(/Следующая попытка/).waitFor();
@@ -114,7 +186,7 @@ async function run() {
     await page.getByText("Прокси 20 · Успешно 18 · Отказы MOBIS 1 · Ошибки 1 · Пропущено 0").waitFor();
     assert.deepEqual(checked, Array.from({ length: 20 }, (_, i) => i + 1));
     assert.equal(peak, 1);
-    assert.equal(actions.length, 1);
+    assert.equal(actions.length, 2);
     assert.equal(await page.getByLabel("Ротация Прокси 1", { exact: true }).isChecked(), false);
     assert.equal(await monitor.evaluate(node => node.scrollWidth <= node.clientWidth), true);
     await monitor.getByText(/Рабочие запросы и автопроверки MOBIS приостановлены/).waitFor();
@@ -130,9 +202,9 @@ async function run() {
     assert.deepEqual(checked, [1, 2, 3]);
     assert.equal(await button("Проверить все").isDisabled(), true);
     assert.equal(await button("Проверить").first().isDisabled(), true);
-    assert.equal(actions.length, 1);
+    assert.equal(actions.length, 2);
     assert.deepEqual(errors, []);
-    console.log("MOBIS monitoring, pause and confirmed recovery passed");
+    console.log("MOBIS monitoring, individual checks, counter reset, pause and confirmed recovery passed");
   } finally {
     await browser.close();
   }

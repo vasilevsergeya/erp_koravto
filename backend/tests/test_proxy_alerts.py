@@ -97,6 +97,23 @@ def test_proxy_progress_is_admin_only_and_excludes_customer_data(monkeypatch, pr
     }
 
 
+def test_reset_proxy_counters_requires_admin_and_revision(monkeypatch, proxy_api):
+    client, user = proxy_api
+    pool = AsyncMock(return_value={"proxies": []})
+    monkeypatch.setattr(proxies, "call_pool", pool)
+    path = "/api/admin/proxies/7/reset-counters"
+    user.role = "manager"
+    assert client.post(path, json={"revision": 3}).status_code == 403
+    user.role = "admin"
+    for bad in [{}, {"revision": 0}, {"revision": True}]:
+        assert client.post(path, json=bad).status_code == 422
+    pool.assert_not_awaited()
+    assert client.post(path, json={"revision": 3}).json() == {"proxies": []}
+    pool.assert_awaited_once_with("reset-counters", id=7, revision=3)
+    pool.side_effect = HTTPException(409, "Прокси занят.")
+    assert client.post(path, json={"revision": 3}).status_code == 409
+
+
 def test_source_resume_needs_admin_and_confirmed_timestamp(monkeypatch, proxy_api):
     client, user = proxy_api
     pool = AsyncMock(return_value={})
