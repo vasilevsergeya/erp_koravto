@@ -45,6 +45,7 @@ def requested_numbers(parts: list[str], messages: list[dict]) -> list[str]:
 MOBIS_TERMINAL_ERRORS = {
     "Mobis access restricted": "mobis_blocked",
     "No available proxies": "mobis_no_proxies",
+    "Assigned proxy unavailable": "mobis_proxy_unavailable",
     "Five failed attempts for this lookup": "mobis_attempts_exhausted",
 }
 SUPPLIER_ATTEMPTS = 6

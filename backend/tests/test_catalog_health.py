@@ -101,6 +101,7 @@ def test_172_terminal_details_match_mobis_service():
 @pytest.mark.parametrize("detail,code", [
     ("Mobis access restricted", "mobis_blocked"),
     ("No available proxies", "mobis_no_proxies"),
+    ("Assigned proxy unavailable", "mobis_proxy_unavailable"),
     ("Five failed attempts for this lookup", "mobis_attempts_exhausted"),
     ("Mobis request deadline exceeded; availability is unknown", "http_503"),
     ("Mobis collection failed after 5 attempt(s) (TimeoutError); availability is unknown", "http_503"),
@@ -116,4 +117,8 @@ def test_172_mobis_503_retries_and_health(monkeypatch, source, detail, code):
     assert read.await_count == (SUPPLIER_ATTEMPTS if code == "http_503" else 1)
     assert result == {"state": "error", "error_code": code}
     failure = monitor.failure({"mobis": {source: result}})
-    assert monitor.update({}, failure, "t0")["last_error_code"] == source + "_" + code
+    state = monitor.update({}, failure, "t0")
+    assert state["last_error_code"] == source + "_" + code
+    if code == "mobis_proxy_unavailable":
+        assert state["last_error_label"] == "Назначенный прокси MOBIS недоступен"
+        assert "last_error_label" not in monitor.update(state, "catalog_unavailable", "t1")

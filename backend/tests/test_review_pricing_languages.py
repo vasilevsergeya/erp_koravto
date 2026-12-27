@@ -122,6 +122,7 @@ def test_same_price_across_entry_points(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "pricing_expression", lambda db: expr)
     # Exercise the actual catalog rebuild logic with the same purchase and markup.
     builder = Path(__file__).resolve().parents[2] / "deploy/scripts/build_nomenclature.py"
+    monkeypatch.syspath_prepend(str(builder.parent))
     spec = importlib.util.spec_from_file_location("build_nomenclature", builder)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

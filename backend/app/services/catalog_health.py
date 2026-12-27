@@ -30,6 +30,10 @@ def update(state, code, timestamp, *, probe=False):
         state["probe_at"] = timestamp
     if code:
         state.update(last_error_at=timestamp, last_error_code=code)
+        if code in {"price_mobis_proxy_unavailable", "stores_mobis_proxy_unavailable"}:
+            state["last_error_label"] = "Назначенный прокси MOBIS недоступен"
+        else:
+            state.pop("last_error_label", None)
         if code == "catalog_unavailable":
             state["readable"] = False
         if not probe:
@@ -71,6 +75,9 @@ def record(codes, *, probe=False):
                     )
                 if user:
                     state["incident"] = uid()
+                    detail = state["last_error_code"]
+                    if state.get("last_error_label"):
+                        detail = f"{state['last_error_label']} ({detail})"
                     db.add(
                         Notification(
                             user_id=user.id,
@@ -78,7 +85,7 @@ def record(codes, *, probe=False):
                             dedupe_key="catalog:" + state["incident"],
                             payload={
                                 "title": "Каталог запчастей",
-                                "text": state["warning"] + " " + state["last_error_code"],
+                                "text": state["warning"] + " " + detail,
                             },
                         )
                     )
