@@ -251,6 +251,7 @@ class Task(Base):
     client_id: Mapped[str] = mapped_column(String(36), unique=True)
     board_id: Mapped[str] = mapped_column(ForeignKey("boards.id"), index=True)
     status_id: Mapped[str] = mapped_column(String(36), index=True)
+    kanban_rank: Mapped[int] = mapped_column(BigInteger, Identity())
     type_id: Mapped[str] = mapped_column(ForeignKey("task_types.id"))
     title: Mapped[str] = mapped_column(String(250))
     description: Mapped[str] = mapped_column(Text, default="")

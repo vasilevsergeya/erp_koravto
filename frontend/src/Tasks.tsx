@@ -25,7 +25,9 @@ import {
   Textarea,
   TextInput,
 } from "@mantine/core";
-import { Bell, GripVertical, Pencil, Plus, Settings2 } from "lucide-react";
+import {
+  Bell, ChevronDown, ChevronUp, GripVertical, Pencil, Plus, Settings2,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api, type Conversation, type User } from "./api";
 import { taskLabel } from "./task-i18n";
@@ -1305,6 +1307,39 @@ function AssignmentReport({
 
 const taskDragType = "application/x-koravto-task";
 
+type Insertion = { anchor_id: string; placement: "before" | "after" };
+
+// Leave the source node in place throughout the native drag. Only paint a line
+// at the destination so the card midpoints remain stable under the pointer.
+function insertionAt(
+  event: React.DragEvent<HTMLElement>,
+  taskId: string,
+): Insertion | null {
+  const cards = Array.from(
+    event.currentTarget.querySelectorAll<HTMLElement>(".task-card[data-task-id]"),
+  );
+  const source = cards.findIndex((card) => card.dataset.taskId === taskId);
+  if (source < 0) return null;
+  let gap = cards.findIndex((card) => {
+    const rect = card.getBoundingClientRect();
+    return event.clientY < rect.top + rect.height / 2;
+  });
+  if (gap === -1) gap = cards.length;
+  if (gap < source)
+    return { anchor_id: cards[gap].dataset.taskId!, placement: "before" };
+  if (gap > source + 1)
+    return { anchor_id: cards[gap - 1].dataset.taskId!, placement: "after" };
+  return null;
+}
+
+function placedCards(column: Task[], task: Task, insert: Insertion) {
+  const other = column.filter((card) => card.id !== task.id);
+  const anchor = other.findIndex((card) => card.id === insert.anchor_id);
+  if (anchor < 0 || other.length === column.length) return column;
+  other.splice(anchor + Number(insert.placement === "after"), 0, task);
+  return other;
+}
+
 function taskDragImage(event: React.DragEvent<HTMLElement>) {
   const card = event.currentTarget;
   const rect = card.getBoundingClientRect();
@@ -1399,16 +1434,27 @@ function TaskViews({
   const [error, setError] = useState("");
   const [settings, setSettings] = useState<BoardAction | null>(null);
   const [drag, setDrag] = useState<{ task: Task; height: number } | null>(null);
-  const [dropColumn, setDropColumn] = useState<string | null>(null);
-  const [moving, setMoving] = useState<{ task: Task; status: string } | null>(
-    null,
-  );
+  const [drop, setDrop] = useState<{
+    status: string;
+    insert: Insertion | null;
+  } | null>(null);
+  const [moving, setMoving] = useState<{
+    task: Task;
+    status: string;
+    insert?: Insertion;
+  } | null>(null);
   const busy = !!moving;
   const board = filters.board_id || "";
+  const kanban = mode === "kanban";
+  const sort = kanban ? filters.kanban_sort || "manual" : filters.sort || "updated";
+  const manual = sort === "manual";
   const params = new URLSearchParams({
     ...Object.fromEntries(
-      Object.entries({ ...filters, q: search }).filter(([, v]) => v),
+      Object.entries({ ...filters, q: search }).filter(
+        ([key, value]) => key !== "kanban_sort" && value,
+      ),
     ),
+    sort,
     offset: String(page * 100),
   });
   const tasks = useQuery({
@@ -1425,16 +1471,25 @@ function TaskViews({
     });
     setPage(0);
   };
-  async function move(task: Task, status: string) {
-    if (busy || task.status_id === status) return;
+  async function move(task: Task, status: string, insert?: Insertion) {
+    if (busy || (task.status_id === status && !insert)) return;
     setError("");
-    setMoving({ task, status });
+    setMoving({ task, status, insert });
     try {
-      await api("/api/tasks/" + task.id, "PATCH", {
-        version: task.version,
-        status_id: status,
-      });
-      await refresh(query);
+      if (insert) {
+        await api("/api/tasks/" + task.id + "/reorder", "POST", {
+          board_id: task.board_id,
+          status_id: task.status_id,
+          ...insert,
+        });
+        await query.invalidateQueries({ queryKey: ["tasks"] });
+      } else {
+        await api("/api/tasks/" + task.id, "PATCH", {
+          version: task.version,
+          status_id: status,
+        });
+        await refresh(query);
+      }
     } catch (e) {
       setError(errorText(e));
       void query.invalidateQueries({ queryKey: ["tasks"] });
@@ -1594,12 +1649,12 @@ function TaskViews({
             />
             <Select
               aria-label={t("sort")}
-              data={["updated", "due", "created", "number"].map((value) => ({
-                value,
-                label: t(value),
-              }))}
-              value={filters.sort || "updated"}
-              onChange={(v) => change("sort", v)}
+              data={[
+                ...(kanban ? ["manual"] : []),
+                "updated", "due", "created", "number",
+              ].map((value) => ({ value, label: t(value) }))}
+              value={sort}
+              onChange={(v) => change(kanban ? "kanban_sort" : "sort", v)}
             />
             <Button
               variant="subtle"
@@ -1618,6 +1673,7 @@ function TaskViews({
               {t("export")}
             </Button>
           </div>
+          {kanban && !manual && <p className="muted">{t("manualHint")}</p>}
           {save.error && (
             <Alert color="red">
               {errorText(save.error)}{" "}
@@ -1663,7 +1719,7 @@ function TaskViews({
                     const target =
                       drag &&
                       drag.task.board_id === kanbanBoard.id &&
-                      dropColumn === status.id &&
+                      drop?.status === status.id &&
                       status.id !== drag.task.status_id;
                     const arrival = target
                       ? drag.task
@@ -1680,18 +1736,19 @@ function TaskViews({
                           ? moving.status
                           : x.status_id) === status.id,
                     );
-                    // A status change updates the timestamp. Other sort modes keep the task's list position.
-                    const cards = !arrival
-                      ? column
-                      : (filters.sort || "updated") === "updated"
-                        ? [
-                            arrival,
-                            ...column.filter((x) => x.id !== arrival.id),
-                          ]
+                    const reorderable = manual && !kanbanBoard.archived;
+                    let cards = column;
+                    if (arrival && moving?.insert) {
+                      cards = placedCards(column, arrival, moving.insert);
+                    } else if (arrival) {
+                      // Entering another column assigns a new rank and timestamp.
+                      cards = manual || sort === "updated"
+                        ? [arrival, ...column.filter((x) => x.id !== arrival.id)]
                         : items.filter(
-                            (x) =>
-                              x.id === arrival.id || x.status_id === status.id,
+                            (x) => x.id === arrival.id || x.status_id === status.id,
                           );
+                    }
+                    const marker = drop?.status === status.id ? drop.insert : null;
                     return (
                       <section
                         className={
@@ -1703,12 +1760,21 @@ function TaskViews({
                             !drag ||
                             busy ||
                             drag.task.board_id !== kanbanBoard.id ||
-                            drag.task.status_id === status.id
+                            (drag.task.status_id === status.id && !reorderable)
                           )
                             return;
                           e.preventDefault();
                           e.dataTransfer.dropEffect = "move";
-                          setDropColumn(status.id);
+                          const insert = drag.task.status_id === status.id
+                            ? insertionAt(e, drag.task.id)
+                            : null;
+                          setDrop((old) =>
+                            old?.status === status.id &&
+                            old.insert?.anchor_id === insert?.anchor_id &&
+                            old.insert?.placement === insert?.placement
+                              ? old
+                              : { status: status.id, insert },
+                          );
                         }}
                         onDragLeave={(e) => {
                           if (
@@ -1716,8 +1782,8 @@ function TaskViews({
                             e.currentTarget.contains(e.relatedTarget)
                           )
                             return;
-                          setDropColumn((current) =>
-                            current === status.id ? null : current,
+                          setDrop((current) =>
+                            current?.status === status.id ? null : current,
                           );
                         }}
                         onDrop={(e) => {
@@ -1730,8 +1796,13 @@ function TaskViews({
                             return;
                           e.preventDefault();
                           setDrag(null);
-                          setDropColumn(null);
-                          void move(drag.task, status.id);
+                          setDrop(null);
+                          if (drag.task.status_id === status.id) {
+                            const insert = reorderable && insertionAt(e, drag.task.id);
+                            if (insert) void move(drag.task, status.id, insert);
+                          } else {
+                            void move(drag.task, status.id);
+                          }
                         }}
                       >
                         <h3>
@@ -1757,7 +1828,7 @@ function TaskViews({
                             </ActionIcon>
                           )}
                         </h3>
-                        {cards.map((task) =>
+                        {cards.map((task, index) =>
                           target && task.id === drag.task.id ? (
                             <div
                               className="task-drop-slot"
@@ -1768,8 +1839,12 @@ function TaskViews({
                           ) : (
                             <article
                               key={task.id}
+                              data-task-id={task.id}
                               className={
                                 "task-card" +
+                                (marker?.anchor_id === task.id
+                                  ? " insert-" + marker.placement
+                                  : "") +
                                 (task.overdue ? " overdue" : "") +
                                 (drag?.task.id === task.id
                                   ? " is-dragging"
@@ -1786,19 +1861,46 @@ function TaskViews({
                                 }
                                 e.dataTransfer.effectAllowed = "move";
                                 e.dataTransfer.setData(taskDragType, task.id);
-                                setDropColumn(null);
+                                setDrop(null);
                                 setDrag({ task, height: taskDragImage(e) });
                               }}
                               onDragEnd={() => {
                                 setDrag(null);
-                                setDropColumn(null);
+                                setDrop(null);
                               }}
                             >
-                              <GripVertical
-                                className="task-grip"
-                                size={16}
-                                aria-hidden="true"
-                              />
+                              {reorderable && cards.length > 1 ? (
+                                <div className="task-rank-actions">
+                                  {([-1, 1] as const).map((step) => {
+                                    const neighbor = cards[index + step];
+                                    const label = t(step < 0 ? "moveUp" : "moveDown");
+                                    const Icon = step < 0 ? ChevronUp : ChevronDown;
+                                    return (
+                                      <button
+                                        type="button"
+                                        key={step}
+                                        disabled={busy || !neighbor}
+                                        aria-label={label + " · " + task.code}
+                                        title={label}
+                                        onClick={() =>
+                                          void move(task, status.id, {
+                                            anchor_id: neighbor.id,
+                                            placement: step < 0 ? "before" : "after",
+                                          })
+                                        }
+                                      >
+                                        <Icon size={16} aria-hidden="true" />
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              ) : (
+                                <GripVertical
+                                  className="task-grip"
+                                  size={16}
+                                  aria-hidden="true"
+                                />
+                              )}
                               <button onClick={() => openTask(task.code)}>
                                 <small>
                                   {task.code} · {task.type_name}

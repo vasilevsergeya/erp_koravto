@@ -116,6 +116,53 @@
   opacity: 1;
 }
 .task-card > button > small { padding-right: 16px; }
+.task-rank-actions {
+  position: absolute;
+  display: flex;
+  top: 5px;
+  right: 6px;
+  gap: 2px;
+}
+.task-rank-actions + button > small {
+  padding-right: 56px;
+  min-height: 21px;
+}
+.task-rank-actions button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  color: #536e62;
+}
+.task-rank-actions button:disabled {
+  cursor: default;
+  opacity: 0.25;
+}
+.task-rank-actions button:enabled:is(:hover, :focus-visible) {
+  background: #e5eff8;
+  color: #245c9e;
+}
+.task-card.insert-before::before,
+.task-card.insert-after::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: #3673bf;
+  border-radius: 3px;
+}
+.task-card.insert-before::before { top: -8px; }
+.task-card.insert-after::after { bottom: -8px; }
+@media (pointer: coarse) {
+  .task-rank-actions button { width: 34px; height: 34px; }
+  .task-rank-actions + button > small { padding-right: 72px; min-height: 26px; }
+}
 .task-card.is-dragging {
   opacity: 0.35;
 }

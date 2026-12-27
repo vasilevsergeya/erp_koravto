@@ -12,6 +12,7 @@ from app.core.db import SessionLocal
 from app.core.security import token_hash
 from app.models import Customer, now, uid
 from app.shop.accounts import customer_for, signed_in
+from app.api.nomenclature import canonical_type
 from app.shop.catalog import part
 from app.shop.inventory import lock_stock, require_available
 from app.shop.models import Entry, Order, Quote, Stock
@@ -42,7 +43,7 @@ def provider(path, data=None):
 def quote(db, body):
     cart = {}
     for line in body.items:
-        k = line.number.upper(), line.kind
+        k = line.number.upper(), canonical_type(line.kind)
         cart[k] = cart.get(k, 0) + line.qty
     if sum(cart.values()) > 100:
         raise HTTPException(422, "A shipment can contain up to 100 units")

@@ -7,7 +7,7 @@ import { api } from "./api";
 import "./nomenclature.css";
 
 type Part = {
-  stock_mode: string; stock_available: boolean; stock_qty: number | null;
+  stock_mode: string; stock_available: boolean | null; stock_qty: number | null;
   part_number: string; nomenclature_type: string; english_name: string | null; korean_name: string | null;
   price_krw: number | null; extra_markup_krw: number; sale_price_usd: number | null; hs_code: string | null;
   net_weight_kg: number | null; length_cm: number | null; width_cm: number | null;
@@ -19,7 +19,9 @@ type Page = { items: Part[]; next: string | null; next_type: string | null };
 const labels = {
   ru: {
     compatibleNumbers: "Совместимые каталожные номера из 1С", noCompatibleNumbers: "В 1С не указаны совместимые номера.",
-    unit: "шт.",
+    unit: "шт.", media: "Фото и схемы", photo: "Фото детали", scheme: "Схема", position: "поз.",
+    mediaError: "Не удалось открыть изображение из S3.", supply: "Что поставляется взамен",
+    replaces: "Какие артикулы заменяет", option: "Комплектация", from: "С даты", until: "По дату",
     fields: ["Артикул", "Тип", "Наименование EN", "Наименование KO", "Закупочная цена, ₩", "Доп. наценка, ₩", "Цена, USD", "HS-код", "Вес, кг", "Размеры Д × Ш × В, см", "Совместимых моделей", "Год новейшей модели", "Остаток"],
     search: "Поиск по артикулу", placeholder: "Артикул целиком или первые символы",
     empty: "Артикулы не найдены", loading: "Загрузка…", error: "Не удалось загрузить каталог",
@@ -30,7 +32,9 @@ const labels = {
   },
   en: {
     compatibleNumbers: "Compatible part numbers from 1C", noCompatibleNumbers: "No compatible part numbers listed in 1C.",
-    unit: "pcs.",
+    unit: "pcs.", media: "Photos and diagrams", photo: "Part photo", scheme: "Diagram", position: "pos.",
+    mediaError: "Could not load the image from S3.", supply: "Supplied in place of this part",
+    replaces: "Original numbers replaced by this part", option: "Option", from: "Valid from", until: "Valid until",
     fields: ["Part number", "Type", "English name", "Korean name", "Purchase price, ₩", "Extra markup, ₩", "Price, USD", "HS code", "Weight, kg", "L × W × H, cm", "Compatible models", "Latest model year", "Stock"],
     search: "Search by part number", placeholder: "Full part number or first characters",
     empty: "No matching parts", loading: "Loading…", error: "Could not load the catalog",
@@ -65,7 +69,7 @@ function cells(p: Part, locale: string, cube: string) {
   const size = dims.every(v => v == null) ? "—" : dims.map(v => num(v)).join(" × ");
   return [p.part_number, p.nomenclature_type, p.english_name || "—", p.korean_name || "—", num(p.price_krw), num(p.extra_markup_krw), num(p.sale_price_usd, 2),
     p.hs_code || "—", num(p.net_weight_kg), p.cube_volume_cm3 == null ? size : `${size} (${cube})`,
-    num(p.model_count), p.newest_year ?? "—", p.stock_mode === "quantity" ? num(p.stock_qty, 0) : (locale.startsWith("ru") ? (p.stock_available ? "Есть" : "Нет") : (p.stock_available ? "In stock" : "Out of stock"))];
+    num(p.model_count), p.newest_year ?? "—", p.stock_mode === "unknown" ? "—" : p.stock_mode === "quantity" ? num(p.stock_qty, 0) : (locale.startsWith("ru") ? (p.stock_available ? "Есть" : "Нет") : (p.stock_available ? "In stock" : "Out of stock"))];
 }
 
 function ErrorState({ retry }: { retry: () => void }) {
@@ -109,19 +113,78 @@ export function CatalogModels() {
   </section>;
 }
 
-function PartCard({ part, close }: { part: PartKey; close: () => void }) {
+type Replacement = {
+  number: string; model_code: string; model_name: string; has_card: number;
+  option_code: string; valid_from: string; valid_until: string; epc_group: string; position: string;
+};
+type Media = { id: number; kind: "photo" | "scheme"; model_code: string; position: string };
+type Detail = { article: Part; models: CardModel[]; compatible_numbers?: string[]; replacements?: Replacement[]; replaces?: Replacement[]; media?: Media[] };
+
+function EpcGallery({ media, number }: { media: Media[]; number: string }) {
+  const { copy } = useLabels();
+  const [index, setIndex] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const image = media[index];
+  if (!image) return null;
+  const caption = image.kind === "photo" ? copy.photo : `${copy.scheme} · ${image.model_code} · ${copy.position} ${image.position}`;
+  function move(delta: number) {
+    setFailed(false);
+    setIndex(value => (value + delta + media.length) % media.length);
+  }
+  return <section className="nom-gallery" aria-label={copy.media}>
+    <div className="nom-image">
+      {failed ? <div role="status">{copy.mediaError} <Button size="xs" variant="subtle" onClick={() => {
+        setFailed(false);
+        setAttempt(n => n + 1);
+      }}>{copy.retry}</Button></div> :
+        <img key={image.id} src={`/api/nomenclature/media/${image.id}?v=${attempt}`} alt={`${number} · ${caption}`}
+          referrerPolicy="no-referrer" onError={() => setFailed(true)} />}
+    </div>
+    <div className="nom-gallery-controls">
+      <Button variant="default" size="xs" aria-label={copy.prev} disabled={media.length < 2}
+        onClick={() => move(-1)}><ChevronLeft size={16} /></Button>
+      <span aria-live="polite">{caption} · {index + 1} / {media.length}</span>
+      <Button variant="default" size="xs" aria-label={copy.next} disabled={media.length < 2}
+        onClick={() => move(1)}><ChevronRight size={16} /></Button>
+    </div>
+  </section>;
+}
+
+function ReplacementTable({ title, rows, open }: { title: string; rows: Replacement[]; open: (number: string) => void }) {
+  const { copy } = useLabels();
+  if (!rows.length) return null;
+  const date = (s: string) => /^\d{8}$/.test(s) ? [s.slice(0,4),s.slice(4,6),s.slice(6)].join("-") : s || "—";
+  return <section className="nom-replacements">
+    <h3 className="nom-models-heading">{title}</h3>
+    <div className="nom-scroll"><table className="nom-table">
+      <thead><tr>{[copy.fields[0],copy.modelEn,copy.option,copy.from,copy.until].map(s => <th key={s}>{s}</th>)}</tr></thead>
+      <tbody>{rows.map(r => <tr key={JSON.stringify(r)}>
+        <td>{r.has_card ? <button className="nom-part-link" onClick={() => open(r.number)}>
+          {r.number}</button> : r.number}</td><td>{r.model_name} ({r.model_code})</td>
+        <td>{r.option_code || "—"}</td><td>{date(r.valid_from)}</td><td>{date(r.valid_until)}</td>
+      </tr>)}</tbody>
+    </table></div>
+  </section>;
+}
+
+function PartCard({ part, close, open }: { part: PartKey; close: () => void; open: (key: PartKey) => void }) {
   const { copy, locale } = useLabels();
   const { part_number: number, nomenclature_type } = part;
   const detail = useQuery({
     queryKey: ["nomenclature", "article", number, nomenclature_type],
-    queryFn: () => api<{ article: Part; models: CardModel[]; compatible_numbers?: string[] }>("/api/nomenclature/article?" + new URLSearchParams({ number, nomenclature_type })),
+    queryFn: () => api<Detail>("/api/nomenclature/article?" + new URLSearchParams({ number, nomenclature_type })),
   });
   const result = detail.data;
+  const openRelated = (number: string) => open({part_number: number, nomenclature_type: result?.article.nomenclature_type ?? nomenclature_type});
   return <Modal opened onClose={close} title={<strong className="nom-number">{number}</strong>}
     closeButtonProps={{ "aria-label": copy.close }} size="xl" centered>
     {detail.isPending ? <Loader aria-label={copy.loading} /> : detail.isError ? <ErrorState retry={() => detail.refetch()} /> : result && <>
+      {result.media && <EpcGallery media={result.media} number={number} />}
       <dl className="nom-facts">{cells(result.article, locale, copy.cube).slice(1).map((value, i) =>
         <div key={i}><dt>{copy.fields[i + 1]}</dt><dd>{value}</dd></div>)}</dl>
+      <ReplacementTable rows={result.replacements ?? []} title={copy.supply} open={openRelated} />
+      <ReplacementTable rows={result.replaces ?? []} title={copy.replaces} open={openRelated} />
       {result.compatible_numbers && <section>
         <h3 className="nom-models-heading">{copy.compatibleNumbers}</h3>
         {result.compatible_numbers.length > 0
@@ -168,7 +231,24 @@ export function Nomenclature() {
   const { copy } = useLabels();
   const [input, setInput] = useState("");
   const [query, setQuery] = useState("");
-  const [part, setPart] = useState<PartKey | null>(null);
+  const [part, setPart] = useState<PartKey | null>(() => {
+    const params = new URLSearchParams(location.search);
+    const number = params.get("number");
+    const kind = params.get("type");
+    return number && kind ? { part_number: number, nomenclature_type: kind } : null;
+  });
+  function selectPart(key: PartKey | null) {
+    const url = new URL(location.href);
+    if (key) {
+      url.searchParams.set("number",key.part_number);
+      url.searchParams.set("type",key.nomenclature_type);
+    } else {
+      url.searchParams.delete("number");
+      url.searchParams.delete("type");
+    }
+    history.replaceState(history.state,"",url);
+    setPart(key);
+  }
   useEffect(() => {
     const timeout = window.setTimeout(() => setQuery(input.trim().toUpperCase()), 220);
     return () => window.clearTimeout(timeout);
@@ -176,7 +256,7 @@ export function Nomenclature() {
   return <section className="surface nom-section">
     <div className="nom-search"><TextInput type="search" label={copy.search} placeholder={copy.placeholder}
       leftSection={<Search size={16} />} maxLength={100} value={input} onChange={e => setInput(e.currentTarget.value)} /></div>
-    <PartsTable key={query} query={query} open={setPart} />
-    {part && <PartCard part={part} close={() => setPart(null)} />}
+    <PartsTable key={query} query={query} open={selectPart} />
+    {part && <PartCard key={JSON.stringify(part)} part={part} open={selectPart} close={() => selectPart(null)} />}
   </section>;
 }

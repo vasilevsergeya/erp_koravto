@@ -4,7 +4,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from fastapi import HTTPException
 
 
-from app.api.nomenclature import connection
+from app.api.nomenclature import canonical_type, connection, stored_type
 from app.shop.inventory import states, stock_values
 
 COLUMNS = """part_number AS number, nomenclature_type AS kind, english_name AS name,
@@ -26,11 +26,12 @@ def cents(value):
 
 
 def decorate(db, rows):
-    keys = [(r["number"], r["kind"]) for r in rows]
+    keys = [(r["number"], canonical_type(r["kind"])) for r in rows]
     stock = states(db, keys)
     result = []
     for row in rows:
         item = dict(row)
+        item["kind"] = canonical_type(item["kind"])
         s = stock.get((item["number"], item["kind"]))
         item["price"] = cents(item["price"])
         item.update(
@@ -51,6 +52,8 @@ def columns(connection):
 def search(db, query, after, kind, limit=30):
     prefix = query.strip().upper().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
     with closing(connection()) as catalog:
+        catalog.execute("BEGIN")
+        kind = stored_type(catalog, kind)
         rows = catalog.execute(
             f"""SELECT {columns(catalog)} FROM articles WHERE part_number LIKE ? ESCAPE '!'
             AND (part_number,nomenclature_type) > (?,?) ORDER BY part_number,nomenclature_type LIMIT ?""",
@@ -61,6 +64,8 @@ def search(db, query, after, kind, limit=30):
 
 def part(db, number, kind, *, models=False):
     with closing(connection()) as catalog:
+        catalog.execute("BEGIN")
+        kind = stored_type(catalog, kind)
         row = catalog.execute(
             f"SELECT {columns(catalog)} FROM articles WHERE part_number=? AND nomenclature_type=?",
             (number, kind),

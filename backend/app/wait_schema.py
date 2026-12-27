@@ -4,7 +4,7 @@ from sqlalchemy import text
 
 from app.core.db import engine
 
-EXPECTED_REVISION = "0034_task_description"
+EXPECTED_REVISION = "0035_task_kanban_order"
 
 
 def wait_schema():

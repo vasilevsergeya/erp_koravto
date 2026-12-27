@@ -365,7 +365,8 @@ class StockInput(Input):
 @admin.get("/stock")
 def read_stock(db: DB, number: str, kind: str, user=Depends(admin_user)):
     item = catalog.part(db, number, kind)
-    row = states(db, [(item["number"], kind)]).get((item["number"], kind))
+    key = (item["number"], item["kind"])
+    row = states(db, [key]).get(key)
     return {**item, "version": row.version if row else 0}
 
 

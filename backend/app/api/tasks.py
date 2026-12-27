@@ -55,6 +55,7 @@ class TaskFilters(BaseModel):
     model_config = ConfigDict(extra="forbid")
     view: Literal["all", "open", "mine", "created", "overdue"] = "all"
     sort: Literal["updated", "due", "created", "number"] = "updated"
+    kanban_sort: Literal["manual", "updated", "due", "created", "number"] = "manual"
     board_id: str = Field("", max_length=36)
     status_id: str = Field("", max_length=36)
     type_id: str = Field("", max_length=36)
@@ -341,6 +342,8 @@ def apply_change(db, task, fields, actor, comment=""):
     if "due_at" in changes:
         notify(db, task, [task.assignee_id], actor, "task.due", "Изменён срок задачи")
     if "status_id" in changes or "board_id" in changes:
+        # A card entering a column starts at its top. Edits keep its position.
+        task.kanban_rank = text("DEFAULT")
         notify(
             db,
             task,
@@ -398,6 +401,51 @@ def patch_task(
     return describe(task, db)
 
 
+class TaskReorder(Input):
+    board_id: str = Field(min_length=1, max_length=36)
+    status_id: str = Field(min_length=1, max_length=36)
+    anchor_id: str = Field(min_length=1, max_length=36)
+    placement: Literal["before", "after"]
+
+
+@router.post("/tasks/{task_id}/reorder")
+def reorder_task(
+    task_id: str, body: TaskReorder, user=Depends(current_user), db: Session = Depends(get_db)
+):
+    # Creation, transitions and column edits take this same lock. Always use
+    # the complete column so filtered or paginated views cannot lose cards.
+    board = board_row(db, body.board_id, lock=True)
+    if board.archived:
+        raise HTTPException(400, "Доска в архиве")
+    state(board, body.status_id)
+    rows = db.execute(
+        select(Task.id, Task.kanban_rank)
+        .where(Task.board_id == board.id, Task.status_id == body.status_id)
+        .order_by(Task.kanban_rank.desc(), Task.id)
+    ).all()
+    ids = [row.id for row in rows]
+    if task_id == body.anchor_id:
+        raise HTTPException(422, "Выберите другую задачу для переноса")
+    if task_id not in ids or body.anchor_id not in ids:
+        raise HTTPException(409, "Состав колонки изменился. Повторите перенос")
+    ids.remove(task_id)
+    index = ids.index(body.anchor_id) + int(body.placement == "after")
+    ids.insert(index, task_id)
+
+    # Reuse the column's slots. Leave other columns, timestamps, optimistic
+    # versions and assignment/status notifications untouched.
+    changes = [
+        {"id": key, "kanban_rank": row.kanban_rank}
+        for key, row in zip(ids, rows, strict=True)
+        if key != row.id
+    ]
+    if changes:
+        db.execute(update(Task), changes)
+        db.commit()
+        publish_tasks()
+    return {"moved": bool(changes)}
+
+
 def filtered_tasks(
     q: str = Query("", max_length=200),
     board_id: str | None = None,
@@ -413,7 +461,7 @@ def filtered_tasks(
     created_to: datetime | None = None,
     due_from: datetime | None = None,
     due_to: datetime | None = None,
-    sort: Literal["updated", "due", "created", "number"] = "updated",
+    sort: Literal["manual", "updated", "due", "created", "number"] = "updated",
     related_me: bool = False,
     user=Depends(current_user),
 ):
@@ -484,6 +532,8 @@ def filtered_tasks(
             query = query.where(column >= lower)
         if upper:
             query = query.where(column < upper)
+    if sort == "manual":
+        return query.order_by(Task.kanban_rank.desc(), Task.id)
     return (
         query.order_by(Task.due_at.asc().nulls_last(), Task.id)
         if sort == "due"

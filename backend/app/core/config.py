@@ -13,6 +13,7 @@ class Config(BaseSettings):
     secret_key: str
     master_encryption_key: str
     files_backend: Literal["local", "s3"] = "local"
+    catalog_media_bucket: str = ""
     s3_bucket: str = ""
     s3_endpoint_url: str = ""
     s3_region: str = "us-east-2"
