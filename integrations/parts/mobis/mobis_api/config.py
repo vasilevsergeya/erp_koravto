@@ -22,7 +22,7 @@ class Settings:
     max_store_pages: int
     proxies: tuple[str, ...]
     request_deadline_seconds: float = 45.0
-    proxy_min_interval_seconds: float = 1.0
+    proxy_min_interval_seconds: float = 2.0
     proxy_cooldown_seconds: float = 2.0
     proxy_slow_seconds: float = 8.0
     session_ttl_seconds: float = 900.0
@@ -111,7 +111,6 @@ def load_settings(config_path: str | os.PathLike[str] | None = None) -> Settings
         max_store_pages=config.getint("mobis", "max_store_pages", fallback=100),
         proxies=proxies,
         request_deadline_seconds=max(1.0, config.getfloat("mobis", "request_deadline_seconds", fallback=45.0)),
-        proxy_min_interval_seconds=1.0,
         proxy_cooldown_seconds=max(0.0, config.getfloat("mobis", "proxy_cooldown_seconds", fallback=2.0)),
         proxy_slow_seconds=max(0.0, config.getfloat("mobis", "proxy_slow_seconds", fallback=8.0)),
         session_ttl_seconds=max(1.0, config.getfloat("mobis", "session_ttl_seconds", fallback=900.0)),

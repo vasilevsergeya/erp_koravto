@@ -25,6 +25,7 @@ from .config import SUPPORTED_PROXY_SCHEMES
 
 RECHECK = 1800
 CAPACITY = 20
+FAILURE_LIMIT = 3
 log = logging.getLogger(__name__)
 
 
@@ -158,7 +159,11 @@ class Registry(ProxyPool):
                 s.disabled = r["reason"]
                 if r.get("revision") is None:
                     raise ValueError("Invalid registry")
-                if not saved:
+                # Apply the new limit to active rows saved under the old policy.
+                if not s.disabled and r["failures"] >= FAILURE_LIMIT:
+                    self.disable(s, "three_failures")
+                    self.save(s)
+                elif not saved:
                     self.save(s)
         self.reindex()
 
@@ -182,7 +187,7 @@ class Registry(ProxyPool):
         r.update(
             since=now,
             revision=r["revision"] + 1,
-            retry_at=now + RECHECK if reason in ("five_failures", "slow") else None,
+            retry_at=now + RECHECK if reason in ("three_failures", "five_failures", "slow") else None,
         )
         if was_active:
             self.db.execute(
@@ -258,8 +263,8 @@ class Registry(ProxyPool):
                 if not s.disabled and code != "interrupted":
                     r["failures"] = 0 if code == "ok" else r["failures"] + 1
                     r["window"] = (r.get("window", []) + [ms])[-5:]
-                    if r["failures"] >= 5:
-                        self.disable(s, "five_failures")
+                    if r["failures"] >= FAILURE_LIMIT:
+                        self.disable(s, "three_failures")
                     elif sum(v >= 6000 for v in r["window"]) >= 3:
                         self.disable(s, "slow")
                 self.save(s)

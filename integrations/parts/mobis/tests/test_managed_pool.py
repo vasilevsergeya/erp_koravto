@@ -25,8 +25,6 @@ def settings():
         proxies=tuple(
             f"socks5h://user:writeonly@proxy.example:{8001 + i}" for i in range(20)
         ),
-        proxy_min_interval_seconds=1,
-        request_attempts=5,
     )
 
 
@@ -36,7 +34,7 @@ def managed(tmp_path, **changes):
     return c
 
 
-def test_limits_across_both_brands_and_back_to_back_lookups(tmp_path):
+def test_three_consecutive_failures_stop_both_brands_before_lookup_limit(tmp_path):
     async def run():
         c = managed(tmp_path, proxy_min_interval_seconds=0)
         seen = []
@@ -51,12 +49,13 @@ def test_limits_across_both_brands_and_back_to_back_lookups(tmp_path):
             with pytest.raises(MobisUnavailableError):
                 await method(number)
         answer = await stock(c, "877112K002")
-        assert seen == [proxy for proxy in c.settings.proxies[:3] for _ in range(5)]
+        assert c.settings.request_attempts == 5
+        assert seen == [proxy for proxy in c.settings.proxies[:3] for _ in range(3)]
         assert answer["kia"] is None and answer["hyundai"] is None
-        assert sum(d["attempts"] for d in answer["details"].values()) == 5
+        assert sum(d["attempts"] for d in answer["details"].values()) == 3
         assert not any(s.busy for s in c.pool.states)
-        assert [t["failures"] for t in c.pool.rows] == [5] * 3 + [0] * 17
-        assert [s.disabled for s in c.pool.states[:3]] == ["five_failures"] * 3
+        assert [t["failures"] for t in c.pool.rows] == [3] * 3 + [0] * 17
+        assert [s.disabled for s in c.pool.states[:3]] == ["three_failures"] * 3
         c.pool.shutdown()
 
     asyncio.run(run())
@@ -79,12 +78,16 @@ def test_pause_repeat_alert_restart_and_recovery(tmp_path):
         c = managed(tmp_path)
         pool = c.pool
         s = pool.states[0]
-        for n in range(5):
+        for _ in range(2):
+            await pool.release(s, 0.2, MobisClientError("error"))
+        await pool.release(s, 0.2, None)
+        assert pool.rows[0]["failures"] == 0
+        for n in range(3):
             s.busy = True
             await pool.release(s, 0.2, MobisClientError("error"))
-            if n < 4:
+            if n < 2:
                 assert not s.disabled
-        assert s.disabled == "five_failures"
+        assert s.disabled == "three_failures"
         assert 1795 < pool.rows[0]["retry_at"] - time.time() <= 1800
         async with pool.bind("877112K001") as route:
             assert (await pool.acquire(route)).index == 1
@@ -95,8 +98,9 @@ def test_pause_repeat_alert_restart_and_recovery(tmp_path):
         pool.shutdown()
         c = managed(tmp_path)
         pool = c.pool
-        assert pool.states[0].disabled == "five_failures"
+        assert pool.states[0].disabled == "three_failures"
         alert = pool.lease()
+        assert alert["reason"] == "three_failures"
         assert alert["proxy"] == 1 and pool.lease() is None
         assert "writeonly" not in repr(alert)
         pool.acknowledge(alert["id"])
@@ -111,6 +115,35 @@ def test_pause_repeat_alert_restart_and_recovery(tmp_path):
         pool.shutdown()
 
     asyncio.run(run())
+
+
+def test_upgrade_enforces_new_limit_once_and_preserves_old_disables(tmp_path):
+    pool = managed(tmp_path).pool
+    with pool.db:
+        for i, failures in enumerate((2, 3, 4, 5, 3)):
+            pool.rows[i]["failures"] = failures
+            if i == 3:
+                pool.disable(pool.states[i], "five_failures")
+            elif i == 4:
+                pool.disable(pool.states[i], "manual")
+            pool.save(pool.states[i])
+    old_retry = pool.rows[3]["retry_at"]
+    pool.shutdown()
+
+    for _ in range(2):
+        pool = managed(tmp_path).pool
+        try:
+            assert [s.disabled for s in pool.states[:5]] == [
+                "", "three_failures", "three_failures", "five_failures", "manual"
+            ]
+            assert pool.rows[0]["failures"] == 2
+            assert all(pool.rows[i]["revision"] == 2 for i in (1, 2))
+            assert all(pool.rows[i]["retry_at"] for i in (1, 2))
+            assert pool.rows[3]["retry_at"] == old_retry
+            assert pool.rows[4]["retry_at"] is None
+            assert pool.snapshot()["pending"] == 4
+        finally:
+            pool.shutdown()
 
 
 def test_slow_outcomes_and_interrupted_requests(tmp_path):
@@ -192,7 +225,8 @@ def test_request_spacing_including_warmup_and_other_methods(tmp_path):
         )
         for _ in range(2):
             await c._get_once("/search", {}, "/home", s.proxy)
-        assert len(t) == 3 and min(t[i + 1] - t[i] for i in range(2)) >= 0.99
+        assert c.settings.proxy_min_interval_seconds == 2
+        assert len(t) == 3 and min(t[i + 1] - t[i] for i in range(2)) >= 1.99
         await c.aclose()
         c.pool.shutdown()
 

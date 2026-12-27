@@ -22,6 +22,7 @@ router = APIRouter(
 SOCKET = "/run/mobis-admin/pool.sock"
 log = logging.getLogger("crm")
 REASONS = {
+    "three_failures": "3 ошибки подряд",
     "five_failures": "5 ошибок подряд",
     "slow": "3 ответа от 6 секунд среди последних 5",
     "manual": "выключен администратором",
@@ -107,7 +108,7 @@ def deliver(row, recipient):
     reason = REASONS[row["reason"]]
     next_step = (
         "Повторная проверка через 30 минут. После успешной проверки прокси вернётся в ротацию."
-        if row["reason"] in ("five_failures", "slow")
+        if row["reason"] in ("three_failures", "five_failures", "slow")
         else "Автовозврат отключён."
     )
     when = datetime.fromtimestamp(row["created"], timezone.utc).strftime(

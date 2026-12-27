@@ -56,9 +56,9 @@ def test_separate_price_stores_and_stock_calls_share_routes_and_wrap(tmp_path):
     asyncio.run(run())
 
 
-def test_full_second_after_response_including_redirect_and_warmup(tmp_path):
+def test_two_seconds_after_response_including_redirect_and_warmup(tmp_path):
     async def run():
-        client = managed(tmp_path, interval=1)
+        client = managed(tmp_path, interval=2)
         events = defaultdict(list)
 
         def transport_for(proxy):
@@ -88,7 +88,7 @@ def test_full_second_after_response_including_redirect_and_warmup(tmp_path):
                 calls = events[proxy]
                 assert len(calls) == 7
                 assert [n for _, _, n in calls if n] == [number] * 4
-                assert all(nxt[0] - prev[1] >= 0.99 for prev, nxt in zip(calls, calls[1:]))
+                assert all(nxt[0] - prev[1] >= 1.99 for prev, nxt in zip(calls, calls[1:]))
         finally:
             await client.aclose()
             client.pool.shutdown()
