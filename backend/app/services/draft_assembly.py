@@ -282,56 +282,13 @@ def requests_catalog(d, features):
     return d.price_request != "none" or bool(set(d.facts) & {"price", "supplier_availability"})
 
 
-def verified_order(snapshot, requested, manual=(), *, wording=""):
-    # Generic order numbers use the website namespace. Only an explicit label can select another.
-    labels = {
-        "number_1c": r"(?:1[cс]|onec)\s*(?:order|заказ|номер|number)?",
-        "sales_channel_number": r"(?:sales channel|канал[а]? продаж)\s*(?:order|номер|number)?",
-    }
-    typed = [
-        (field, n)
-        for field, label in labels.items()
-        for n in re.findall(label + r"\s*[#№:]?\s*([A-Z0-9-]*\d[A-Z0-9-]*)", wording, re.I)
-    ]
-    projects = set(re.findall(r"(?<!\w)(fuelparts|korean[.]parts)(?!\w)", wording.casefold()))
+def verified_order(snapshot, requested, manual=(), *, wording="", days=90):
+    from app.services.order_status import as_tracking, choose_order
 
-    if snapshot.get("error") or snapshot.get("stale"):
-        return {}, "onec_stale" if snapshot.get("stale") else "onec_unavailable"
-    if snapshot.get("status") == "multiple":
-        return {}, "ambiguous_order"
-    if snapshot.get("status") != "matched":
-        return {}, "missing_order"
-    references = set(typed)
-    typed_values = {number for _, number in typed}
-    references.update(("number", n) for n in requested if n not in typed_values)
-    if not references:
-        references.update(("number", n) for n in manual)
-    matches = [
-        o
-        for c in snapshot.get("clients", [])
-        for o in c.get("orders", [])
-        if any(o.get(field) == number for field, number in references)
-        and (not projects or str(o.get("project", "")).casefold() in projects)
-    ]
-    if len(matches) != 1:
-        return {}, "ambiguous_order" if matches else "missing_order"
-    order = matches[0]
-    matched_number = next(
-        number for field, number in [*typed, *sorted(references)] if order.get(field) == number
-    )
-    return (
-        (
-            {
-                "tracking": order["shipping_number"],
-                "order_no": matched_number,
-                "source": "1C",
-                "at": str(snapshot.get("checked_at")),
-            },
-            "",
-        )
-        if order.get("shipping_number")
-        else ({}, "missing_tracking")
-    )
+    order, number, reason, _ = choose_order(snapshot, requested, manual, wording=wording, days=days)
+    if reason:
+        return {}, reason
+    return as_tracking(order, number, snapshot)
 
 
 def select_reply(
@@ -617,9 +574,12 @@ def select_reply(
     if ("order_status" in d.facts or "tracking" in d.facts or "T19" in d.templates) and not any(
         k in selected for k in ("T14", "T21")
     ):
-        if not cfg.tracking_enabled or not tracking:
+        if tracking.get("status_code") and cfg.order_status_enabled:
+            selected.append(tracking["status_code"])
+        elif cfg.tracking_enabled and tracking.get("tracking"):
+            selected.append("T19")
+        else:
             return result("human", order_error or "tracking_disabled", [])
-        selected.append("T19")
     # An availability or price request without an identifier needs clarification
     # even if the classifier returned only catalog facts and no template ID.
     if (
@@ -695,6 +655,8 @@ def select_reply(
         "T43": {"shipping_cost"}, "T42": {"shipping_cost"},
         "T32": {"price", "supplier_availability"}, "T35": {"price", "supplier_availability"},
     }
+    if tracking.get("status_code"):
+        coverage[tracking["status_code"]] = {"order_status", "tracking"}
     for k in selected:
         missing.difference_update(coverage.get(k, ()))
     if exact_freight:
@@ -730,6 +692,9 @@ def catalog_list_text(header, items, phrases):
 
 
 def template_reply(card, answers, tracking, name):
+    if card["code"] == tracking.get("status_code"):
+        return render(tracking["key"], card["body"], {"order_no": tracking["order_no"]},
+                      tracking["groups"])
     if card["code"] == "T61":
         header, rows, phrases = catalog_list_layout(card["body"])
         kinds = {answer.kind for answer in answers}
