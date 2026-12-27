@@ -27,8 +27,8 @@ from tests.test_sales_script_v32 import decision, output
 
 
 @pytest.mark.parametrize("body,expected", [
-    (FORM, "T32"), (INTRO, "T32"), (USED, "T72"),
-    (FORM.upper().replace(" ", "   ").replace("\n", "\r\n"), "T32"),
+    (FORM, "T71"), (INTRO, "T71"), (USED, "T72"),
+    (FORM.upper().replace(" ", "   ").replace("\n", "\r\n"), "T71"),
     (USED.lower().replace(" ", "  "), "T72"),
 ], ids=["158", "159", "160", "158_spaces", "160_spaces"])
 def test_empty_forms_without_model(body, expected):

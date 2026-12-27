@@ -19,6 +19,7 @@ import "./v1-i18n";
 import { api } from "./api";
 import "./ai.css";
 import { SendLanguageMenu, languageName } from "./MessageTools";
+import { MarketSettings, marketError, type MarketConfig } from "./MarketSettings";
 
 const fail = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const intents: Record<string, string> = {
@@ -71,6 +72,9 @@ const reasons: Record<string, string> = {
   stock_unconfirmed: "Наличие у поставщика не подтверждено",
   part_not_found: "Каталог не нашёл деталь по этому номеру",
   mixed_catalog_results: "Детали в запросе требуют разных ответов поставщиков",
+  unit_supply_check: "Двигатель или коробка SsangYong, Renault, GM: проверьте, можем ли поставить",
+  unit_wholesale: "Двигатель или коробка: оптовый или контейнерный запрос",
+  unit_mixed: "В запросе двигатель или коробка и другие детали",
   tracking_disabled: "Показ трек-номера по данным 1С выключен",
   missing_order: "Принадлежность заказа клиенту не подтверждена",
   missing_tracking: "У подтверждённого заказа нет трек-номера",
@@ -541,7 +545,7 @@ export function DraftPanel({
 }
 
 type Mode = "off" | "draft" | "auto";
-type Config = {
+type Config = MarketConfig & {
   enabled: boolean;
   model: string;
   classifier: string;
@@ -617,6 +621,7 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
   });
   const change = <K extends keyof Config>(key: K, value: Config[K]) =>
     set((x) => ({ ...x, [key]: value }));
+  const marketIssue = marketError(c);
   async function save() {
     setBusy("save");
     setFeedback("");
@@ -823,6 +828,7 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
         <NumberInput label="Срок годности проверки каталога, часы" value={c.catalog_ttl_hours} min={1} max={720} onChange={v=>change("catalog_ttl_hours",Number(v))}/>
         <TagsInput label="Запрещённые фразы и обещания" value={c.forbidden} onChange={v=>change("forbidden",v)}/>
       </details>
+      <MarketSettings config={c} change={change} />
       <details>
         <summary>Тарифы моделей для учёта расходов</summary>
         <p className="muted">
@@ -854,10 +860,11 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
         )}
       </details>
       {feedback && <Alert>{feedback}</Alert>}
+      {marketIssue && <Alert color="red" title="Рынки и агрегаты">{marketIssue}</Alert>}
       <div className="ai-actions">
         <Button
           loading={busy === "save"}
-          disabled={!!busy}
+          disabled={!!busy || !!marketIssue}
           onClick={() => void save()}
         >
           Сохранить правила AI

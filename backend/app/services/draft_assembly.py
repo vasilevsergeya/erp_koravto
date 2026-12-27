@@ -105,6 +105,11 @@ def features(block, quote=""):
 
 class Decision(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    part_kinds: list[str] = Field(default_factory=list)
+    drive: str = ""
+    wholesale: bool = False
+    unit_brand: str = ""
+    mixed_unit: bool = False
     topics: int = Field(ge=0, le=30)
     templates: list[str]
     rules: list[str]
@@ -152,15 +157,34 @@ def schema_for(cards, rules):
         else:
             node["maxItems"] = 0
     schema["properties"]["price_request"]["enum"] = ["none", "price", "price_and_stock"]
+    schema["properties"]["drive"]["enum"] = ["", "RHD", "LHD"]
+    schema["properties"]["unit_brand"]["enum"] = ["", "mobis", "ssangyong", "renault", "gm"]
+    schema["properties"]["part_kinds"]["items"]["enum"] = [
+        "unit", "dashboard", "headlights", "steering", "switches", "mirrors",
+        "interior", "wipers", "subframe", "other",
+    ]
     return schema
 
 
 INSTRUCTIONS = """Classify the current customer block, not previous completed questions. Return the schema only.
+In ANY language, part_kinds describes ONLY components requested by name in the current block.
+Do not infer a kind from a part number. Use unit only for complete engines, short blocks,
+complete gearboxes/transaxles (including CVT/DCT) and EV reduction drives, never their parts.
+Use dashboard for a complete dash/crash pad, steering for rack/column/shaft, switches for
+steering column switches, mirrors for outside mirrors (including glass or housing), interior
+for crash pad components, floor console, glove box housing, front door trim, driver window
+controls or pedal assembly, wipers for front linkage, arms or motor assembly, subframe
+only for the front subframe. Other parts use other. Use [] for none. Do not copy previous topics.
+Set drive only for explicit vehicle statements by the customer, never from a country or an inquiry
+about which side a part fits. Set wholesale for bulk, FCL, container or wholesale requests.
+unit_brand maps Hyundai/Kia to mobis, KGM to ssangyong, Renault Samsung to renault,
+Chevrolet/Daewoo to gm. Leave it empty if unspecified. mixed_unit means the request ALSO
+includes other components or an independent question beyond supply, price or availability.
 For website forms, features.wording contains the customer input without the fixed introduction and
 labels. Only this input counts for greeting_only, courtesy_only and language. Blank fields are not
 requests. A part number by itself asks for price and supplier availability. A VIN alone is not a
 request for order status or a blank form. Use the same meanings in every language. greeting_only means a greeting alone, never thanks.
-For a greeting alone choose T71. For empty website inquiry forms choose T32. Set courtesy_only only
+For a greeting alone choose T71. For empty crdi.online forms choose T71. For empty korean.parts forms choose T72. Set courtesy_only only
 for a brief pure acknowledgement, thanks or farewell. Never suppress questions, greetings or payment.
 Set payment_reported for a customer saying payment is done (T70, including receipts). For payment
 plus a question, include T70 and every other applicable reply. An invoice request, payment link or
@@ -476,7 +500,7 @@ def select_reply(
         )
 
     if f.get("empty_site") and not f.get("attachment"):
-        code = "T72" if f["empty_site"] == "used" else "T32"
+        code = "T72" if f["empty_site"] == "used" else "T71"
         return result("template", ids=[code]) if code in cards else result("human", "card_unavailable", [])
     if answers and 56 in banned:
         banned.remove(56)

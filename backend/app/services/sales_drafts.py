@@ -3,6 +3,7 @@
 import configparser
 import json
 import re
+import sqlite3
 from datetime import timedelta
 
 import httpx
@@ -24,7 +25,10 @@ from app.services.draft_assembly import (
     template_reply,
     verified_order,
 )
+from app.services.market_country import market_customer
+from app.services.market_rules import identify, part_catalog, recent_sent, unit_reply, warn
 from app.services.onec_customers import customer_snapshot
+from app.template_data.market_replies import market_cards
 from app.services.parts_pricing import SaleFormula
 from app.services.reply_templates import has_unfilled
 from app.services.reply_text import paragraphs, salute, strip_greetings
@@ -171,7 +175,23 @@ def collect(db, conversation, cfg):
     for r in revisions:
         if r.snapshot["active"] and r.snapshot["mode"] in ("fact", "base"):
             cards[r.snapshot["code"]] = {**r.snapshot, "version": r.version}
+    orders = customer_snapshot(conversation, db)
+    keyed = market_cards(db)
+    # Rule-bound cards are applied by the server, not by the model.
+    for card in keyed.values():
+        cards.pop(card["code"], None)
+    history = [m.body for m in recent if m.direction == "in" and m.id not in current_ids]
+    try:
+        private_catalog = part_catalog(fact["parts"])
+    except (OSError, sqlite3.Error):
+        private_catalog = None
     return {
+        "market_cards": keyed,
+        "market_customer": market_customer(
+            conversation, customer, history + [m.body for m in rows], cfg, snapshot=orders,
+        ),
+        "market_sent": recent_sent(db, conversation.id) if cfg.market_enabled else {},
+        "part_catalog": private_catalog,
         "block": block,
         "has_order": bool(customer and customer.order_count) or any(
             item.get("orders") for item in (conversation.onec_clients or [])),
@@ -189,7 +209,7 @@ def collect(db, conversation, cfg):
         "client_language": client_language(customer),
         "cards": cards,
         "scripts": scripts,
-        "orders": customer_snapshot(conversation, db),
+        "orders": orders,
         "manual": list(
             set(conversation.order_numbers + (customer.order_numbers if customer else []))
         ),
@@ -251,8 +271,10 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
         "template_titles": {},
     }
 
+    warnings, drive = {}, ""
+
     def finish(kind, reason="", body="", **extra):
-        return {
+        reply = {
             "kind": kind,
             "reason": reason,
             "text": body,
@@ -260,6 +282,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
             "language": "en",
             **extra,
         }
+        return warn(reply, ctx, cfg, f, warnings, drive)
 
     if not general:
         return finish("human", "script_not_approved")
@@ -292,6 +315,11 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
     if classification is None:
         return finish("human", "invalid_classification")
     d = classification
+    if ctx.get("part_catalog", {}) is None:
+        return finish("human", "catalog_incomplete")
+    # Ignore model-selected rule-only templates, including stale classifications.
+    bound = {c["code"] for c in ctx.get("market_cards", {}).values()}
+    d.templates = [code for code in d.templates if code not in bound]
     quotes = []
     answers = []
     if requests_catalog(d, f) and not (set(d.prohibitions) - {56} or d.delay_complaint):
@@ -315,6 +343,9 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
         verified = {q["number"] for q in quotes}
         f["parts"] = [n for n in f["parts"] if n not in f["unconfirmed_parts"] or n in verified]
         f["only_parts"] = bool(f["parts"] and f["only_parts"])
+    unit_reason, units, warnings, drive = identify(cfg, ctx, f, d, quotes)
+    if unit_reason is not None:
+        return unit_reply(ctx, cfg, unit_reason, units, base, finish)
     tracking, order_error = ({}, "missing_order")
     if set(d.facts) & {"tracking", "order_status"} or d.delay_complaint or "T19" in d.templates:
         tracking, order_error = verified_order(
@@ -422,6 +453,9 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
         "slots": list(slots),
         "language": ctx["client_language"],
     }
+    # Attach approved notices verbatim to an English original before regular translation.
+    if warnings:
+        payload["language"] = "en"
     if quotes:
         # Keep each verified number and its price adjacent, independent of model word order.
         schema = {
@@ -432,7 +466,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
             "required": ["introduction", "availability", "confirm"],
             "additionalProperties": False,
         }
-        if ctx["client_language"] == "en":
+        if payload["language"] == "en":
             schema["properties"]["introduction"]["enum"] = [
                 "Thank you for your inquiry.",
                 "Here are the requested unit prices.",
@@ -529,11 +563,11 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
         return finish("human", "invalid_generated_reply")
     for k, v in slots.items():
         raw = raw.replace("[" + k + "]", v)
-    salutation = salute(ctx["client_language"],ctx["name"])
+    salutation = salute(payload["language"], ctx["name"])
     return finish(
         "generate",
         body=salutation + "\n\n" + raw.strip(),
-        language=ctx["client_language"],
+        language=payload["language"],
         client_language=ctx["client_language"],
         **manager,
     )
