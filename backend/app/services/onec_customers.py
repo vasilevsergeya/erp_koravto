@@ -128,6 +128,12 @@ async def _refresh_customer(conversation_id: str, *, force: bool = False):
                 return customer_snapshot(c, db)
             if not force and c.onec_next_at and c.onec_next_at > now():
                 return customer_snapshot(c, db)
+        if c.chat_type == "whatsapp":
+            from app.services.onec_dialog_links import ConversationOneCLink, refresh_dialog_link
+
+            link = db.get(ConversationOneCLink, c.id)
+            if link is not None:
+                return await refresh_dialog_link(db, c, link, values, fingerprint)
         # Phone/config changes must never leave the previous customer's data visible.
         if not valid:
             c.onec_clients, c.onec_checked_at = [], None

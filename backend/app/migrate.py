@@ -8,6 +8,7 @@ from app.ems.schema import enable_production
 from app.fedex.model import FedexDocument
 from app.services.delivery import ShipmentStatus
 from app.services.delivery_history import ShipmentStatusChange, seed_history
+from app.services.onec_dialog_links import ConversationOneCLink
 from app.services.paypal_journal import PayPalDay
 
 
@@ -25,6 +26,7 @@ def main():
             for table in (
                 FedexDocument.__table__, ShipmentStatus.__table__,
                 ShipmentStatusChange.__table__, PayPalDay.__table__,
+                ConversationOneCLink.__table__,
             ):
                 assert isinstance(table, Table)
                 table.create(connection, checkfirst=True)
