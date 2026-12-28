@@ -2,6 +2,7 @@ import asyncio
 from collections import Counter
 from dataclasses import replace
 import tempfile
+import time
 from pathlib import Path
 import unittest
 
@@ -69,23 +70,25 @@ class StorePagesTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(client.active)
         self.assertFalse(any(s.busy for s in client.pool.states))
 
-    async def test_all_pages_requested_in_order_on_one_proxy(self):
+    async def test_all_pages_in_order_on_successive_free_proxies(self):
         c = RecordingClient()
         result = await c.get_brand_stores('877112K000', 'KIA')
         self.assertEqual([s.name for s in result], [f'K-{p}' for p in range(1, 11)])
         self.assertEqual([p for p, _, _ in c.seen], list(range(1, 11)))
-        self.assertEqual({proxy for _, _, proxy in c.seen}, {c.settings.proxies[0]})
+        self.assertEqual([proxy for _, _, proxy in c.seen], list(c.settings.proxies))
         self.assertEqual(c.peak, 1)
         self.assertEqual([p for p, _ in c.finished], list(range(1, 11)))
         self.assert_released(c)
 
-    async def test_both_brands_share_the_same_proxy_for_all_pages(self):
+    async def test_both_brands_share_primary_and_serialize_continuations(self):
         c = RecordingClient()
         result = await c.get_stores('877112K000')
         for brand, code in [('HYUNDAI', 'H'), ('KIA', 'K')]:
             self.assertEqual([s.name for s in result[brand]], [f'{code}-{p}' for p in range(1, 11)])
             self.assertEqual(c.peak_by_brand[code], 1)
-        self.assertEqual({proxy for _, _, proxy in c.seen}, {c.settings.proxies[0]})
+        self.assertEqual([p for page, _, p in c.seen if page == 1], [c.settings.proxies[0]] * 2)
+        self.assertEqual([p for page, _, p in c.seen if page > 1],
+                         list(c.settings.proxies[1:] + c.settings.proxies[:9]))
         self.assertEqual(c.peak, 1)
         self.assert_released(c)
 
@@ -93,8 +96,10 @@ class StorePagesTests(unittest.IsolatedAsyncioTestCase):
         c = RecordingClient(settings(proxies=tuple(f'http://p{i}:80' for i in range(4))), last=5)
         results = await asyncio.gather(*(c.get_stores(f'877112K00{i}') for i in range(3)))
         self.assertEqual(c.peak, 3)
-        self.assertEqual(Counter(proxy for _, _, proxy in c.seen),
-                         {proxy: 10 for proxy in c.settings.proxies[:3]})
+        self.assertEqual(Counter(proxy for page, _, proxy in c.seen if page == 1),
+                         {proxy: 2 for proxy in c.settings.proxies[:3]})
+        self.assertEqual(len(c.seen), 30)
+        self.assertEqual({proxy for _, _, proxy in c.seen}, set(c.settings.proxies))
         self.assertTrue(all(len(r[b]) == 5 for r in results for b in r))
         self.assert_released(c)
 
@@ -111,7 +116,7 @@ class StorePagesTests(unittest.IsolatedAsyncioTestCase):
         proxies = [proxy for page, _, proxy in c.seen if page == 3]
         self.assertEqual(len(proxies), 2)
         self.assertEqual(proxies[0], proxies[1])
-        self.assertEqual({proxy for _, _, proxy in c.seen}, {c.settings.proxies[0]})
+        self.assertEqual(proxies[0], c.settings.proxies[2])
         self.assert_released(c)
 
     async def test_page_failure_stops_requests_and_never_returns_partial_list(self):
@@ -167,7 +172,74 @@ class StorePagesTests(unittest.IsolatedAsyncioTestCase):
         c = RecordingClient(config, last=5)
         self.assertEqual(len(await c.get_brand_stores('877112K000', 'KIA')), 5)
         self.assertEqual(c.peak, 1)
-        self.assertEqual({proxy for _, _, proxy in c.seen}, {c.settings.proxies[0]})
+        self.assertEqual([p for _, _, p in c.seen], list(c.settings.proxies[:5]))
+
+    async def test_pause_between_responses_and_starts_across_slots(self):
+        times = []
+        class Timed(RecordingClient):
+            async def response(self, page, brand, proxy):
+                start = time.monotonic()
+                result = await super().response(page, brand, proxy)
+                times.append((start, time.monotonic()))
+                return result
+        c = Timed(settings(proxy_min_interval_seconds=0.05), last=3)
+        await c.get_stores('877112K000')
+        self.assertEqual(len(times), 6)
+        self.assertEqual(c.peak, 1)
+        self.assertTrue(all(b[0] - a[1] >= 0.049 for a, b in zip(times, times[1:])))
+        self.assertEqual(len({proxy for _, _, proxy in c.seen}), 5)
+        self.assert_released(c)
+
+    async def test_skips_busy_disabled_denied_and_cooling_slots_without_changing_primary(self):
+        c = RecordingClient(last=2)
+        states = c.pool.states
+        states[1].busy = True
+        states[2].disabled = "manual"
+        states[3].denied_until = time.monotonic() + 60
+        states[4].available_at = time.monotonic() + 60
+        try:
+            await c.get_stores("877112K000", "KIA")
+            self.assertEqual([p for _, _, p in c.seen], [states[0].proxy, states[5].proxy])
+            self.assertTrue(states[1].busy)
+            async with c.pool.bind("87711-2k000") as route:
+                self.assertIs(route.state, states[0])
+        finally:
+            states[1].busy = False
+        self.assert_released(c)
+
+    async def test_waits_for_available_slot_and_respects_single_proxy(self):
+        starts = []
+
+        class Cooling(RecordingClient):
+            async def response(self, page, brand, proxy):
+                if page == 1:
+                    self.pool.states[0].available_at = time.monotonic() + 0.06
+                else:
+                    starts.append(time.monotonic() - self.pool.states[0].available_at)
+                return html(page, brand, self.last)
+
+        c = Cooling(settings(proxies=settings().proxies[:1]), last=2)
+        await c.get_stores("877112K000", "KIA")
+        self.assertEqual([p for _, _, p in c.seen], [c.settings.proxies[0]] * 2)
+        self.assertGreaterEqual(starts[0], 0)
+        self.assert_released(c)
+
+    async def test_waiting_page_wakes_if_queued_primary_is_cancelled(self):
+        c = RecordingClient(settings(proxies=settings().proxies[:1]), last=2)
+        pool = c.pool
+        async with pool.bind('A') as a, pool.bind('B') as b:
+            a.state.available_at = time.monotonic() + 0.1
+            queued = asyncio.create_task(pool.acquire(a))
+            await asyncio.sleep(0)
+            self.assertTrue(a.state.queue.locked())
+            page = asyncio.create_task(pool.page_target(b))
+            await asyncio.sleep(0)
+            queued.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await queued
+            target = await asyncio.wait_for(page, 1)
+            self.assertIs(target.state, a.state)
+        self.assert_released(c)
 
     async def test_caller_cancellation_releases_all_proxies(self):
         started = asyncio.Event()

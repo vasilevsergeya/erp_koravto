@@ -96,6 +96,19 @@ class PartRoute:
     generation: int
     expires_at: float
     users: int = 0
+    gate: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    ready_at: float = 0.0
+    last_index: int | None = None
+    denied: bool = False
+
+    def check(self, now: float) -> None:
+        state = self.state
+        if self.denied or state.disabled == "blocked":
+            raise MobisUnavailableError("Mobis request denied", retryable=False)
+        if state.disabled or state.generation != self.generation:
+            raise MobisUnavailableError("Assigned proxy unavailable")
+        if state.denied_until > now:
+            raise MobisUnavailableError("Mobis access restricted")
 
 
 class ProxyPool:
@@ -137,20 +150,37 @@ class ProxyPool:
             yield route
         finally:
             route.users -= 1
-            if not route.state.disabled and route.generation == route.state.generation:
+            if not route.denied and not route.state.disabled and route.generation == route.state.generation:
                 route.expires_at = time.monotonic() + self.settings.session_ttl_seconds
+
+    async def page_target(self, route: PartRoute) -> PartRoute:
+        """Pick once per continuation, leaving the part's primary binding intact."""
+        last = route.last_index if route.last_index is not None else route.state.index
+        async with self.condition:
+            while True:
+                now = time.monotonic()
+                route.check(now)
+                wake_at = None
+                for offset in range(1, len(self.states) + 1):
+                    state = self.states[(last + offset) % len(self.states)]
+                    if state.disabled or state.busy or state.queue.locked():
+                        continue
+                    ready = max(state.available_at, state.denied_until)
+                    if ready <= now:
+                        return PartRoute(state, state.generation, route.expires_at)
+                    wake_at = min(wake_at, ready) if wake_at is not None else ready
+                try:
+                    async with asyncio.timeout(None if wake_at is None else wake_at - now):
+                        await self.condition.wait()
+                except TimeoutError:
+                    pass
 
     async def acquire(self, route: PartRoute) -> ProxyState:
         state = route.state
         async with state.queue, self.condition:
             while True:
                 now = time.monotonic()
-                if state.disabled == "blocked":
-                    raise MobisUnavailableError("Mobis request denied", retryable=False)
-                if state.disabled or state.generation != route.generation:
-                    raise MobisUnavailableError("Assigned proxy unavailable")
-                if state.denied_until > now:
-                    raise MobisUnavailableError("Mobis access restricted")
+                route.check(now)
                 if not state.busy and state.available_at <= now:
                     state.busy = True
                     return state
@@ -160,6 +190,10 @@ class ProxyPool:
                         await self.condition.wait()
                 except TimeoutError:
                     pass
+                except asyncio.CancelledError:
+                    # A queued primary can be the only thing holding up a page.
+                    self.condition.notify_all()
+                    raise
 
     def _finish(self, state: ProxyState, error: BaseException | None) -> None:
         now = time.monotonic()
@@ -331,13 +365,25 @@ class MobisClient:
             async with (
                 asyncio.timeout(self.settings.request_deadline_seconds),
                 self.pool.bind(str(number)) as route,
+                route.gate,
             ):
+                # Both brands, price and stock share this gate. Keep the pause
+                # after a response even if the next page uses a different slot.
+                route.check(time.monotonic())
+                delay = route.ready_at - time.monotonic()
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                continuation = "ptno" in params and int(params["pageIndex"]) > 1
+                target = route
                 for attempt in range(1, self._attempt_count() + 1):
                     if self.dispatcher.paused:
                         raise MobisUnavailableError("Mobis access restricted")
+                    route.check(time.monotonic())
                     await budget.reserve()
                     try:
-                        state = await self.pool.acquire(route)
+                        if continuation and attempt == 1:
+                            target = await self.pool.page_target(route)
+                        state = await self.pool.acquire(target)
                     except BaseException:
                         budget.finish(False)
                         raise
@@ -358,6 +404,11 @@ class MobisClient:
                         raise
                     except (MobisSourceError, MobisClientError) as exc:
                         error = last_error = exc
+                        if self.dispatcher.individual_denial(exc):
+                            # Do not let a queued brand, price or later page
+                            # replay a refused lookup on the primary proxy.
+                            route.denied = True
+                            route.expires_at = time.monotonic() + self.settings.session_ttl_seconds
                         self.dispatcher.observe(state.index, exc)
                         if isinstance(exc, Paused):
                             raise MobisUnavailableError("Mobis access restricted") from None
@@ -373,6 +424,8 @@ class MobisClient:
                         if isinstance(exc, MobisBlockedError) or self.dispatcher.paused:
                             raise MobisUnavailableError("Mobis access restricted") from None
                     finally:
+                        route.last_index = state.index
+                        route.ready_at = time.monotonic() + self.settings.proxy_min_interval_seconds
                         budget.finish(error is not None and not isinstance(error, asyncio.CancelledError))
                         if error is None:
                             self.dispatcher.observe(state.index, None)
