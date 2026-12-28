@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException
 from pydantic import ValidationError
 
+from fedex_etd import apply_invoice_images
+
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -309,11 +311,15 @@ def fedex_ship(data: dict):
     origin = shipping._base_url(cfg)
     if origin.rstrip("/") != "https://apis.fedex.com":
         return {"rejected": "PRODUCTION.NOT.CONFIGURED"}
+    shipment = data["shipment"]
+    try:
+        apply_invoice_images(shipment, cfg)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {"rejected": "ETD.IMAGE.CONFIGURATION"}
     try:
         token = shipping._token(cfg)
     except Exception:
         return {"rejected": "OAUTH.UNAVAILABLE"}
-    shipment = data["shipment"]
     shipment["pickupType"] = cfg["pickup_type"]
     account = {"value": cfg["account_number"]}
     payload = {
