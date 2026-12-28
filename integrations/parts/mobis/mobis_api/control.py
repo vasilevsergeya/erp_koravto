@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import events
+from .history import History
 from .client import MobisUnavailableError, lookup_budget
 from .inventory import parse_inventory, normalize_part_number, UpstreamError
 from .parser import MobisInvalidResponseError, validate_source_status
@@ -67,8 +69,9 @@ async def stock(client, number):
         )
         return result
 
-    async with lookup_budget():
-        kia, hyundai = await asyncio.gather(lookup("K"), lookup("H"))
+    with events.lookup("stock", "stock"):
+        async with lookup_budget():
+            kia, hyundai = await asyncio.gather(lookup("K"), lookup("H"))
     count = sum(x["status"] == "ok" for x in (kia, hyundai))
     return dict(
         part_number=number,
@@ -130,6 +133,8 @@ async def dispatch(pool, data, stock_only):
         if op == "status":
             return stock_snapshot(pool)
         raise ValueError()
+    if op == "history":
+        return await pool.client.history.query(**{k: v for k, v in data.items() if k != "op"})
     if op == "lease":
         return pool.lease()
     if op == "ack":
@@ -151,6 +156,8 @@ async def control(client, directory):
         return
     root = Path(directory)
     pool = client.pool = Registry(client, root / "registry.sqlite3")
+    history = client.history = client.cache.history = History(root / "history.sqlite3")
+    await history.start()
 
     async def serve(reader, writer, stock_only):
         try:
@@ -197,4 +204,6 @@ async def control(client, directory):
             await srv.wait_closed()
         recovery.cancel()
         await asyncio.gather(recovery, return_exceptions=True)
+        client.history = client.cache.history = None
+        await history.close()
         pool.shutdown()

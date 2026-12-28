@@ -12,6 +12,7 @@ from typing import Awaitable, Callable, TypeVar
 
 import httpx
 
+from . import events
 from .cache import LookupCache
 from .config import Settings
 from .dispatcher import Dispatcher, Paused, retry_seconds
@@ -81,6 +82,7 @@ class ProxyState:
     available_at: float = 0.0
     failures: int = 0
     completed: int = 0
+    warming: bool = False
     last_http: float = 0.0
     queue_seconds: float = 0.0
     disabled: str = ""
@@ -231,6 +233,7 @@ class MobisClient:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.pool = ProxyPool(settings)
+        self.history = None
         self.cache = LookupCache()
         self.dispatcher = Dispatcher(settings.global_interval_seconds)
         self._states_by_proxy = {s.proxy: s for s in self.pool.states}
@@ -252,12 +255,14 @@ class MobisClient:
                 state.queue_seconds += time.monotonic() - queued
             state.last_http = time.monotonic()
             state.available_at = state.last_http + self.settings.proxy_min_interval_seconds
+            events.begin_http(state.index, state.warming)
 
         async def after_response(response):
             # Include response time even for redirects and the warmup page.
             state = self._states_by_proxy[proxy]
             try:
                 await response.aread()
+                events.received(response)
             finally:
                 self.dispatcher.leave(state.index)
             state.last_http = time.monotonic()
@@ -304,10 +309,15 @@ class MobisClient:
         try:
             warmed_at = state.warmed.get(referer_path)
             if warmed_at is None or time.monotonic() - warmed_at >= self.settings.session_ttl_seconds:
-                warmup = await client.get(referer_path, headers=headers)
+                state.warming = True
+                try:
+                    warmup = await client.get(referer_path, headers=headers)
+                finally:
+                    state.warming = False
                 warmup.raise_for_status()
                 self._respect_deadline(warmup)
                 validate_source_status(warmup.text)
+                events.warmup_complete()
                 state.warmed[referer_path] = time.monotonic()
             response = await client.get(path, params=params, headers=headers)
             response.raise_for_status()
@@ -356,6 +366,10 @@ class MobisClient:
     async def _collect_with_retry(
         self, path: str, params: dict[str, str | int], referer_path: str, parser: Callable[[str], T], tried=None,
     ) -> T:
+        with events.page(self.history, params) as event:
+            return await self._collect_page(path, params, referer_path, parser, tried, event)
+
+    async def _collect_page(self, path, params, referer_path, parser, tried, event):
         budget = _budget.get() or FailureBudget()
         last_error: Exception | None = None
         if self.dispatcher.paused:
@@ -376,6 +390,7 @@ class MobisClient:
                 continuation = "ptno" in params and int(params["pageIndex"]) > 1
                 target = route
                 for attempt in range(1, self._attempt_count() + 1):
+                    event.attempt, event.waiting = attempt, True
                     if self.dispatcher.paused:
                         raise MobisUnavailableError("Mobis access restricted")
                     route.check(time.monotonic())
@@ -398,12 +413,13 @@ class MobisClient:
                         html = await self._get_once(path, params, referer_path, state.proxy)
                         # Parsers only return empty for a validated no-data response.
                         # Maintenance, expired sessions, rate limits and malformed HTML raise.
-                        return parser(html)
+                        return event.done(parser(html))
                     except asyncio.CancelledError as exc:
                         error = exc
                         raise
                     except (MobisSourceError, MobisClientError) as exc:
                         error = last_error = exc
+                        event.flush(exc)
                         if self.dispatcher.individual_denial(exc):
                             # Do not let a queued brand, price or later page
                             # replay a refused lookup on the primary proxy.

@@ -130,3 +130,49 @@ def test_source_resume_needs_admin_and_confirmed_timestamp(monkeypatch, proxy_ap
     pool.assert_awaited_once_with("resume", **body)
     pool.side_effect = HTTPException(409, "Состояние изменилось")
     assert client.post(path, json=body).status_code == 409
+
+
+def test_mobis_history_admin_filters_and_no_private_fields(monkeypatch, proxy_api):
+    client, user = proxy_api
+    item = dict(
+        id=700, request_id="abcdef1234567890", started_at=1700000000.1, finished_at=1700000000.4,
+        duration_ms=300, source="bulk", part_number="AB123456", brand="KIA", operation="availability",
+        page=1, attempt=1, proxy_id=7, phase="request", http_status=200, result="blocked",
+        reason="black_y",
+    )
+    pool = AsyncMock(return_value={
+        "items": [dict(item, endpoint="private", username="private", body="private")],
+        "next_before": 700, "dropped": 0, "proxies": ["private"],
+    })
+    monkeypatch.setattr(proxies, "call_pool", pool)
+    path = "/api/admin/proxies/history"
+    user.role = "manager"
+    assert client.get(path).status_code == 403
+    pool.assert_not_awaited()
+    user.role = "admin"
+    for bad in [
+        dict(proxy_id=21), dict(proxy_id=0), dict(limit=101), dict(limit=0), dict(before=-1),
+        dict(before=2**64), dict(source="unrecognized"), dict(result="invalid"), dict(phase="x"),
+        dict(part_number="---"), dict(part_number="%'"), dict(since=10, until=8), dict(since="nan"),
+        dict(until="inf"), dict(request_id="x"), dict(op="delete"),
+    ]:
+        assert client.get(path, params=bad).status_code == 422, bad
+    pool.assert_not_awaited()
+    params = dict(
+        before=800, limit=1, source="bulk", part_number="ab-123 4", proxy_id=7,
+        operation="availability", result="error", phase="request", since=1699900000.0,
+        until=1700100000.0, request_id="abcdef1234567890",
+    )
+    reply = client.get(path, params=params)
+    assert reply.status_code == 200
+    assert "no-store" in reply.headers["Cache-Control"]
+    assert reply.json() == {"items": [item], "next_before": 700, "dropped": 0}
+    pool.assert_awaited_once_with("history", **dict(params, part_number="AB1234"))
+    pool.reset_mock()
+    assert client.get(path).status_code == 200
+    pool.assert_awaited_once_with("history", limit=50)
+    pool.reset_mock()
+    assert client.get(path, params={"phase": "http"}).status_code == 200
+    pool.assert_awaited_once_with("history", limit=50, phase="http")
+    pool.side_effect = HTTPException(503, "Сервис прокси не отвечает.")
+    assert client.get(path).status_code == 503

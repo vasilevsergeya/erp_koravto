@@ -9,6 +9,13 @@ async function run() {
     const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
     page.setDefaultTimeout(7500);
     const errors = [], actions = [];
+    const historyQueries = [];
+    const historyItem = {
+      id: 80, request_id: "abc0123456789def", source: "public", part_number: "ABCDE12345", brand: "KIA",
+      proxy_id: 3, operation: "stores", page: 4, attempt: 2, phase: "request",
+      http_status: 200, result: "blocked", reason: "black_y",
+      started_at: 1700000000, finished_at: 1700000001.25, duration_ms: 1250,
+    };
     const checked = [];
     let releaseFirst, releaseRefresh;
     const firstResponse = new Promise(resolve => { releaseFirst = resolve; });
@@ -47,6 +54,22 @@ async function run() {
       if (p === "/api/admin/proxies" && req.method() === "GET") {
         if (scenario === "late") await refreshResponse;
         return send(data);
+      }
+      if (p === "/api/admin/proxies/history") {
+        assert.equal(req.method(), "GET");
+        const q = Object.fromEntries(new URL(req.url()).searchParams);
+        historyQueries.push(q);
+        if (q.source === "service")
+          return route.fulfill({ status: 503, json: { detail: "unavailable" } });
+        if (q.part_number) return send({ items: [], next_before: null, dropped: 0 });
+        if (q.request_id) return send({ items: [historyItem,
+          { ...historyItem, id: 79, result: "ok", reason: null, phase: "warmup" }
+        ], next_before: null, dropped: 0 });
+        if (q.before) return send({ items: [{
+          ...historyItem, id: 60, source: "bulk", operation: "availability", phase: "cache",
+          proxy_id: null, http_status: null, page: 1, attempt: 0, result: "ok", reason: null,
+        }], next_before: null, dropped: 1 });
+        return send({ items: [historyItem], next_before: 80, dropped: 0 });
       }
       const check = /^\/api\/admin\/proxies\/(\d+)\/check$/.exec(p);
       if (check) {
@@ -101,6 +124,63 @@ async function run() {
     const button = name => page.getByRole("button", { name, exact: true });
     const confirm = button("Подтвердить восстановление доступа");
     await confirm.waitFor();
+    assert.equal(historyQueries.length, 0);
+    await button("История запросов прокси №3").click();
+    const history = page.getByRole("dialog");
+    const table = history.getByRole("table", { name: "События MOBIS" });
+    await table.getByText("HTTP 200 · MOBIS вернул black=Y").waitFor();
+    assert.deepEqual(historyQueries.at(-1), { proxy_id: "3", limit: "50" });
+    for (const text of ["1С / внешний API", "Доступ заблокирован", "Стр. 4 · попытка 2", "01:13:20", "01:13:21"])
+      await table.getByText(text).first().waitFor();
+    await button("Цепочка запроса " + historyItem.request_id).click();
+    await table.getByText("Прогрев сессии").waitFor();
+    assert.deepEqual(historyQueries.at(-1), { request_id: historyItem.request_id, limit: "50" });
+    await button("К списку").click();
+    await button("Старее").click();
+    await table.getByText("Без отправки HTTP").waitFor();
+    await history.getByText(/Пропущено событий/).waitFor();
+    assert.deepEqual(historyQueries.at(-1), { proxy_id: "3", limit: "50", before: "80" });
+    assert.equal(await button("Старее").isDisabled(), true);
+    await button("Новее").click();
+    await table.getByText("Прокси №3").waitFor();
+    await button("Закрыть историю").click();
+    await button("История запросов").click();
+    await table.waitFor();
+    assert.deepEqual(historyQueries.at(-1), { limit: "50" });
+    const previousRequests = historyQueries.length;
+    await history.getByLabel("Артикул", { exact: true }).fill("invalid/part");
+    await button("Показать").click();
+    await history.getByText(/латинские буквы/).waitFor();
+    assert.equal(historyQueries.length, previousRequests);
+    await history.getByLabel("Артикул", { exact: true }).fill("Q-512");
+    await history.getByRole("combobox", { name: "Источник", exact: true }).selectOption("bulk");
+    await history.getByRole("combobox", { name: "Операция", exact: true }).selectOption("price");
+    await history.getByRole("combobox", { name: "Результат", exact: true }).selectOption("error");
+    await history.getByRole("combobox", { name: "Этап", exact: true }).selectOption("http");
+    await history.getByLabel("С (МСК)").fill("2026-12-28T15:00");
+    await history.getByLabel("По (МСК)").fill("2026-12-28T14:30");
+    await button("Показать").click();
+    await history.getByText(/Начало периода/).waitFor();
+    await history.getByLabel("С (МСК)").fill("2026-12-28T14:00");
+    await button("Показать").click();
+    await history.getByText(/Запросов по выбранным условиям нет/).waitFor();
+    assert.deepEqual(historyQueries.at(-1), {
+      part_number: "Q-512", source: "bulk", operation: "price", result: "error", phase: "http", limit: "50",
+      since: String(Date.parse("2026-12-28T11:00:00Z") / 1000),
+      until: String(Date.parse("2026-12-28T11:30:59.999Z") / 1000),
+    });
+    await history.getByRole("combobox", { name: "Источник", exact: true }).selectOption("service");
+    await button("Показать").click();
+    await history.getByText(/Не удалось загрузить историю запросов/).waitFor();
+    await button("Сбросить").click();
+    await table.waitFor();
+    assert.deepEqual(historyQueries.at(-1), { limit: "50" });
+    await page.setViewportSize({ width: 390, height: 810 });
+    await table.getByText("Завершение", { exact: true }).waitFor();
+    assert.equal(await history.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+    await page.keyboard.press("Escape");
+    await history.waitFor({ state: "hidden" });
+    await page.setViewportSize({ width: 1366, height: 768 });
     await page.getByText(/Интервал 1 с на прокси/).waitFor();
     assert.equal(await button("Проверить все").isDisabled(), true);
     assert.equal(await button("Проверить").first().isDisabled(), true);
@@ -205,7 +285,7 @@ async function run() {
     assert.equal(await button("Проверить").first().isDisabled(), true);
     assert.equal(actions.length, 2);
     assert.deepEqual(errors, []);
-    console.log("MOBIS monitoring, individual checks, counter reset, pause and confirmed recovery passed");
+    console.log("MOBIS history, monitoring, individual checks, counter reset, pause and confirmed recovery passed");
   } finally {
     await browser.close();
   }

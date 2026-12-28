@@ -7,7 +7,9 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from time import monotonic
+from time import monotonic, time
+
+from . import events
 
 from .parser import ParsedPrice, ParsedStore
 
@@ -45,6 +47,7 @@ class _Flight:
 
 class LookupCache:
     def __init__(self, capacity: int = 16384) -> None:
+        self.history = None
         self.capacity = capacity
         self._size = 0
         self._entries: OrderedDict[Key, _Result] = OrderedDict()
@@ -79,6 +82,7 @@ class LookupCache:
     async def _share(self, key: Key, load: Callable[[], Awaitable[_Result]]) -> _Result:
         flight = self._flights.get(key)
         follower = flight is not None
+        started = (time(), monotonic()) if follower else None
         if flight is None:
             # No await between testing and reserving. The task inherits the
             # initiating request's source and per-lookup failure budget.
@@ -88,7 +92,12 @@ class LookupCache:
             result = await asyncio.shield(flight.task)
             if follower:
                 self.joined += result.pages_read
+                events.reuse(self.history, key, "joined", result, started=started)
             return result
+        except BaseException as exc:
+            if follower:
+                events.reuse(self.history, key, "joined", error=exc, started=started)
+            raise
         finally:
             flight.users -= 1
             if not flight.users:
@@ -125,6 +134,7 @@ class LookupCache:
                 self._save(key, result)
         else:
             self.hits += 1
+            events.reuse(self.history, key, "cache", result)
         self._record(result)
         return result.price
 
@@ -167,8 +177,10 @@ class LookupCache:
         if first_only and live and monotonic() - live.observed < STOCK_TTL:
             result = live
             self.joined += 1
+            events.reuse(self.history, key, "joined", result)
         elif result and (first_only or result.pages_read == result.last_page):
             self.hits += 1 if first_only else result.pages_read
+            events.reuse(self.history, key, "cache", result)
         elif first_only:
             result = await self._share(page_key, first_page)
             self._save(key, result)

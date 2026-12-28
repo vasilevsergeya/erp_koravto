@@ -14,6 +14,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response, status
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
+from . import events
 from .client import MobisClient, MobisClientError, MobisUnavailableError
 from .cache import evidence_age
 from .dispatcher import source
@@ -69,7 +70,12 @@ async def get_client(request: Request):
     token = source.set(kind)
     age_token = evidence_age.set([])
     try:
-        yield request.app.state.mobis_client
+        # Do not infer identity from an untrusted header on the public endpoint.
+        origin = "relay" if getattr(request.state, "relay", False) else (
+            kind if kind in ("ai", "bulk") else "service" if request.url.hostname == "mobis" else "public"
+        )
+        with events.lookup(origin, request.url.path.rstrip("/").rsplit("/", 1)[-1]):
+            yield request.app.state.mobis_client
     finally:
         evidence_age.reset(age_token)
         source.reset(token)

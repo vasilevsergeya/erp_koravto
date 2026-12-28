@@ -1,0 +1,232 @@
+.proxy-history {
+  color: #233c4d;
+  font-size: 13px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.proxy-history p {
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: #536879;
+}
+.proxy-history form:not([hidden]) {
+  display: grid;
+  align-items: end;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px 10px;
+  padding: 10px;
+  border-radius: 9px;
+  background: #f3f7fa;
+}
+.proxy-history label {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  color: #405d72;
+  font-size: 12px;
+  font-weight: 600;
+}
+.proxy-history :is(button, input, select) {
+  font: 400 13px var(--mantine-font-family);
+  color: #233c4d;
+  border: 1px solid #d3dee6;
+  border-radius: 7px;
+  background: #fff;
+  height: 34px;
+  padding: 0 8px;
+  min-width: 0;
+}
+.proxy-history :is(input, select) {
+  width: 100%;
+}
+.proxy-history button,
+.ph-controls,
+.ph-chain,
+.ph-nav {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.ph-controls {
+  grid-column: span 2;
+}
+.proxy-history button {
+  justify-content: center;
+  cursor: pointer;
+}
+.proxy-history button:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+.proxy-history button:enabled:hover {
+  border-color: #168079;
+  color: #116f69;
+  background: #effaf8;
+}
+.proxy-history button.ph-apply {
+  padding: 0 14px;
+  background: #12766d;
+  border-color: #12766d;
+  color: #fff;
+}
+.proxy-history form [role="alert"] {
+  grid-column: 1 / -1;
+  color: #a12f20;
+}
+.ph-nav,
+.ph-chain {
+  margin: 10px 0;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ph-nav button:first-child {
+  margin-right: auto;
+}
+.ph-nav [role="status"] {
+  color: #536879;
+}
+.ph-scroll {
+  overflow: auto;
+  max-height: max(215px, calc(87dvh - 300px));
+  border: 1px solid #dce5eb;
+  border-radius: 9px;
+}
+.ph-scroll table {
+  width: 100%;
+  border-spacing: 0;
+  text-align: left;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ph-scroll th {
+  position: sticky;
+  top: 0;
+  background: #eef3f6;
+  color: #405d72;
+  font-weight: 600;
+}
+.ph-scroll th,
+.ph-scroll td {
+  padding: 8px;
+}
+.ph-scroll td:nth-child(2) {
+  max-width: 160px;
+}
+.ph-scroll td:first-child {
+  white-space: nowrap;
+}
+.ph-scroll td:first-child span {
+  display: none;
+}
+.ph-scroll td small {
+  display: block;
+  color: #536879;
+  font-size: 12px;
+}
+.ph-scroll tr + tr td {
+  border-top: 1px solid #e8eef2;
+}
+.ph-scroll tr:hover {
+  background: #f2f9fa;
+}
+.ph-scroll strong {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-weight: 600;
+}
+.ph-scroll .ph-success {
+  color: #09644d;
+  background: #dcf6ec;
+}
+.ph-scroll .ph-failure {
+  color: #a12f20;
+  background: #ffeceb;
+}
+.proxy-history button.ph-link {
+  font-size: 12px;
+  height: 30px;
+  color: #09645f;
+  border-color: #c6e8df;
+}
+@media (max-width: 1100px) {
+  .proxy-history form:not([hidden]) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@media (max-width: 985px) {
+  .proxy-history form:not([hidden]) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .ph-scroll,
+  .ph-scroll table,
+  .ph-scroll tbody {
+    display: block;
+    border: 0;
+    max-height: none;
+    overflow: visible;
+  }
+  .ph-scroll thead {
+    display: none;
+  }
+  .ph-scroll tr {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-items: center;
+    gap: 10px 6px;
+    border: 1px solid #dce5eb;
+    border-radius: 8px;
+    margin-bottom: 10px;
+    padding: 10px;
+  }
+  .ph-scroll td,
+  .ph-scroll tr + tr td {
+    border: 0;
+    padding: 0;
+  }
+  .ph-scroll td:first-child {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 4px;
+    white-space: normal;
+    border-bottom: 1px solid #e8eef2;
+    padding-bottom: 6px;
+  }
+  .ph-scroll td:first-child span {
+    display: inline;
+  }
+  .ph-scroll td:nth-child(2) {
+    max-width: none;
+  }
+  .ph-scroll tr td:nth-child(7) {
+    justify-self: end;
+  }
+  .ph-nav {
+    position: sticky;
+    top: 57px;
+    background: white;
+    padding: 6px 0;
+    z-index: 1;
+  }
+  .proxy-history button.ph-link {
+    height: 36px;
+  }
+}
+@media (max-width: 720px) {
+  .proxy-history form:not([hidden]) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .proxy-history input[type="datetime-local"] {
+    padding: 0 3px;
+    font-size: 12px;
+  }
+  .ph-controls button {
+    flex: 1;
+  }
+  .ph-nav button span {
+    display: none;
+  }
+}

@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit, unquote, quote
 
+from . import events
 from .client import MobisClientError, ProxyPool
 from .parser import (
     MobisSourceError,
@@ -458,25 +459,20 @@ class Registry(ProxyPool):
         detail = None
         try:
             # A known query validates the actual catalogue response, not just TCP.
-            async with asyncio.timeout(25):
-                html = await self.client._get_once(
-                    "/simple_search_partLoad_v2.do",
-                    dict(
-                        pageIndex=1,
-                        hkgb="H",
-                        vtyp="",
-                        catSeq="",
-                        srchType="ptno",
-                        inText=number,
-                    ),
-                    "/simple_search_part.do",
-                    s.proxy,
-                )
-                part = parse_price(html, number)
-                priced = part and part.price and int(part.price) > 0
-                detail = "no_match" if part is None else "price" if priced else "no_price"
-                if require_price and not priced:
-                    raise MobisInvalidResponseError("Control part price not confirmed")
+            params = dict(pageIndex=1, hkgb="H", vtyp="", catSeq="", srchType="ptno", inText=number)
+            with events.lookup("manual" if manual else "auto", "check"), events.page(
+                self.client.history, params
+            ) as event:
+                event.attempt = 1
+                async with asyncio.timeout(25):
+                    html = await self.client._get_once(
+                        "/simple_search_partLoad_v2.do", params, "/simple_search_part.do", s.proxy
+                    )
+                    part = event.done(parse_price(html, number))
+                    priced = part and part.price and int(part.price) > 0
+                    detail = "no_match" if part is None else "price" if priced else "no_price"
+                    if require_price and not priced:
+                        raise MobisInvalidResponseError("Control part price not confirmed")
         except asyncio.CancelledError as exc:
             error = exc
             raise

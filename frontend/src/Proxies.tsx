@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Modal, TextInput, PasswordInput, Button, Switch } from "@mantine/core";
-import { Activity, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Activity, History, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { api, ApiError } from "./api";
+import { ProxyHistory } from "./ProxyHistory";
 import "./proxies.css";
 type Row = {
   id: number;
@@ -287,6 +288,7 @@ function Monitor({
 }
 
 export function Proxies() {
+  const [historyProxy, setHistoryProxy] = useState<number | null>(null);
   const [data, setData] = useState<Data>(),
     [error, setError] = useState(""),
     [note, setNote] = useState(""),
@@ -569,6 +571,10 @@ export function Proxies() {
           >
             <RefreshCw size={15} />
           </button>
+          <button type="button" onClick={() => setHistoryProxy(0)}>
+            <History size={15} />
+            История запросов
+          </button>
           <button disabled={batchDisabled} onClick={() => void checkAll()}>
             <Activity size={15} />
             {batch
@@ -755,6 +761,14 @@ export function Proxies() {
                         {checking ? "Проверяем…" : "Проверить"}
                       </button>
                       <button
+                        type="button"
+                        aria-label={"История запросов прокси №" + r.id}
+                        title="История запросов"
+                        onClick={() => setHistoryProxy(r.id)}
+                      >
+                        <History size={14} />
+                      </button>
+                      <button
                         disabled={wait || r.busy}
                         aria-label={"Изменить " + r.name}
                         title="Изменить"
@@ -797,6 +811,12 @@ export function Proxies() {
           </p>
         )}
       </div>
+      {historyProxy !== null && (
+        <ProxyHistory
+          proxy={historyProxy}
+          onClose={() => setHistoryProxy(null)}
+        />
+      )}
       <Modal
         opened={!!form}
         onClose={() => {

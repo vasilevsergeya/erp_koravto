@@ -4,11 +4,12 @@ import asyncio
 import json
 import logging
 import os
+import re
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 from app.api.auth import admin_user
 from app.core.config import config
@@ -70,6 +71,67 @@ class DraftProgress(BaseModel):
     resume_at: float | None
 
 
+HistorySource = Literal["public", "relay", "ai", "bulk", "stock", "manual", "auto", "service"]
+HistoryOperation = Literal["price", "stores", "availability", "stock", "check"]
+HistoryPhase = Literal["request", "warmup", "redirect", "cache", "joined", "skipped"]
+HistoryResult = Literal[
+    "ok", "empty", "blocked", "rate", "maintenance", "session", "response", "connection",
+    "timeout", "interrupted", "paused", "unavailable", "auth", "redirect",
+]
+RequestID = Annotated[str, Field(pattern=r"^[a-f0-9]{16}$")]
+
+
+class HistoryFilters(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    before: int | None = Field(default=None, gt=0, le=2**63 - 1)
+    limit: int = Field(default=50, ge=1, le=100)
+    source: HistorySource | None = None
+    part_number: str | None = Field(default=None, max_length=128)
+    proxy_id: int | None = Field(default=None, ge=1, le=20)
+    operation: HistoryOperation | None = None
+    result: HistoryResult | Literal["error"] | None = None
+    phase: HistoryPhase | Literal["http"] | None = None
+    since: float | None = Field(default=None, ge=0)
+    until: float | None = Field(default=None, ge=0)
+    request_id: RequestID | None = None
+
+    @field_validator("part_number")
+    @classmethod
+    def normalize_number(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        number = re.sub(r"[\s\-‐‑‒–—−]+", "", value).upper()
+        if not re.fullmatch(r"[A-Z0-9]+", number):
+            raise ValueError("Некорректный артикул")
+        return number
+
+
+class HistoryItem(BaseModel):
+    # Allowlisted response only. Never expose a raw proxy or internal control payload.
+    id: int
+    request_id: RequestID
+    started_at: float
+    finished_at: float
+    duration_ms: int
+    source: HistorySource
+    part_number: str = Field(pattern=r"^[A-Z0-9]{1,128}$")
+    brand: Literal["HYUNDAI", "KIA"] | None
+    operation: HistoryOperation
+    page: int
+    attempt: int
+    proxy_id: int | None
+    phase: HistoryPhase
+    http_status: int | None
+    result: HistoryResult
+    reason: str | None = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+
+
+class HistoryPage(BaseModel):
+    items: list[HistoryItem]
+    next_before: int | None
+    dropped: int
+
+
 async def call_pool(op, **data):
     try:
         async with asyncio.timeout(45):
@@ -102,6 +164,14 @@ async def list_proxies():
         log.warning("proxy.progress_unavailable", extra={"error_type": type(exc).__name__})
         snapshot["drafts"] = None
     return snapshot
+
+
+@router.get("/history", response_model=HistoryPage)
+async def request_history(response: Response, filters: Annotated[HistoryFilters, Query()]):
+    if filters.since is not None and filters.until is not None and filters.since > filters.until:
+        raise HTTPException(422, "Конец периода раньше начала.")
+    response.headers["Cache-Control"] = "private, no-store"
+    return await call_pool("history", **filters.model_dump(exclude_none=True))
 
 
 @router.post("/resume")
