@@ -147,5 +147,6 @@ def test_247_248_baseline_restart_toggle_and_retry(monkeypatch, tmp_path):
         with SessionLocal() as db:
             assert db.get(OrderWarning, fresh["id"]).decision == "notice"
             notice = db.scalars(select(Notification)).one()
-            assert fresh["number"] in notice.payload["copy_body"]
+            assert fresh["channel"] in notice.payload["copy_body"]
+            assert fresh["number"] not in notice.payload["copy_body"]
             assert db.scalar(select(Message.id)) is None

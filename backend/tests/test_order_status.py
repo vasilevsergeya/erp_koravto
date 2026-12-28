@@ -62,7 +62,8 @@ def invoice(order, *, status="Заказ принят", received=(0,), qty=None,
     ]
     recipient = dict(zip(("name", "street", "city", "region", "postal", "email", "phone"), PRIVATE[2:]))
     data.update(
-        id=order["order_id"], number=order["number"], date=order["date"] + "T10:11:12",
+        id=order["order_id"], number=order["number"], channel=order.get("sales_channel_number", ""),
+        date=order["date"] + "T10:11:12",
         amount=PRIVATE[0], client=PRIVATE[2], recipient=recipient, items=items,
         closed=False, posted=True, returns=False, refunded=0, payment="", status=status,
         tracking="", receipt_status="ok",
@@ -341,8 +342,8 @@ def test_legacy_number_date_project_and_channel_must_all_match(api, monkeypatch)
     monkeypatch.setattr(order_status, "_get", search)
     reply = draft(api, order, card=card)
     assert len(calls) == 1
-    assert reply["kind"] == "template" and "#7001" in reply["text"]
-    assert reply["basis"]["order_status"]["number"] == "7001"
+    assert reply["kind"] == "template" and f"#{card.channel}" in reply["text"]
+    assert reply["basis"]["order_status"]["number"] == card.channel
     api.fetch.assert_awaited_once_with(str(card.id))
     api.fetch.reset_mock()
     human(draft(api, order, card=card.model_copy(update={"id": uuid4()})), "order_status_unknown")

@@ -14,13 +14,22 @@ from app.core.db import SessionLocal
 from app.ems.invoices import catalog_match
 from app.integrations.parts import normalize_part_number
 from app.models import (
-    Conversation, Customer, CustomerIdentity, Message, Notification, OrderWarning, Setting, User, now,
+    Conversation,
+    Customer,
+    CustomerIdentity,
+    Message,
+    Notification,
+    OrderWarning,
+    Setting,
+    User,
+    now,
 )
 from app.services.ai_config import settings
 from app.services.market_country import iso_country
 from app.services.market_rules import groups_for, recent_sent
 from app.services.onec_customers import connection_settings
 from app.services.order_dialogs import contacts, register_dialogs
+from app.services.order_numbers import display_number
 from app.services.outbox import emit
 from app.services.parts_pricing import CATALOG
 from app.services.reply_templates import render
@@ -132,8 +141,9 @@ def process_order(db, cfg, order, catalog, now):
     for k in kinds:
         if k in sent:
             notes.append(f"{REASONS[k].split(',')[0]} — клиент уже предупреждён {sent[k]}.")
+    website = display_number(order.channel)
     try:
-        body, versions = draft_body(market_cards(db), order.number, lines, sent)
+        body, versions = draft_body(market_cards(db), website or order.number, lines, sent)
     except ValueError:
         body, versions = "", {}
     if any(k != "unit" and k not in sent and k not in versions for k in kinds):
@@ -149,7 +159,8 @@ def process_order(db, cfg, order, catalog, now):
     event.expires_at = now + timedelta(days=14) if pending else None
     event.basis = dict(order_number=order.number, country=country, kinds=kinds, lines=lines,
                        checked_at=now.isoformat(), templates=versions, market_added=list(versions))
-    payload = dict(title=f"Заказ №{order.number}, {country}", text="\n".join(notes),
+    title = f"Заказ на сайте #{website}, 1С №{order.number}" if website else f"Заказ 1С №{order.number}"
+    payload = dict(title=f"{title}, {country}", text="\n".join(notes),
                    order_id=invoice, order_number=order.number, conversation_id=chat,
                    copy_body=body if not chat else "", order_market=True)
     for user in db.scalars(select(User.id).where(User.active, User.role.in_(("manager", "admin")))):

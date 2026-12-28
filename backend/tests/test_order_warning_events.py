@@ -129,6 +129,7 @@ def notice(case, order):
     for n in rows:
         assert n.payload["order_id"] == str(order.id)
         assert n.payload["order_number"] == order.number
+        assert order.channel in n.payload["title"]
         assert order.number in n.payload["title"] and order.country in n.payload["title"]
     return rows[0].payload
 
@@ -136,7 +137,7 @@ def notice(case, order):
 def rendered(kind, order, part):
     template = ORDER_WARNINGS["order_warning_" + kind]["body"]
     return (
-        template.replace("[ORDER NUMBER]", order.number)
+        template.replace("[ORDER NUMBER]", order.channel)
         .replace("[PART NUMBER]", part)
         .replace("[DESCRIPTION]", NAMES[part]).strip()
     )
@@ -204,7 +205,7 @@ def test_238_two_kinds_combined_in_order(case):
     assert first < second
     assert DASH in event.body[:first] and DASH in event.body[first:second]
     for phrase in (
-        "Hello!", f"Thank you for your order #{order.number}.", "Please note one detail",
+        "Hello!", f"#{order.channel}.", "Please note one detail",
         "This dashboard", "Vehicles in South Korea", "Please check with your local dealer by VIN",
     ):
         assert event.body.count(phrase) == 1

@@ -7,6 +7,7 @@ from urllib.parse import quote, urlsplit
 from sqlalchemy import select, text
 
 from app.models import QuickReply, QuickReplyRevision
+from app.services.order_numbers import display_number
 
 SEED = Path(__file__).resolve().parents[1] / "template_data" / "replies_v1.json"
 SLOTS = {
@@ -95,6 +96,10 @@ def value_for(key, values):
     value = field(key)
     if not value or UNFILLED.search(value) or any(c in value for c in "\n\r"):
         raise ValueError(f"Заполните поле {key}")
+    if key == "order_no":
+        value = display_number(value)
+        if not value or "##" in value:
+            raise ValueError(f"Заполните поле {key}")
     if key == "invoice_id" and not re.fullmatch(r"[a-zA-Z0-9-]{1,40}", value):
         raise ValueError("Номер счёта — до 40 латинских букв, цифр или дефисов")
     if key == "amount" and not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):

@@ -13,6 +13,12 @@ from app.core.db import SessionLocal
 from app.integrations.onec import OneCError
 from app.models import now
 from app.services.onec_customers import connection_settings, refresh_customer
+from app.services.order_numbers import (
+    customer_number,
+    display_number,
+    matches_reference,
+    number_key,
+)
 from app.services.parts_pricing import CATALOG
 from app.services.reply_text import QUANTITY_OR_DATE
 
@@ -40,7 +46,7 @@ def choose_order(snapshot, requested, manual=(), *, wording="", days=90, implici
     typed = [
         (field, n)
         for field, label in labels.items()
-        for n in re.findall(label + r"\s*[#№:]?\s*([A-Z0-9-]*\d[A-Z0-9-]*)", wording, re.I)
+        for n in re.findall(label + r"\s*[#№:]?\s*([A-ZА-ЯЁ0-9-]*\d[A-ZА-ЯЁ0-9-]*)", wording, re.I)
     ]
     projects = set(re.findall(r"(?<!\w)(fuelparts|korean[.]parts)(?!\w)", wording.casefold()))
     if snapshot.get("error") or snapshot.get("stale") or snapshot.get("status") == "unavailable":
@@ -50,8 +56,8 @@ def choose_order(snapshot, requested, manual=(), *, wording="", days=90, implici
     if snapshot.get("status") != "matched":
         return None, "", "missing_order", ""
     references = set(typed)
-    typed_values = {number for _, number in typed}
-    references.update(("number", n) for n in requested if n not in typed_values)
+    typed_values = {number_key(number) for _, number in typed}
+    references.update(("number", n) for n in requested if number_key(n) not in typed_values)
     # Unknown formats must never fall through to a different, implicit order.
     # Treat longer, hyphenated and alphanumeric references as exact website IDs.
     if not references:
@@ -66,12 +72,18 @@ def choose_order(snapshot, requested, manual=(), *, wording="", days=90, implici
             if not explicit and number.isdigit() and QUANTITY_OR_DATE.match(wording, match.end()):
                 continue
             references.add(("number", number))
-    if not references:
+    named_references = bool(references)
+    if not named_references:
         references.update(("number", n) for n in manual if n)
     orders = [o for c in snapshot.get("clients", []) for o in c.get("orders", [])
               if not projects or str(o.get("project", "")).casefold() in projects]
     if references:
-        matches = [o for o in orders if any(o.get(k) == n for k, n in references)]
+        keys = {(field, number_key(value)) for field, value in references}
+        matches = [o for o in orders if any(matches_reference(o, *ref) for ref in keys)]
+        if named_references and len(matches) == 1 and not all(
+            matches_reference(matches[0], *ref) for ref in keys
+        ):
+            return None, "", "missing_order", ""
     else:
         today = now().astimezone(KST).date()
         matches = [o for o in orders if not o.get("cancelled") and not o.get("fully_returned")
@@ -81,12 +93,11 @@ def choose_order(snapshot, requested, manual=(), *, wording="", days=90, implici
     if not matches:
         return None, "", "missing_order", ""
     if len(matches) > 1:
-        choices = [f'№{o.get("number") or o.get("number_1c")} ({o.get("date") or "без даты"})'
+        choices = [f'№{customer_number(o)} ({o.get("date") or "без даты"})'
                   for o in matches]
         return None, "", "ambiguous_order", "Уточните заказ. " + ", ".join(choices)
     order = matches[0]
-    number = next((n for k, n in [*typed, *sorted(references)] if order.get(k) == n),
-                  order.get("number") or order.get("number_1c"))
+    number = customer_number(order)
     if not number:
         return None, "", "missing_order", ""
     return order, number, "", ""
@@ -115,11 +126,13 @@ def same_invoice(order, row):
         return False
     if order.get("project") and order["project"].strip() != row.project.strip():
         return False
-    if order.get("sales_channel_number") and order["sales_channel_number"].strip() != row.channel.strip():
+    if order.get("sales_channel_number") and number_key(order["sales_channel_number"]) != number_key(row.channel):
         return False
     if order.get("number_1c"):
         return order["number_1c"].strip() == row.number.strip()
-    return order["number"].strip() in (row.number.strip(), row.channel.strip())
+    return order["number"].strip() == row.number.strip() or bool(
+        number_key(row.channel) and number_key(order["number"]) == number_key(row.channel)
+    )
 
 
 async def invoice_id(order):
@@ -158,6 +171,7 @@ def item_names(items):
 
 def receipt(detail, cfg, number, checked):
     """Only derived fields may cross the boundary to draft assembly."""
+    number = display_number(detail.channel) or number
     status = detail.status.strip()
     items = detail.items
     valid = (detail.receipt_status == "ok" and not detail.extra_received and bool(items)
