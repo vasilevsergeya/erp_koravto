@@ -83,7 +83,9 @@ class ProxyState:
     failures: int = 0
     completed: int = 0
     warming: bool = False
-    last_http: float = 0.0
+    last_http: float = -float("inf")
+    prior_page: float = -float("inf")
+    waiting_for_http: bool = False
     queue_seconds: float = 0.0
     disabled: str = ""
     denied_until: float = 0.0
@@ -99,7 +101,7 @@ class PartRoute:
     expires_at: float
     users: int = 0
     gate: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
-    ready_at: float = 0.0
+    finished_at: float = -float("inf")
     last_index: int | None = None
     denied: bool = False
 
@@ -116,8 +118,11 @@ class PartRoute:
 class ProxyPool:
     """Round-robin by part. Only one operation may use a proxy at a time."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, dispatcher: Dispatcher | None = None) -> None:
         self.settings = settings
+        self.dispatcher = dispatcher or Dispatcher(
+            settings.global_interval_seconds, settings.proxy_min_interval_seconds,
+        )
         proxies = tuple(dict.fromkeys(settings.proxies)) or (None,)
         self.states = [ProxyState(i, proxy) for i, proxy in enumerate(proxies)]
         self.cursor = 0
@@ -155,6 +160,25 @@ class ProxyPool:
             if not route.denied and not route.state.disabled and route.generation == route.state.generation:
                 route.expires_at = time.monotonic() + self.settings.session_ttl_seconds
 
+    def _ready_at(self, state: ProxyState) -> float:
+        # Keep server/cooldown deadlines separate from the adjustable delay.
+        return max(state.available_at, state.denied_until,
+                   state.last_http + self.dispatcher.limits.proxy_interval_seconds)
+
+    async def wait_for_page(self, route: PartRoute):
+        async with self.condition:
+            while True:
+                now = time.monotonic()
+                route.check(now)
+                delay = route.finished_at + self.dispatcher.limits.proxy_interval_seconds - now
+                if delay <= 0:
+                    return
+                try:
+                    async with asyncio.timeout(delay):
+                        await self.condition.wait()
+                except TimeoutError:
+                    pass
+
     async def page_target(self, route: PartRoute) -> PartRoute:
         """Pick once per continuation, leaving the part's primary binding intact."""
         last = route.last_index if route.last_index is not None else route.state.index
@@ -167,7 +191,7 @@ class ProxyPool:
                     state = self.states[(last + offset) % len(self.states)]
                     if state.disabled or state.busy or state.queue.locked():
                         continue
-                    ready = max(state.available_at, state.denied_until)
+                    ready = self._ready_at(state)
                     if ready <= now:
                         return PartRoute(state, state.generation, route.expires_at)
                     wake_at = min(wake_at, ready) if wake_at is not None else ready
@@ -183,10 +207,11 @@ class ProxyPool:
             while True:
                 now = time.monotonic()
                 route.check(now)
-                if not state.busy and state.available_at <= now:
+                ready = self._ready_at(state)
+                if not state.busy and ready <= now:
                     state.busy = True
                     return state
-                delay = None if state.busy else state.available_at - now
+                delay = None if state.busy else ready - now
                 try:
                     async with asyncio.timeout(delay):
                         await self.condition.wait()
@@ -202,9 +227,9 @@ class ProxyPool:
         if isinstance(error, (MobisBlockedError, MobisRateLimitedError)):
             state.denied_until = now + 30
         state.busy = False
-        state.available_at = max(
-            state.available_at, state.denied_until, now + self.settings.proxy_min_interval_seconds,
-        )
+        state.waiting_for_http = False
+        state.last_http = now
+        state.prior_page = -float("inf")
         self.condition.notify_all()
 
     async def release(self, state: ProxyState, elapsed: float, error: Exception | None) -> None:
@@ -235,7 +260,7 @@ class MobisClient:
         self.pool = ProxyPool(settings)
         self.history = None
         self.cache = LookupCache()
-        self.dispatcher = Dispatcher(settings.global_interval_seconds)
+        self.dispatcher = self.pool.dispatcher
         self._states_by_proxy = {s.proxy: s for s in self.pool.states}
 
     def _attempt_count(self) -> int:
@@ -245,16 +270,17 @@ class MobisClient:
         # HTTPX runs these hooks on warmup, the actual request and redirects.
         async def pace(request):
             state = self._states_by_proxy[proxy]
-            wait = state.last_http + self.settings.proxy_min_interval_seconds - time.monotonic()
-            if wait > 0:
-                await asyncio.sleep(wait)
             queued = time.monotonic()
+            state.waiting_for_http = True
             try:
-                await self.dispatcher.enter(state.index)
+                await self.dispatcher.enter(
+                    state.index, previous=max(state.last_http, state.prior_page)
+                )
             finally:
+                # Deliberate pacing, including warm-ups, is not slow upstream I/O.
                 state.queue_seconds += time.monotonic() - queued
+            state.waiting_for_http = False
             state.last_http = time.monotonic()
-            state.available_at = state.last_http + self.settings.proxy_min_interval_seconds
             events.begin_http(state.index, state.warming)
 
         async def after_response(response):
@@ -264,9 +290,8 @@ class MobisClient:
                 await response.aread()
                 events.received(response)
             finally:
+                state.last_http = time.monotonic()
                 self.dispatcher.leave(state.index)
-            state.last_http = time.monotonic()
-            state.available_at = state.last_http + self.settings.proxy_min_interval_seconds
 
         return httpx.AsyncClient(
             event_hooks={"request": [pace], "response": [after_response]}, trust_env=False,
@@ -383,10 +408,7 @@ class MobisClient:
             ):
                 # Both brands, price and stock share this gate. Keep the pause
                 # after a response even if the next page uses a different slot.
-                route.check(time.monotonic())
-                delay = route.ready_at - time.monotonic()
-                if delay > 0:
-                    await asyncio.sleep(delay)
+                await self.pool.wait_for_page(route)
                 continuation = "ptno" in params and int(params["pageIndex"]) > 1
                 target = route
                 for attempt in range(1, self._attempt_count() + 1):
@@ -402,6 +424,7 @@ class MobisClient:
                     except BaseException:
                         budget.finish(False)
                         raise
+                    state.prior_page = route.finished_at
                     state.queue_seconds = 0.0
                     started = time.monotonic()
                     error: Exception | None = None
@@ -441,7 +464,7 @@ class MobisClient:
                             raise MobisUnavailableError("Mobis access restricted") from None
                     finally:
                         route.last_index = state.index
-                        route.ready_at = time.monotonic() + self.settings.proxy_min_interval_seconds
+                        route.finished_at = time.monotonic()
                         budget.finish(error is not None and not isinstance(error, asyncio.CancelledError))
                         if error is None:
                             self.dispatcher.observe(state.index, None)

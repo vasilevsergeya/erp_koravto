@@ -9,7 +9,7 @@ async function run() {
     const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
     page.setDefaultTimeout(7500);
     const errors = [], actions = [];
-    const historyQueries = [];
+    const historyQueries = [], limitUpdates = [];
     const historyItem = {
       id: 80, request_id: "abc0123456789def", source: "public", part_number: "ABCDE12345", brand: "KIA",
       proxy_id: 3, operation: "stores", page: 4, attempt: 2, phase: "request",
@@ -31,6 +31,7 @@ async function run() {
         average_ms: 340, samples: 20, check_ms: null, failed: 5, total: 27, ok: 20, interrupted: 2, busy: false,
       })),
       capacity: 20, pending: 0,
+      limits: { revision: 1, max_concurrent: 2, global_interval_seconds: 1, proxy_interval_seconds: 1 },
       dispatcher: {
         queued: { onec: 2, ai: 3, bulk: 4, service: 1 }, active: 0, http_last_minute: 17,
         cache_hits: 301, joined: 5, paused: true, reason: "blocked",
@@ -53,7 +54,22 @@ async function run() {
       if (p === "/api/tasks" || p === "/api/notifications") return send({ items: [], total: 0, unread: 0 });
       if (p === "/api/admin/proxies" && req.method() === "GET") {
         if (scenario === "late") await refreshResponse;
+        if (scenario === "legacy") return send({ ...data, limits: undefined });
         return send(data);
+      }
+      if (p === "/api/admin/proxies/limits") {
+        assert.equal(req.method(), "PUT");
+        assert.equal(req.headers()["x-csrf-token"], "mock");
+        const next = req.postDataJSON();
+        limitUpdates.push(next);
+        if (scenario === "conflict") {
+          data.limits = { ...data.limits, revision: 3, max_concurrent: 5 };
+          return route.fulfill({ status: 409, json: { detail: "Настройки изменились" } });
+        }
+        assert.equal(next.revision, data.limits.revision);
+        data.limits = { ...next, revision: next.revision + 1 };
+        data.dispatcher.interval = next.global_interval_seconds;
+        return send(data.limits);
       }
       if (p === "/api/admin/proxies/history") {
         assert.equal(req.method(), "GET");
@@ -180,8 +196,61 @@ async function run() {
     assert.equal(await history.evaluate(node => node.scrollWidth <= node.clientWidth), true);
     await page.keyboard.press("Escape");
     await history.waitFor({ state: "hidden" });
+    const settings = page.getByRole("form", { name: "Настройки запросов" });
+    assert.equal(await settings.evaluate(node => node.scrollWidth <= node.clientWidth), true);
     await page.setViewportSize({ width: 1366, height: 768 });
     await page.getByText(/Интервал 1 с на прокси/).waitFor();
+    const threads = settings.getByLabel("Количество потоков");
+    const globalPause = settings.getByLabel("Общая пауза, с");
+    const proxyPause = settings.getByLabel("Пауза на каждом прокси, с");
+    const saveLimits = button("Сохранить настройки");
+    assert.equal(await threads.inputValue(), "2");
+    assert.equal(await globalPause.inputValue(), "1");
+    assert.equal(await proxyPause.inputValue(), "1");
+    assert.equal(await saveLimits.isDisabled(), true);
+    for (const [field, invalid] of [
+      [threads, "21"], [threads, "1.5"], [globalPause, "0,24"], [globalPause, "1.005"],
+      [proxyPause, "0.5"], [proxyPause, "11"], [proxyPause, ""],
+    ]) {
+      const old = await field.inputValue();
+      await field.fill(invalid);
+      assert.equal(await saveLimits.isDisabled(), true);
+      await settings.getByRole("alert").waitFor();
+      await field.fill(old);
+    }
+    await threads.fill("3");
+    await globalPause.fill("1,25");
+    await proxyPause.fill("2.50");
+    // A background snapshot must update the monitor without replacing the draft.
+    data.dispatcher.http_last_minute = 18;
+    await button("Обновить").click();
+    await page.getByText("18 за 60 с").waitFor();
+    assert.equal(await threads.inputValue(), "3");
+    assert.equal(await globalPause.inputValue(), "1,25");
+    assert.equal(await proxyPause.inputValue(), "2.50");
+    assert.equal(limitUpdates.length, 0);
+    await saveLimits.click();
+    await settings.getByText(/Настройки запросов сохранены/).waitFor();
+    assert.deepEqual(limitUpdates, [
+      { revision: 1, max_concurrent: 3, global_interval_seconds: 1.25, proxy_interval_seconds: 2.5 },
+    ]);
+    await page.getByText(/Интервал 2,5 с на прокси/).waitFor();
+    await page.getByText(/Интервал от 1,25 с/).waitFor();
+    await page.getByText(/выполняется 0 из 3/).waitFor();
+    assert.equal(await saveLimits.isDisabled(), true);
+    scenario = "conflict";
+    data.dispatcher.http_last_minute = 17;
+    await threads.fill("4");
+    await saveLimits.click();
+    await settings.getByText(/изменены другим администратором/).waitFor();
+    assert.equal(limitUpdates[1].revision, 2);
+    assert.equal(await threads.inputValue(), "4");
+    assert.equal(await saveLimits.isDisabled(), true);
+    await button("Принять текущие").click();
+    assert.equal(await threads.inputValue(), "5");
+    assert.equal(limitUpdates.length, 2);
+    scenario = "full";
+    await confirm.waitFor();
     assert.equal(await button("Проверить все").isDisabled(), true);
     assert.equal(await button("Проверить").first().isDisabled(), true);
     assert.equal(await page.getByLabel("Ротация Прокси 1", { exact: true }).isDisabled(), true);
@@ -284,8 +353,13 @@ async function run() {
     assert.equal(await button("Проверить все").isDisabled(), true);
     assert.equal(await button("Проверить").first().isDisabled(), true);
     assert.equal(actions.length, 2);
+    scenario = "legacy";
+    await page.reload();
+    await monitor.waitFor();
+    assert.equal(await settings.count(), 0);
+    assert.equal(await button("Проверить все").isDisabled(), true);
     assert.deepEqual(errors, []);
-    console.log("MOBIS history, monitoring, individual checks, counter reset, pause and confirmed recovery passed");
+    console.log("MOBIS limits, history, monitoring, individual checks, counter reset, pause and confirmed recovery passed");
   } finally {
     await browser.close();
   }

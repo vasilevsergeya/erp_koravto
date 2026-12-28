@@ -116,7 +116,7 @@ def stock_snapshot(pool):
         busy=sum(r["busy"] for r in rows),
         rotation="round_robin",
         direct_fallback=False,
-        min_interval_seconds=pool.settings.proxy_min_interval_seconds,
+        min_interval_seconds=pool.dispatcher.limits.proxy_interval_seconds,
         max_attempts=5,
     )
 
@@ -133,6 +133,8 @@ async def dispatch(pool, data, stock_only):
         if op == "status":
             return stock_snapshot(pool)
         raise ValueError()
+    if op == "limits":
+        return await pool.set_limits({k: v for k, v in data.items() if k != "op"})
     if op == "history":
         return await pool.client.history.query(**{k: v for k, v in data.items() if k != "op"})
     if op == "lease":
@@ -160,6 +162,7 @@ async def control(client, directory):
     await history.start()
 
     async def serve(reader, writer, stock_only):
+        data = None
         try:
             async with asyncio.timeout(65):
                 data = json.loads(await reader.readline())
@@ -169,7 +172,10 @@ async def control(client, directory):
             reply = dict(status=409, detail=str(exc))
         except (ValueError, TypeError, KeyError):
             reply = dict(
-                status=422, detail="Проверьте адрес, порт и данные авторизации."
+                status=422,
+                detail=("Проверьте количество потоков и интервалы."
+                        if isinstance(data, dict) and data.get("op") == "limits"
+                        else "Проверьте адрес, порт и данные авторизации."),
             )
         except Exception as exc:
             log.error("Proxy service failure: %s", type(exc).__name__)

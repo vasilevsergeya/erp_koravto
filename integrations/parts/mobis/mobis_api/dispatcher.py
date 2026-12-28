@@ -1,7 +1,7 @@
 """One rate budget and circuit breaker for all outbound catalogue traffic.
 
 The MOBIS service runs a single event loop. There is no second queue in a
-worker or in a health check. Only the pause needs to survive a service restart.
+worker or in a health check. Both pauses and operator limits survive a restart.
 """
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import math
 import time
 from collections import Counter, deque
 from contextvars import ContextVar
+from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 
 from .parser import (
@@ -41,9 +42,30 @@ def retry_seconds(value: str | None) -> float:
         return 0
 
 
+@dataclass(frozen=True)
+class Limits:
+    revision: int
+    max_concurrent: int
+    global_interval_seconds: float
+    proxy_interval_seconds: float
+
+    @classmethod
+    def parse(cls, values):
+        # The private socket is a separate trust boundary from the admin API.
+        item = cls(**values)
+        if type(item.revision) is not int or not 1 <= item.revision < 2**63:
+            raise ValueError("revision")
+        if type(item.max_concurrent) is not int or not 1 <= item.max_concurrent <= 20:
+            raise ValueError("max_concurrent")
+        for value, minimum in ((item.global_interval_seconds, .25), (item.proxy_interval_seconds, 1)):
+            if type(value) not in (int, float) or not minimum <= value <= 10 or round(value, 2) != value:
+                raise ValueError("interval")
+        return item
+
+
 class Dispatcher:
-    def __init__(self, interval: float = 1.0):
-        self.interval = interval
+    def __init__(self, interval: float = 1.0, proxy_interval: float = 1.0):
+        self.limits = Limits(1, 2, interval, proxy_interval)
         self.reason = ""
         self.paused_at = self.retry_at = None
         self.persist = None
@@ -52,7 +74,7 @@ class Dispatcher:
         self._active = set()
         self._starts = deque()
         self._failures = {}
-        self._next = 0.0
+        self._last_start = -math.inf
         self._seq = 0
         self._pending = Counter()
 
@@ -179,7 +201,12 @@ class Dispatcher:
         while self._starts and self._starts[0] <= now - 60:
             self._starts.popleft()
 
-    async def enter(self, index):
+    def configure(self, limits: Limits):
+        # Do not recreate the dispatcher or clear active work, pauses or counters.
+        self.limits = limits
+        self._changed.set()
+
+    async def enter(self, index, *, previous=-math.inf):
         """Admit a single HTTP start, including warm-ups and redirects.
 
         Earlier deadlines win. A queued bulk request outranks a newly arriving
@@ -189,7 +216,7 @@ class Dispatcher:
         key = self._seq
         kind = source.get()
         rank = time.monotonic() + 2 * PRIORITIES[kind]
-        self._waiting[key] = (rank, key)
+        self._waiting[key] = (rank, previous)
         self._pending[kind] += 1
         self._changed.set()
         try:
@@ -197,15 +224,23 @@ class Dispatcher:
                 if not self.permits(index):
                     raise Paused()
                 now = time.monotonic()
-                delay = None
-                if len(self._active) < 2 and min(self._waiting.values())[1] == key:
-                    delay = self._next - now
-                    if delay <= 0:
-                        self._next = now + self.interval
-                        self._active.add(index)
-                        self._trim(now)
-                        self._starts.append(now)
-                        return
+                # Re-evaluate against actual timestamps on every wakeup, including
+                # a settings change during a redirect or a wait for a free slot.
+                limits = self.limits
+                delay = previous + limits.proxy_interval_seconds - now
+                if delay <= 0:
+                    delay = None
+                    # A cooling proxy must not hold up eligible work on other slots.
+                    first = min((score, k) for k, (score, last) in self._waiting.items()
+                                if last + limits.proxy_interval_seconds <= now)
+                    if len(self._active) < limits.max_concurrent and first[1] == key:
+                        delay = self._last_start + limits.global_interval_seconds - now
+                if delay is not None and delay <= 0:
+                    self._last_start = now
+                    self._active.add(index)
+                    self._trim(now)
+                    self._starts.append(now)
+                    return
                 self._changed.clear()
                 try:
                     async with asyncio.timeout(delay):
@@ -228,4 +263,4 @@ class Dispatcher:
                     paused=self.paused, reason=self.display_reason, paused_at=self.paused_at,
                     manual_check_allowed=self.manual_check_allowed,
                     retry_at=self.retry_at if self.retry_at and self.retry_at > time.time() else None,
-                    interval=self.interval)
+                    interval=self.limits.global_interval_seconds)

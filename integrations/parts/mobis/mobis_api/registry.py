@@ -9,6 +9,7 @@ import logging
 import re
 import sqlite3
 import time
+from dataclasses import asdict, replace
 from pathlib import Path
 from urllib.parse import urlsplit, unquote, quote
 
@@ -24,7 +25,7 @@ from .parser import (
     parse_price,
 )
 from .config import SUPPORTED_PROXY_SCHEMES
-from .dispatcher import Paused, manual_slot, source
+from .dispatcher import Limits, Paused, manual_slot, source
 
 RECHECK = 1800
 CAPACITY = 20
@@ -135,7 +136,7 @@ def initial(i, url, rev=1):
 
 class Registry(ProxyPool):
     def __init__(self, client, path):
-        super().__init__(client.settings)
+        super().__init__(client.settings, client.dispatcher)
         if (
             len(self.states) != CAPACITY
             or len(
@@ -156,12 +157,22 @@ class Registry(ProxyPool):
         PRAGMA journal_mode=WAL;
         PRAGMA synchronous=NORMAL;
         CREATE TABLE IF NOT EXISTS pool(id INTEGER PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS request_limits(
+            id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,
+            max_concurrent INTEGER NOT NULL, global_interval_seconds REAL NOT NULL,
+            proxy_interval_seconds REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS denials(
             host TEXT NOT NULL, port INTEGER NOT NULL, denied_at REAL NOT NULL,
             PRIMARY KEY(host, port));
         CREATE TABLE IF NOT EXISTS alerts(id INTEGER PRIMARY KEY, proxy INTEGER, endpoint TEXT,
             reason TEXT, created REAL, next REAL DEFAULT 0, attempts INTEGER DEFAULT 0, sent REAL);
         """)
+        saved_limits = self.db.execute(
+            "SELECT revision,max_concurrent,global_interval_seconds,proxy_interval_seconds "
+            "FROM request_limits WHERE id=1"
+        ).fetchone()
+        if saved_limits:
+            self.dispatcher.configure(Limits.parse(dict(saved_limits)))
         self.rows = []
         with self.db:
             for s in self.states:
@@ -188,6 +199,25 @@ class Registry(ProxyPool):
                     self.save(s)
         self.client.dispatcher.attach(self.db, self.rows)
         self.reindex()
+
+    async def set_limits(self, values):
+        requested = Limits.parse(values)
+        async with self.condition:
+            if requested.revision != self.dispatcher.limits.revision:
+                raise Conflict("Настройки запросов уже изменены. Обновите данные.")
+            limits = replace(requested, revision=requested.revision + 1)
+            # Publish only after commit. No await between checking the revision,
+            # committing and waking all HTTP, page and proxy waiters.
+            with self.db:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO request_limits "
+                    "(id,revision,max_concurrent,global_interval_seconds,proxy_interval_seconds) "
+                    "VALUES (1,:revision,:max_concurrent,:global_interval_seconds,:proxy_interval_seconds)",
+                    asdict(limits),
+                )
+            self.dispatcher.configure(limits)
+            self.condition.notify_all()
+            return asdict(limits)
 
     def reindex(self):
         self.client._states_by_proxy = {s.proxy: s for s in self.states if s.proxy}
@@ -309,7 +339,8 @@ class Registry(ProxyPool):
             "SELECT COUNT(*) FROM alerts WHERE sent IS NULL"
         ).fetchone()[0]
         return dict(proxies=result, capacity=CAPACITY, pending=pending,
-                    dispatcher=self.client.dispatcher.snapshot(self.client.cache))
+                    limits=asdict(self.dispatcher.limits),
+                    dispatcher=self.dispatcher.snapshot(self.client.cache))
 
     def start(self, s):
         r = self.rows[s.index]
@@ -477,9 +508,13 @@ class Registry(ProxyPool):
             error = exc
             raise
         except (MobisSourceError, MobisClientError, TimeoutError) as exc:
-            error = exc
-            self.client.dispatcher.observe(s.index, exc, check=True)
-            await self.client._discard_client(s)
+            if isinstance(exc, TimeoutError) and s.waiting_for_http:
+                # A local queue deadline says nothing about the remote proxy.
+                error = Paused("Local queue timeout")
+            else:
+                error = exc
+                self.dispatcher.observe(s.index, exc, check=True)
+                await self.client._discard_client(s)
         except Exception as exc:
             # A failed parser or transport must never look like a successful check.
             error = exc

@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app.api import auth, proxies
 
@@ -112,6 +113,50 @@ def test_reset_proxy_counters_requires_admin_and_revision(monkeypatch, proxy_api
     pool.assert_awaited_once_with("reset-counters", id=7, revision=3)
     pool.side_effect = HTTPException(409, "Прокси занят.")
     assert client.post(path, json={"revision": 3}).status_code == 409
+
+
+def test_request_limits_require_admin_and_current_revision(monkeypatch, proxy_api):
+    client, user = proxy_api
+    path = "/api/admin/proxies/limits"
+    body = dict(revision=1, max_concurrent=3, global_interval_seconds=1.25, proxy_interval_seconds=4)
+    updated = dict(body, revision=2)
+    pool = AsyncMock(return_value=updated)
+    monkeypatch.setattr(proxies, "call_pool", pool)
+    user.role = "manager"
+    assert client.put(path, json=body).status_code == 403
+    pool.assert_not_awaited()
+    user.role = "admin"
+    response = client.put(path, json=body)
+    assert response.status_code == 200 and response.json() == updated
+    pool.assert_awaited_once_with("limits", **body)
+    pool.side_effect = HTTPException(409, "Настройки изменились.")
+    assert client.put(path, json=body).status_code == 409
+
+
+def test_request_limits_reject_invalid_settings_before_pool(monkeypatch, proxy_api):
+    client, _ = proxy_api
+    path = "/api/admin/proxies/limits"
+    body = dict(revision=1, max_concurrent=1, global_interval_seconds=0.25, proxy_interval_seconds=1)
+    pool = AsyncMock(return_value=dict(body, revision=2))
+    monkeypatch.setattr(proxies, "call_pool", pool)
+    for bad in [
+        {}, dict(body, revision=0), dict(body, revision=True), dict(body, force=True),
+        dict(body, max_concurrent=0), dict(body, max_concurrent=21), dict(body, max_concurrent=1.5),
+        dict(body, max_concurrent=True), dict(body, global_interval_seconds=0.24),
+        dict(body, global_interval_seconds=10.01), dict(body, global_interval_seconds="1"),
+        dict(body, global_interval_seconds=0.251), dict(body, global_interval_seconds=1.00000000001),
+        dict(body, proxy_interval_seconds=0.99), dict(body, proxy_interval_seconds=10.01),
+        dict(body, proxy_interval_seconds=True), dict(body, proxy_interval_seconds=1.001),
+    ]:
+        assert client.put(path, json=bad).status_code == 422, bad
+    for invalid in [float("inf"), float("nan")]:
+        with pytest.raises(ValidationError):
+            proxies.RequestLimits.model_validate(dict(body, global_interval_seconds=invalid))
+    pool.assert_not_awaited()
+    assert client.put(path, json=body).status_code == 200
+    upper = dict(revision=2, max_concurrent=20, global_interval_seconds=10, proxy_interval_seconds=10)
+    pool.return_value = dict(upper, revision=3)
+    assert client.put(path, json=upper).json() == pool.return_value
 
 
 def test_source_resume_needs_admin_and_confirmed_timestamp(monkeypatch, proxy_api):

@@ -55,11 +55,18 @@ type Draft = {
   updated_at: number;
   resume_at: number | null;
 };
+type Limits = {
+  revision: number;
+  max_concurrent: number;
+  global_interval_seconds: number;
+  proxy_interval_seconds: number;
+};
 type Data = {
   proxies: Row[];
   capacity: number;
   pending: number;
   dispatcher?: Dispatcher;
+  limits?: Limits;
   drafts?: Draft[] | null;
 };
 type Form = Pick<
@@ -152,14 +159,159 @@ function runAction(row: Row, action: RowAction) {
   });
 }
 
+// A manual check or poll started before a save can finish after the PUT.
+function latestLimits(previous?: Limits, incoming?: Limits) {
+  return previous && (!incoming || previous.revision > incoming.revision)
+    ? previous
+    : incoming;
+}
+
+function limitInputs(limits: Limits) {
+  return {
+    revision: limits.revision,
+    max_concurrent: String(limits.max_concurrent),
+    global_interval_seconds: limits.global_interval_seconds.toLocaleString("ru-RU"),
+    proxy_interval_seconds: limits.proxy_interval_seconds.toLocaleString("ru-RU"),
+  };
+}
+
+const limitFields = [
+  { key: "max_concurrent", label: "Количество потоков", hint: "1–20 запросов одновременно", min: 1, max: 20 },
+  { key: "global_interval_seconds", label: "Общая пауза, с", hint: "0,25–10 с между стартами", min: 0.25, max: 10 },
+  { key: "proxy_interval_seconds", label: "Пауза на каждом прокси, с", hint: "1–10 с после ответа", min: 1, max: 10 },
+] as const;
+
+function RequestLimits({
+  limits,
+  onSaved,
+  refresh,
+}: {
+  limits: Limits;
+  onSaved: (next: Limits) => void;
+  refresh: () => void;
+}) {
+  // Only edits keep a private copy. Background refreshes update the live values.
+  const [draft, setDraft] = useState<ReturnType<typeof limitInputs>>();
+  const [saving, setSaving] = useState(false);
+  const [savedRevision, setSavedRevision] = useState<number>();
+  const [error, setError] = useState("");
+  const values = draft ?? limitInputs(limits);
+  const stale = values.revision !== limits.revision;
+  const parse = (s: string) => Number(s.trim().replace(",", "."));
+  const invalid = limitFields.filter(({ key, min, max }) => {
+    const raw = values[key].trim();
+    const pattern = key === "max_concurrent" ? /^\d+$/ : /^\d+(?:[.,]\d{1,2})?$/;
+    return !pattern.test(raw) || parse(raw) < min || parse(raw) > max;
+  });
+  const changed = limitFields.some(({ key }) => parse(values[key]) !== limits[key]);
+  const canSave = changed && !saving && !stale && !invalid.length;
+  async function save() {
+    if (!canSave) return;
+    setSaving(true);
+    setError("");
+    try {
+      const next = await api<Limits>(base + "/limits", "PUT", {
+        revision: values.revision,
+        max_concurrent: parse(values.max_concurrent),
+        global_interval_seconds: parse(values.global_interval_seconds),
+        proxy_interval_seconds: parse(values.proxy_interval_seconds),
+      });
+      onSaved(next);
+      setDraft(undefined);
+      setSavedRevision(next.revision);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) {
+        setError("Настройки изменились. Обновите данные и проверьте значения.");
+        refresh();
+      } else {
+        setError(msg(e));
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <form
+      className="pa-limits"
+      aria-label="Настройки запросов"
+      autoComplete="off"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      <div className="pa-limits-heading">
+        <strong>Настройки запросов</strong>
+        <span>Для всех запросов к MOBIS из 1С, диалогов, внешнего API и служебных проверок</span>
+      </div>
+      <div className="pa-limits-fields">
+        {limitFields.map(({ key, label, hint }) => (
+          <TextInput
+            key={key}
+            label={label}
+            description={hint}
+            inputMode={key === "max_concurrent" ? "numeric" : "decimal"}
+            size="xs"
+            value={values[key]}
+            disabled={saving}
+            error={invalid.some((field) => field.key === key)}
+            onChange={(e) => {
+              setDraft({ ...values, [key]: e.currentTarget.value });
+              setError("");
+              setSavedRevision(undefined);
+            }}
+          />
+        ))}
+        <div className="pa-limits-actions">
+          <Button type="submit" size="xs" color="teal.9" loading={saving} disabled={!canSave}>
+            Сохранить настройки
+          </Button>
+          {draft && (
+            <Button
+              type="button"
+              size="xs"
+              variant="subtle"
+              color="gray.8"
+              disabled={saving}
+              onClick={() => {
+                setDraft(undefined);
+                setError("");
+              }}
+            >
+              {stale ? "Принять текущие" : "Отменить"}
+            </Button>
+          )}
+        </div>
+      </div>
+      {stale && !saving ? (
+        <div role="alert" className="pa-warn">
+          Настройки изменены другим администратором. Сейчас действует лимит{" "}
+          {limits.max_concurrent}, общая пауза {limits.global_interval_seconds.toLocaleString("ru-RU")} с,
+          на прокси {limits.proxy_interval_seconds.toLocaleString("ru-RU")} с. Примите текущие значения перед правкой.
+        </div>
+      ) : error ? (
+        <div role="alert" className="pa-warn">{error}</div>
+      ) : invalid.length ? (
+        <div role="alert" className="pa-warn">
+          Проверьте диапазоны. Число потоков должно быть целым, паузы можно указать с точностью до сотых секунды.
+        </div>
+      ) : savedRevision === limits.revision ? (
+        <div role="status">Настройки запросов сохранены. Защитные паузы и блокировки сохраняются.</div>
+      ) : null}
+    </form>
+  );
+}
+
 function Monitor({
   status,
+  limits,
   drafts,
   resume,
   resuming,
   checking,
 }: {
   status: Dispatcher;
+  limits?: Limits;
   drafts: Data["drafts"];
   resume: (at: number) => void;
   resuming: boolean;
@@ -215,10 +367,10 @@ function Monitor({
           <span>
             <strong>{status.http_last_minute}</strong> за 60 с
           </span>
-          <span>Интервал от {status.interval.toLocaleString("ru-RU")} с</span>
+          <span>Интервал от {(limits?.global_interval_seconds ?? status.interval).toLocaleString("ru-RU")} с</span>
         </div>
         <div>
-          <b>В очереди · выполняется {status.active}</b>
+          <b>В очереди · выполняется {status.active}{limits && ` из ${limits.max_concurrent}`}</b>
           <span>
             1С и другие внешние <strong>{queued.onec}</strong>
           </span>
@@ -312,7 +464,7 @@ export function Proxies() {
       const v = await api<Data>(base);
       if (stamp === generation.current) {
         if (!canCheck(v.dispatcher)) stopChecks.current = true;
-        setData(v);
+        setData((prev) => ({ ...v, limits: latestLimits(prev?.limits, v.limits) }));
         setError("");
         return v;
       }
@@ -486,7 +638,11 @@ export function Proxies() {
         const health = checked?.health;
         ++generation.current;
         current = result;
-        setData((prev) => ({ ...result, drafts: prev?.drafts }));
+        setData((prev) => ({
+          ...result,
+          drafts: prev?.drafts,
+          limits: latestLimits(prev?.limits, result.limits),
+        }));
         if (health === "ok" && checked) {
           ok++;
           if (isBlocked(row) && inRotation(checked)) restored++;
@@ -599,14 +755,25 @@ export function Proxies() {
       {data?.dispatcher && (
         <Monitor
           status={data.dispatcher}
+          limits={data.limits}
           drafts={data.drafts}
           resume={resume}
           resuming={resuming}
           checking={!!batch || Object.values(busy).includes("check")}
         />
       )}
+      {data?.limits && (
+        <RequestLimits
+          limits={data.limits}
+          onSaved={(next) =>
+            setData((prev) => prev && { ...prev, limits: latestLimits(prev.limits, next) })
+          }
+          refresh={() => void refresh()}
+        />
+      )}
       <div className="pa-info">
-        Интервал 1 с на прокси · Одна ручная проверка на адрес ·{" "}
+        {data?.limits && `Интервал ${data.limits.proxy_interval_seconds.toLocaleString("ru-RU")} с на прокси · `}
+        Одна ручная проверка на адрес ·{" "}
         {!canCheck(data?.dispatcher)
           ? "Ручные проверки приостановлены"
           : paused

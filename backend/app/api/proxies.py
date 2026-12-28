@@ -58,6 +58,22 @@ class Resume(BaseModel):
     confirmed: bool
 
 
+class RequestLimits(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    revision: int = Field(ge=1, le=2**63 - 1)
+    max_concurrent: int = Field(ge=1, le=20)
+    global_interval_seconds: float = Field(ge=0.25, le=10, multiple_of=0.01)
+    proxy_interval_seconds: float = Field(ge=1, le=10, multiple_of=0.01)
+
+    @field_validator("global_interval_seconds", "proxy_interval_seconds")
+    @classmethod
+    def check_precision(cls, seconds: float) -> float:
+        # Float multiple_of permits a small tolerance. Do not silently round user input.
+        if round(seconds, 2) != seconds:
+            raise ValueError("Укажите паузу с точностью до сотых секунды.")
+        return seconds
+
+
 class DraftProgress(BaseModel):
     # Keep the draft's text, customer details and article list out of this response.
     draft_id: str
@@ -185,6 +201,11 @@ async def resume_source(data: Resume):
 @router.post("")
 async def add_proxy(data: Edit):
     return await save_proxy(0, data)
+
+
+@router.put("/limits", response_model=RequestLimits)
+async def update_limits(data: RequestLimits):
+    return await call_pool("limits", **data.model_dump())
 
 
 @router.put("/{proxy_id}")
