@@ -333,3 +333,234 @@ def test_configuration_change_disables_link_without_busy_loop(case, monkeypatch)
         chat = db.get(Conversation, case.cid)
         assert chat.onec_config == "other" and chat.onec_next_at > now()
         assert not db.get(Link, case.cid).active
+
+
+@pytest.fixture
+def reviewed(case, monkeypatch):
+    """A marked anchor, a live order and a partial code match from a different buyer."""
+    from copy import deepcopy
+
+    from app.api import onec_orders
+
+    with case.session.begin() as db:
+        chat = db.get(Conversation, case.cid)
+        params = {k: v for k, v in case.args.items() if k not in ("contact_type", "contact_value")}
+        params.update(
+            expected_identity_id=chat.customer_identity_id,
+            expected_channel_id=chat.channel_id,
+            expected_config="test",
+            expected_buyer="Buyer",
+            invoice_date="2026-03-26",
+        )
+        db.get(Message, case.message).body = "What happened to order #7788?"
+
+    anchor = dict(
+        case.remote.invoice,
+        client="Buyer",
+        channel="#7788",
+        project="test",
+        country="US",
+        country_name="United States",
+        status="Заказ принят",
+        amount=120,
+        currency="840",
+        deletion_mark=True,
+    )
+    live = dict(anchor, id=uid(), number="TEST-0002", channel="#7789", deletion_mark=False)
+    other = dict(
+        live,
+        id=uid(),
+        number="TEST-0003",
+        channel="#7790",
+        client_code="TEST-2",
+        client="Unrelated",
+        client_emails=["other@example.invalid"],
+    )
+    page = dict(
+        page=1,
+        page_size=100,
+        total=3,
+        orders=[other, anchor, live],
+        filters=dict(projects=["test"], countries=["US"], statuses=["Заказ принят"]),
+        include_deleted=True,
+    )
+    calls = []
+
+    def fetch(values, query):
+        if query == {"id": case.remote.invoice["id"]}:
+            return deepcopy(case.remote.invoice)
+        assert values == SETTINGS
+        assert query == dict(q="TEST", include_deleted=1, contacts=1, page=1, page_size=100)
+        calls.append(query.copy())
+        return deepcopy(page)
+
+    monkeypatch.setattr(onec_orders, "fetch_connected", fetch)
+    return SimpleNamespace(params=params, anchor=anchor, live=live, page=page, calls=calls)
+
+
+def assert_no_review_link(case):
+    with case.session() as db:
+        assert db.get(Link, case.cid) is None
+        assert db.get(Conversation, case.cid).onec_clients == []
+        assert not db.scalar(select(CustomerIdentity.id).where(CustomerIdentity.type == "email"))
+
+
+def test_reviewed_link_filters_deleted_and_partial_code_matches(case, reviewed):
+    activate = links.activate_reviewed_dialog_link
+    assert activate(**reviewed.params, dry_run=True) == "ready"
+    assert_no_review_link(case)
+    assert activate(**reviewed.params, dry_run=False) == "linked"
+    assert activate(**reviewed.params, dry_run=False) == "already_linked"
+    reviewed.calls.clear()
+    case.remote.calls.clear()
+    status = refresh(case)
+    assert reviewed.calls and case.remote.calls == ["/prod/hs/koravto/customers"]
+    assert status["status"] == "matched"
+    (account,) = status["clients"]
+    assert account["name"] == "Buyer"
+    assert [row["number_1c"] for row in account["orders"]] == [reviewed.live["number"]]
+    assert account["realizations"] == [reviewed.live["channel"]]
+    assert "other@example.invalid" not in str(account)
+    with case.session() as db:
+        link = db.get(Link, case.cid)
+        assert link.active and link.invoice_id == reviewed.anchor["id"]
+        assert db.get(Customer, case.owner).order_count == 1
+        assert not db.scalar(select(CustomerIdentity.id).where(CustomerIdentity.type == "email"))
+
+    reviewed.live["deletion_mark"] = True
+    status = refresh(case)
+    assert status["status"] == "matched"
+    assert status["clients"][0]["orders"] == status["clients"][0]["realizations"] == []
+    with case.session() as db:
+        assert db.get(Customer, case.owner).order_count == 0
+
+
+@pytest.mark.parametrize("removed", [True, False])
+def test_reviewed_anchor_must_remain_with_same_buyer(case, reviewed, removed):
+    assert links.activate_reviewed_dialog_link(**reviewed.params, dry_run=False) == "linked"
+    if removed:
+        reviewed.page["orders"].remove(reviewed.anchor)
+        reviewed.page["total"] -= 1
+    else:
+        reviewed.anchor["client_code"] = "TEST-2"
+    assert refresh(case)["clients"] == []
+    with case.session() as db:
+        assert not db.get(Link, case.cid).active
+        assert db.get(Customer, case.owner).order_count is None
+
+
+def test_reviewed_conflicting_phone_does_not_override_another_buyer(case, reviewed):
+    case.remote.phones = [dict(name="Other", phones=[PHONE], realizations=[], orders=[])]
+    assert links.activate_reviewed_dialog_link(**reviewed.params, dry_run=False) == "phone_conflict"
+    assert_no_review_link(case)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"number": "TEST-REISSUED"},
+        {"client_code": "TEST-2"},
+        {"client": "Different Buyer"},
+        {"date": "2026-03-27T00:00:00"},
+    ],
+)
+def test_reviewed_rejects_replaced_invoice_before_writing(case, reviewed, change):
+    reviewed.anchor.update(change)
+    result = links.activate_reviewed_dialog_link(**reviewed.params, dry_run=False)
+    assert result == "invoice_owner_changed"
+    assert_no_review_link(case)
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("include_deleted", None),
+        ("include_deleted", 1),
+        ("include_deleted", False),
+        ("deletion_mark", None),
+        ("deletion_mark", 0),
+        ("deletion_mark", "false"),
+    ],
+)
+def test_reviewed_requires_explicit_deletion_flags(case, reviewed, key, value):
+    target = reviewed.page if key == "include_deleted" else reviewed.anchor
+    if value is None:
+        del target[key]
+    else:
+        target[key] = value
+    result = links.activate_reviewed_dialog_link(**reviewed.params, dry_run=False)
+    assert result == "invalid_response"
+    assert_no_review_link(case)
+
+
+@pytest.mark.parametrize(
+    "field", ["expected_channel_id", "expected_identity_id", "expected_config"]
+)
+def test_reviewed_rejects_stale_preview(case, reviewed, field):
+    reviewed.params[field] = uid()
+    result = links.activate_reviewed_dialog_link(**reviewed.params, dry_run=False)
+    assert result not in ("ready", "linked", "already_linked")
+    assert_no_review_link(case)
+
+
+def test_automatic_link_never_falls_back_to_reviewed_mode(case, reviewed):
+    assert links.activate_dialog_link(**case.args, dry_run=False) == "missing_inbound_email"
+    assert not reviewed.calls
+    assert_no_review_link(case)
+    assert refresh(case)["status"] == "not_found"
+    assert not reviewed.calls
+
+
+def test_reviewed_exact_chat_id_without_guessed_phone(case, reviewed, monkeypatch):
+    from app.services.customers import chat_identity
+
+    chat_id = "123456789012345"
+    with case.session.begin() as db:
+        chat = db.get(Conversation, case.cid)
+        chat.chat_id = chat.phone = chat_id
+        ident = db.get(CustomerIdentity, chat.customer_identity_id)
+        ident.type = "wazzup_chat"
+        ident.value = chat_identity(chat)
+        ident.verified = False
+    reviewed.params.update(expected_chat_id=chat_id, expected_phone=chat_id)
+
+    async def lookup(self, value):
+        assert value == chat_id
+        return []
+
+    monkeypatch.setattr(links.OneCAdapter, "customers_by_whatsapp_id", lookup)
+    assert links.activate_reviewed_dialog_link(**reviewed.params, dry_run=False) == "linked"
+    assert refresh(case)["status"] == "matched"
+    with case.session.begin() as db:
+        db.get(CustomerIdentity, reviewed.params["expected_identity_id"]).value = "different"
+    assert refresh(case)["clients"] == []
+
+
+@pytest.mark.parametrize(
+    "field,updated", [("date", "2026-03-27T00:00:00"), ("client", "Other"), ("number", "NEW")]
+)
+def test_reviewed_changed_anchor_rejects_stale_approval(case, reviewed, field, updated):
+    reviewed.anchor[field] = updated
+    assert (
+        links.activate_reviewed_dialog_link(**reviewed.params, dry_run=False)
+        == "invoice_owner_changed"
+    )
+    assert_no_review_link(case)
+
+
+def test_reviewed_prevents_unrelated_buyer_in_history(case, reviewed):
+    reviewed.live["client"] = "Another customer"
+    assert links.activate_reviewed_dialog_link(**reviewed.params, dry_run=False) == "buyer_conflict"
+    assert_no_review_link(case)
+
+
+def test_explicit_review_does_not_replace_an_existing_link(case, reviewed):
+    with case.session.begin() as db:
+        db.get(Message, case.message).body = "Contact " + EMAIL
+    assert links.activate_dialog_link(**case.args, dry_run=False) == "linked"
+    assert (
+        links.activate_reviewed_dialog_link(**reviewed.params, dry_run=False)
+        == "existing_link_conflict"
+    )
+    with case.session() as db:
+        assert db.get(Link, case.cid).contact_type == "email"
