@@ -18,6 +18,7 @@ export type MarketConfig = {
   order_status_enabled: boolean;
   order_work_statuses: string[];
   rhd_countries: string[];
+  cyrillic_countries: string[];
   part_groups: Group[];
   unit_names: string[];
   unit_prefixes: string[];
@@ -82,6 +83,8 @@ export function marketError(c: MarketConfig) {
     return "Проверьте список разрешённых статусов заказа.";
   const countries = listError(c.rhd_countries, "countries");
   if (countries) return "Страны с левосторонним движением. " + countries;
+  const cyrillic = listError(c.cyrillic_countries ?? [], "countries");
+  if (cyrillic) return "Страны без проверки русских слов. " + cyrillic;
   const units = listError(c.unit_names, "names") || listError(c.unit_prefixes, "prefixes");
   if (units) return "Агрегаты. " + units;
   for (const group of c.part_groups) {
@@ -155,6 +158,8 @@ export function MarketSettings({ config: c, change }: {
         checked={c.order_warnings_enabled} onChange={e => change("order_warnings_enabled", e.currentTarget.checked)} />
       <ListField label="Страны с левосторонним движением" kind="countries"
         values={c.rhd_countries} onChange={v => change("rhd_countries", v)} />
+      <ListField label="Страны без проверки русских слов по телефону" kind="countries"
+        values={c.cyrillic_countries ?? []} onChange={v => change("cyrillic_countries", v)} />
       <p className="muted">
         Группы деталей определяют, кому показывать предупреждение. «Рынок» действует для всех стран,
         «Правый руль» учитывает страну и слова клиента. Начало номера используется, только если номера нет в каталоге.

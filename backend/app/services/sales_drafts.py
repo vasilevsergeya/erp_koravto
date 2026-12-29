@@ -37,6 +37,7 @@ from app.services.parts_pricing import SaleFormula
 from app.services.reply_templates import has_unfilled
 from app.services.reply_text import paragraphs, salute, strip_greetings
 from app.services.sales_script import active
+from app.services.shipment_reply import local_shipment
 from app.services.site_prices import enrich, notices, select_prices
 from app.services.supplier_facts import (
     CHECK_SUPPLIERS,
@@ -45,6 +46,7 @@ from app.services.supplier_facts import (
     outcome,
     recognized_number,
 )
+from app.services.wazzup_stub import PARTIAL, PREFIX, is_stub, stub_policy
 from app.services.whatsapp_auto import AUTO
 from app.template_data.market_replies import market_cards
 
@@ -70,9 +72,7 @@ def block_too_long(block):
     return len(block) > 20 or any(len(m["text"]) > 6000 for m in block)
 
 
-def collect(db, conversation, cfg):
-    customer = db.get(Customer, conversation.customer_id) if conversation.customer_id else None
-    manager = db.get(User, conversation.assignee_id) if conversation.assignee_id else None
+def incoming_messages(db, conversation):
     visible = select(Message).where(
         Message.conversation_id == conversation.id,
         ~Message.deleted,
@@ -93,6 +93,15 @@ def collect(db, conversation, cfg):
         last_reply = db.scalar(sent_messages.order_by(Message.timeline_at.desc(), Message.id.desc()).limit(1))
     if last_reply:
         incoming = incoming.where(Message.timeline_at >= last_reply.timeline_at)
+    stub = db.scalar(incoming.with_only_columns(Message.id).where(Message.body.startswith(PREFIX)).limit(1))
+    incoming = incoming.where(~Message.body.startswith(PREFIX))
+    return visible, sent_messages, incoming, bool(stub)
+
+
+def collect(db, conversation, cfg):
+    customer = db.get(Customer, conversation.customer_id) if conversation.customer_id else None
+    manager = db.get(User, conversation.assignee_id) if conversation.assignee_id else None
+    visible, sent_messages, incoming, stub = incoming_messages(db, conversation)
     rows = db.scalars(incoming.order_by(Message.timeline_at, Message.id).limit(21)).all()
 
     def entry(m):
@@ -109,7 +118,7 @@ def collect(db, conversation, cfg):
     too_long = block_too_long(block)
     cutoff = now() - timedelta(days=30)
     recent = db.scalars(
-        visible.where(Message.timeline_at >= cutoff).order_by(
+        visible.where(Message.timeline_at >= cutoff, ~Message.body.startswith(PREFIX)).order_by(
             Message.timeline_at, Message.id
         )
     ).all()
@@ -133,7 +142,7 @@ def collect(db, conversation, cfg):
     quoted = " ".join(
         m.body
         for m in quotes
-        if m and m.author_type != AUTO and m.conversation_id == conversation.id
+        if m and not is_stub(m) and m.author_type != AUTO and m.conversation_id == conversation.id
         and not m.deleted and not m.is_private_note
     )
     fact = features(block, quoted)
@@ -143,6 +152,7 @@ def collect(db, conversation, cfg):
         has_vin = visible.with_only_columns(Message.id).where(
             Message.direction == "in",
             Message.timeline_at < cutoff,
+            ~Message.body.startswith(PREFIX),
             Message.body.op("~*")(r"(?<![A-Z0-9])(?=[A-HJ-NPR-Z0-9]{0,16}[A-HJ-NPR-Z])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])"),
         ).limit(1)
         older_vin = db.scalar(has_vin) is not None
@@ -186,6 +196,7 @@ def collect(db, conversation, cfg):
         "market_sent": recent_sent(db, conversation.id) if cfg.market_enabled else {},
         "part_catalog": private_catalog,
         "block": block,
+        "wazzup_stub": bool(stub),
         "has_order": bool(customer and customer.order_count) or any(
             item.get("orders") for item in (conversation.onec_clients or [])),
         "receipt_ids": [m.attachment_id for m in rows if m.attachment_id and m.kind in ("photo", "image")],
@@ -203,6 +214,7 @@ def collect(db, conversation, cfg):
         "cards": cards,
         "scripts": scripts,
         "orders": orders,
+        "shipment_lookup": local_shipment,
         "manual": list(
             set(conversation.order_numbers + (customer.order_numbers if customer else []))
         ),
@@ -250,6 +262,12 @@ def public_facts(quotes, tracking):
 
 
 async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site_lookup=None):
+    block = [m for m in ctx["block"] if not m["text"].startswith(PREFIX)]
+    if block != ctx["block"]:
+        ctx = {**ctx, "block": block, "features": features(block), "wazzup_stub": True,
+               "too_long": block_too_long(block)}
+    if any(m["text"].startswith(PREFIX) for m in ctx["previous"]):
+        ctx = {**ctx, "previous": [m for m in ctx["previous"] if not m["text"].startswith(PREFIX)]}
     f = dict(ctx["features"])
     rules = dict(ctx["scripts"])
     general = rules.pop("general", None)
@@ -276,8 +294,13 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
             "language": "en",
             **extra,
         }
-        return warn(reply, ctx, cfg, f, warnings, drive)
+        reply = warn(reply, ctx, cfg, f, warnings, drive)
+        if ctx.get("wazzup_stub") and ctx["block"]:
+            reply["manager_note"] = "\n".join(filter(None, (reply.get("manager_note"), PARTIAL)))
+        return reply
 
+    if ctx.get("wazzup_stub") and not ctx["block"]:
+        return finish("human", "wazzup_stub", **stub_policy(base))
     if not general:
         return finish("human", "script_not_approved")
     if not ctx["block"]:

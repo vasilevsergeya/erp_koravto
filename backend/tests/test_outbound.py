@@ -439,7 +439,15 @@ class OutboundAcceptance(unittest.TestCase):
             db.commit()
 
     def test_search_pagination_and_order_filters(self):
-        self.queue(text="UniqueSearchToken Желаем проверить")
+        # A mixed-language reply to this synthetic US contact needs confirmation.
+        payload = {"client_id": uid(), "text": "UniqueSearchToken Желаем проверить"}
+        response = self.client.post(f"/api/conversations/{self.conversation_id}/messages", json=payload)
+        self.assertEqual(response.status_code, 409)
+        question = response.json()["detail"]
+        self.assertIn("Желаем проверить", question["warnings"][0])
+        with SessionLocal() as db:
+            self.assertIsNone(db.get(Message, payload["client_id"]))
+        self.queue(**payload, value_confirmation=question["confirmation"])
         for q in ["UniqueSearchToken", "+1 (202) 555-0123"]:
             response = self.client.get("/api/conversations", params={"q": q})
             self.assertEqual(response.status_code, 200, response.text)

@@ -4,6 +4,7 @@ import json
 from collections.abc import Iterable, Iterator
 
 from app.integrations.openai import AIError, output_json
+from app.services.wazzup_stub import PREFIX
 
 SCHEMA = {
     "type": "object",
@@ -30,7 +31,7 @@ def message_batches(rows: Iterable, char_limit: int = 32000) -> Iterator[list[di
     size = 0
     for row in rows:
         text = row.text or ""
-        if not text.strip() and row.kind == "text":
+        if text.startswith(PREFIX) or (not text.strip() and row.kind == "text"):
             continue
         # Imported messages can be longer than a single model input.
         for start in range(0, max(len(text), 1), char_limit):

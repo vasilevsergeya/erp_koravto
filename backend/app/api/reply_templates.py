@@ -101,6 +101,14 @@ def publish(code, row, data, user, db):
         if any(not (r in {"S01", "S02"} or r.isascii() and r.isdecimal() and 1 <= int(r) <= 66) for r in record["rules"]):
             raise ValueError("Неизвестный номер правила")
         layout(codes.get(code, code), record["body"])
+        if code == "T61" and "[PRODUCT LINK]" not in record["body"].splitlines():
+            raise ValueError("T61: нужна строка [PRODUCT LINK] под первой позицией")
+        if code == "T19" and (
+            "was shipped on [SHIP DATE] by [CARRIER]." not in record["body"]
+            or "Track your parcel: [TRACKING LINK]\n\n" not in record["body"]
+            or "[TRACKING NUMBER]" not in record["body"] or "#[ORDER NUMBER]" not in record["body"]
+        ):
+            raise ValueError("Сохраните номер заказа, фразу об отправке, трек-номер и абзац со ссылкой")
         if UNFILLED.search(BRACKET.sub("", record["body"])):
             raise ValueError("Используйте утверждённые квадратные метки")
     except ValueError as exc:
@@ -153,6 +161,12 @@ async def fill(code: str, data: RenderInput, user=Depends(current_user), db: Ses
         raise HTTPException(404, "Диалог не найден")
     customer = db.get(Customer, conversation.customer_id) if conversation.customer_id else None
     values = data.values.copy()
+    if code == "T19":
+        from app.services.ai_config import settings
+        from app.services.onec_customers import customer_snapshot
+        from app.services.shipment_reply import manual_shipment
+
+        values.update(manual_shipment(db, customer_snapshot(conversation, db), values, settings(db)))
     layout_code = bound_codes(db).get(code, code)
     body = revision.snapshot["body"]
     revision_number = revision.version

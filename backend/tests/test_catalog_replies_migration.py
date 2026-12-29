@@ -52,4 +52,10 @@ def test_downgrade_removes_only_draft_confirmation_setting():
         assert connection.scalar(select(Setting.value).where(
             Setting.key == "ai.config_rollback.0038_order_status"
         )) == {"value": status}
+        reply_safety = {key: expected.pop(key) for key in (
+            "confirm_service_text", "cyrillic_countries", "fedex_tracking_link", "ems_tracking_link",
+        )}
+        assert connection.scalar(select(Setting.value).where(
+            Setting.key == "ai.config_rollback.0040_reply_safety"
+        )) == {"value": reply_safety}
         assert connection.scalar(stored) == {"value": expected}

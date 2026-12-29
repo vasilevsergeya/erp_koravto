@@ -151,7 +151,8 @@ def value_label(token):
     return f"{value} {unit}" if unit else value
 
 
-def confirm_edits(db, check, user_id, conversation_id, scope, body, reference=None):
+def confirm_edits(db, check, user_id, conversation_id, scope, body, reference=None, *,
+                  chat=None, customer=None, translated=False):
     from app.services.ai_config import settings
 
     pairs = []
@@ -171,17 +172,21 @@ def confirm_edits(db, check, user_id, conversation_id, scope, body, reference=No
         references.append(reference)
     if references:
         pairs.append(("\n".join(references), "\n".join(remaining)))
-    if not pairs or not settings(db).confirm_draft_value_changes:
-        return
+    from app.services.message_warnings import author_warnings
+
+    cfg = settings(db)
+    notices = author_warnings(body, chat, customer, translated, cfg) if chat is not None else []
+    if not cfg.confirm_draft_value_changes:
+        pairs = []
     removed, added = [], []
     for source, edited in pairs:
         before, after = Counter(values(source)), Counter(values(edited))
         removed.extend(map(value_label, (before - after).elements()))
         added.extend(map(value_label, (after - before).elements()))
-    if not removed:
+    if not removed and not notices:
         return
-    payload = json.dumps([user_id, conversation_id, scope, body, pairs], ensure_ascii=False).encode()
+    payload = json.dumps([user_id, conversation_id, scope, body, pairs, notices], ensure_ascii=False).encode()
     token = hmac.new(config().secret_key.encode(), payload, hashlib.sha256).hexdigest()
     if not hmac.compare_digest(token.encode(), check.value_confirmation.encode()):
         raise HTTPException(409, {"code": "confirm_draft_values", "removed": removed,
-                                  "added": added, "confirmation": token})
+                                  "added": added, "warnings": notices, "confirmation": token})

@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from pydantic import Field
 
 from app.services.reply_text import site_text
+from app.services.wazzup_stub import PREFIX
 
 Language = Annotated[str, Field(pattern=r"^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$")]
 
@@ -88,6 +89,8 @@ TRANSLITERATED_RUSSIAN = {
 
 
 def text_language(body):
+    if (body or "").startswith(PREFIX):
+        return None
     from langdetect import DetectorFactory, detect_langs
     from langdetect.lang_detect_exception import LangDetectException
 
@@ -127,7 +130,7 @@ def text_language(body):
 
 
 def profile_language(body):
-    if not body:
+    if not body or body.startswith(PREFIX):
         return None
     clean = NON_WORD_REFERENCE.sub(" ", site_text(body)[1])
     if sum(c.isalpha() for c in clean) < 15:
@@ -156,7 +159,7 @@ def remember_first_language(db, conversation, message):
             return
         recent = db.execute(select(Message.id, Message.body).join(Conversation)
             .where(Conversation.customer_id == customer.id, Message.direction == "in",
-                   ~Message.deleted, ~Message.is_private_note, Message.body != "",
+                   ~Message.deleted, ~Message.is_private_note, Message.body != "", ~Message.body.startswith(PREFIX),
                    ~Message.kind.in_(["geo","vcard"]))
             .order_by(Message.timeline_at.desc(),Message.created_at.desc(),Message.id.desc())
             .limit(2)).all()

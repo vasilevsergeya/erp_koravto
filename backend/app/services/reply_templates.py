@@ -12,6 +12,7 @@ from app.services.order_numbers import display_number
 SEED = Path(__file__).resolve().parents[1] / "template_data" / "replies_v1.json"
 SLOTS = {
     "[INVOICE ID]": "invoice_id",
+    "[CARRIER]": "carrier", "[SHIP DATE]": "ship_date", "[TRACKING LINK]": "tracking_link",
     "[ORDER NUMBER]": "order_no", "[PART NUMBER]": "part_no", "[DATE]": "date",
     "[AMOUNT]": "amount", "[PRICE]": "amount", "[TRACKING NUMBER]": "tracking",
     "[L × W × H cm]": "dimensions", "[DESCRIPTION]": "description", "[QTY]": "qty",
@@ -34,12 +35,22 @@ def has_unfilled(*texts):
 
 def catalog_list_layout(body):
     lines = [line for line in body.splitlines() if line.strip()]
+    links = "[PRODUCT LINK]" in lines
+    if links:
+        index = lines.index("[PRODUCT LINK]")
+        if (index == 0 or not lines[index - 1].startswith("•") or any(
+            row.startswith("•") for row in lines[:index - 1]
+        ) or lines.count("[PRODUCT LINK]") != 1):
+            raise ValueError("T61: поместите [PRODUCT LINK] под первой строкой списка")
+        lines.pop(index)
     indices = [i for i, line in enumerate(lines) if line.startswith("•")]
     if len(indices) != 6 or indices != list(range(indices[0], indices[0] + 6)):
         raise ValueError("T61 должен содержать подряд шесть строк списка с символом •, по одной для каждого вида")
     start = indices[0]
     intro, rows, phrases = lines[:start], lines[start:start + 6], lines[start + 6:]
-    if len(phrases) != 6:
+    if links and len(phrases) != 7:
+        raise ValueError("После списка T61 нужны шесть фраз и вариант для заказа по ссылкам")
+    if not links and len(phrases) != 6:
         raise ValueError("После списка T61 нужны шесть фраз, каждая на отдельной строке")
     for i, line in enumerate(rows):
         expected = ["[PART NUMBER]", "[DESCRIPTION]", "[PRICE]"] if i < 4 else ["[PART NUMBER]"]
@@ -129,6 +140,11 @@ def signed_template(body, sender_name):
 
 
 def render(code, body, values, groups, customer_name="", sender_name=""):
+    if code == "T19" and "[SHIP DATE]" in body:
+        if not values.get("carrier"):
+            body = body.replace(" by [CARRIER]", "").replace("Track your parcel: [TRACKING LINK]\n\n", "")
+        if not values.get("ship_date"):
+            body = body.replace("was shipped on [SHIP DATE]", "has been shipped")
     spec = layout(code, body)
     if len(groups) != len(spec["groups"]) or any(
         not group and not (code == "order_partial" and i == 0) for i, group in enumerate(groups)

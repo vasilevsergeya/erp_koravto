@@ -59,6 +59,7 @@ export type Conversation = {
   has_ai_draft?: boolean;
 };
 export type Message = {
+  wazzup_stub?: boolean;
   mail?: {subject?: string; signature?: string; image_mime_types?: Record<string, string>; sender?: {email: string}; recipients?: {email: string}[];
           attachments?: string[]; provider_id?: string; reply_to?: string} | null;
   version: number;
@@ -135,7 +136,7 @@ export class ApiError extends Error {
     super(message);
   }
 }
-export type DraftValueQuestion = { removed: string[]; added: string[]; confirmation: string };
+export type DraftValueQuestion = { warnings?: string[]; removed: string[]; added: string[]; confirmation: string };
 export class DraftValueQuestionError extends ApiError {
   constructor(public question: DraftValueQuestion) {
     super("Числа в тексте отличаются от черновика", 409);
