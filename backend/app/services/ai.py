@@ -32,6 +32,7 @@ from app.models import (
     User,
     now,
 )
+from app.services import catalog_retry
 from app.services.ai_config import (
     BASE_PROMPT,
     INTENTS,
@@ -631,16 +632,29 @@ async def generate(adapter, cfg, context, prompt, examples, deadline=None):
     raise AIError("tool_limit")
 
 
-async def process_draft(ctx, draft_id):
+def checking_catalog(draft, cfg):
+    draft.reason = "checking_catalog"
+    if "catalog_started_at" not in draft.policy:
+        start = now().timestamp()
+        draft.policy = {**draft.policy, "catalog_started_at": start,
+                        "catalog_wait_minutes": cfg.catalog_wait_minutes,
+                        "catalog_deadline": start + cfg.catalog_wait_minutes * 60}
+
+
+async def process_draft(ctx, draft_id, *, retry=False):
     with SessionLocal() as db:
         draft = db.scalar(
             select(AIDraft).where(AIDraft.id == draft_id).with_for_update(skip_locked=True)
         )
-        if not draft or draft.state != "queued" or draft.decision != "pending":
+        if not draft or draft.state != ("ready" if retry else "queued") or draft.decision != "pending":
             return
         conversation = db.get(Conversation, draft.conversation_id)
         assert conversation is not None
         cfg = settings(db)
+        if retry and (not draft.entities.get(catalog_retry.TRIED)
+                      or not catalog_retry.eligible(draft, conversation)
+                      or not current(db, draft, conversation)):
+            return
         if not current(db, draft, conversation):
             draft.decision = "superseded"
             draft.reason = "new_message"
@@ -648,6 +662,9 @@ async def process_draft(ctx, draft_id):
             return
         key = get_setting(db, "openai.api_key", "")
         manual_requested = draft.policy.get("manual_requested", False)
+        if retry and (not cfg.enabled or not key or
+                      (conversation.chat_type == "email" and not cfg.auto_prepare_email and not manual_requested)):
+            return
         if conversation.chat_type == "email" and not cfg.auto_prepare_email and not manual_requested:
             draft.state, draft.decision = "disabled", "superseded"
             db.commit()
@@ -664,19 +681,21 @@ async def process_draft(ctx, draft_id):
             db.commit()
             emit("ai.changed", conversations=[conversation.id])
             return
-        from app.services.sales_drafts import assemble, collect, supplier_note
+        from app.services.sales_drafts import assemble, collect
 
         context = collect(db, conversation, cfg)
         context["manual_requested"] = manual_requested
         checkpoint = draft.entities.get(JOB)
-        context["_defer_catalog"] = True
+        context["_defer_catalog"] = not retry
         context["_catalog_job"] = checkpoint
-        draft.state = "generating"
-        if context.get("features", {}).get("parts"):
-            # Also covers a process crash immediately before the first checkpoint.
-            draft.reason = "checking_catalog"
-        draft.lease_until = now() + timedelta(seconds=LOOKUP_SECONDS + 240)
-        draft.updated_at = now()
+        expected = (draft.body, draft.policy.get("options"), draft.updated_at)
+        retry_numbers = draft.policy.get("retry_numbers", [])
+        if not retry:
+            draft.state = "generating"
+            if context.get("features", {}).get("parts"):
+                checking_catalog(draft, cfg)
+            draft.lease_until = now() + timedelta(seconds=LOOKUP_SECONDS + 240)
+            draft.updated_at = now()
         cid = conversation.id
         db.commit()
 
@@ -684,7 +703,7 @@ async def process_draft(ctx, draft_id):
         with SessionLocal.begin() as db:
             row = db.get(AIDraft, draft_id)
             if row and row.decision == "pending":
-                row.reason = "checking_catalog"
+                checking_catalog(row, cfg)
         emit("ai.changed", conversations=[cid])
 
     usage = DraftUsage(draft_id)
@@ -693,7 +712,13 @@ async def process_draft(ctx, draft_id):
     token = current_usage.set(usage)
     try:
         adapter = OpenAIAdapter.billed(key, draft_id=draft_id)
-        result = await assemble(adapter, cfg, context, checking=checking)
+        result = await assemble(adapter, cfg, context, checking=None if retry else checking)
+        if retry:
+            verified = {f.get("number") for f in result["basis"]["facts"]
+                        if f.get("source") in ("Mobis", "Renault")}
+            if (result["kind"] not in ("template", "options") or result.get("catalog_error_numbers")
+                    or not set(retry_numbers) <= verified):
+                return
         reading = context["manager_language"]
         from app.services.translation_values import changed
         from app.services.translations import translate_text
@@ -725,7 +750,15 @@ async def process_draft(ctx, draft_id):
                 select(Conversation).where(Conversation.id == cid).with_for_update()
             )
             row = db.scalar(select(AIDraft).where(AIDraft.id == draft_id).with_for_update())
-            if not row or row.decision != "pending":
+            if (not row or row.decision != "pending" or row.policy.get("manager_edit")
+                    or row.message_id or row.decided_at or row.final_text or row.decision_input):
+                return
+            if retry:
+                if (not catalog_retry.eligible(row, conversation)
+                        or (row.body, row.policy.get("options"), row.updated_at) != expected
+                        or not current(db, row, conversation)):
+                    return
+            elif row.state != "generating" or row.body != expected[0]:
                 return
             if not current(db, row, conversation):
                 row.decision, row.reason = "superseded", "new_message"
@@ -756,15 +789,23 @@ async def process_draft(ctx, draft_id):
                 "reasons": [row.reason] if row.reason else [],
                 **{k: v for k, v in result.items() if k not in ("text", "reason", "language")},
             }
-            if result.get("manager_note"):
-                numbers = result.get("supplier_numbers")
-                conversation.human_reason = supplier_note(numbers, 100) if numbers else result["manager_note"][:100]
+            if result.get("retry_numbers") and not retry and row.state == "ready":
+                catalog_retry.watch(db, row)
+            if retry and conversation.human_reason != draft.policy.get("human_reason"):
+                pass  # A newer, unrelated escalation belongs to the manager.
+            elif result.get("manager_note"):
+                conversation.human_reason = (result.get("human_reason") or result["manager_note"])[:100]
                 alert(db, conversation, conversation.human_reason, cfg)
+            elif retry:
+                conversation.needs_human, conversation.human_reason = False, ""
             elif result["kind"] == "human" and result["reason"] != "script_not_approved":
                 alert(db, conversation, "AI: требуется проверка менеджера", cfg)
     except CatalogPending as pending:
-        await asyncio.to_thread(schedule, draft_id, pending.job)
+        if not retry:
+            await asyncio.to_thread(schedule, draft_id, pending.job)
     except Exception as error:
+        if retry:
+            raise
         code = (
             str(error)
             if isinstance(error, AIError)

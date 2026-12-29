@@ -4,7 +4,7 @@ import asyncio
 import configparser
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -23,7 +23,7 @@ JOB = "catalog_job_v1"
 # Price + stock + occasional Renault fallback, one attempt each, then site enrichment.
 ROW_TIMEOUT = REQUEST_SECONDS * 3 + 15
 LEASE = ROW_TIMEOUT + 30
-PAUSED = {"mobis_blocked", "mobis_no_proxies", "http_401", "http_403", "http_429"}
+PAUSED = {"mobis_paused", "mobis_blocked", "mobis_no_proxies", "http_401", "http_403", "http_429"}
 TRANSIENT = {
     "transport_error",
     "http_408",
@@ -92,6 +92,8 @@ def schedule(draft_id, job):
         row = db.get(AIDraft, draft_id, with_for_update=True)
         if not row or row.decision != "pending" or row.state != "generating":
             return
+        job.update(started_at=row.policy.get("catalog_started_at", now().timestamp()),
+                   wait_minutes=row.policy.get("catalog_wait_minutes", 30))
         row.entities = {**row.entities, JOB: job}
         # A null ARQ lease means the catalog owns this draft. Per-position leases
         # are in the checkpoint, so ARQ recovery cannot expire a waiting list.
@@ -141,6 +143,10 @@ def claim(bulk):
             forget(row)
             return None
         job = row.entities[JOB]
+        if job.get("last_failure") and stamp.timestamp() >= deadline(job):
+            row.entities = {**row.entities, JOB: time_out(job, stamp.timestamp())}
+            row.state, row.updated_at = "queued", stamp
+            return None
         number = next(n for n in job["numbers"] if n not in job["facts"])
         # A previous process may have stopped before its commit. Allow two
         # recoveries of a leased position, then record it as unverified. A bad
@@ -173,6 +179,22 @@ def claim(bulk):
         return row.id, token, number, job["formula"], len(job["numbers"])
 
 
+def deadline(job):
+    return job.get("started_at", float("inf")) + 60 * job.get("wait_minutes", 30)
+
+
+def time_out(job, timestamp):
+    facts = dict(job["facts"])
+    for number in job["numbers"]:
+        if number not in facts:
+            facts[number] = dict(
+                number=number, checked_at=datetime.fromtimestamp(timestamp, timezone.utc).isoformat(),
+                catalog_error=True, error_code="wait_limit", wait_minutes=job["wait_minutes"],
+                last_error_code=job["last_failure"], failed_source=job.get("failed_source", "mobis"),
+            )
+    return {**job, "facts": facts, "completed": len(facts), "due_at": 0}
+
+
 def advance(job, fact, requests, timestamp):
     """Checkpoint only a finished position. A supplier pause never consumes a retry."""
     job = {**job, "requests": job["requests"] + requests, "due_at": 0}
@@ -182,7 +204,10 @@ def advance(job, fact, requests, timestamp):
     renault = not error and fact.get("renault", {}).get("state") == "error"
     if renault:
         error = fact["renault"]
-    code = error.get("error_code")
+    code = error.get("error_code") or fact.get("error_code")
+    job.pop("last_failure", None)
+    if code in PAUSED | TRANSIENT and timestamp >= deadline(job):
+        return time_out(dict(job, last_failure=code, failed_source="renault" if renault else "mobis"), timestamp)
     limit = SUPPLIER_ATTEMPTS - 1 if renault else 2
     if not renault and code in PAUSED:
         job["pauses"] += 1
@@ -196,6 +221,9 @@ def advance(job, fact, requests, timestamp):
         job["facts"] = {**job["facts"], fact["number"]: fact}
         job["completed"] = len(job["facts"])
         job["attempts"] = 0
+    if job["due_at"]:
+        job.update(last_failure=code, failed_source="renault" if renault else "mobis",
+                   due_at=min(job["due_at"], deadline(job)))
     return job
 
 
@@ -226,12 +254,16 @@ def verified_facts(job, stamp):
     result = []
     for number in job["numbers"]:
         fact = job["facts"][number]
-        if "mobis" in fact:
+        if "mobis" in fact and not failure(fact):
             price_at = datetime.fromisoformat(fact.get("price_at", fact["checked_at"]))
             stock_at = datetime.fromisoformat(fact.get("stock_at", fact["checked_at"]))
             price_lifetime = 21600 if fact["mobis"]["price"].get("usd") else 10800
+            # A fresh stock observation must not expire while this job checks later rows.
+            # Older external cache entries still have the original 30 minute lifetime.
+            age = (stamp - stock_at).total_seconds()
+            same_job = stock_at.timestamp() >= job.get("started_at", float("inf"))
             if (
-                not 0 <= (stamp - stock_at).total_seconds() < 1800
+                age < 0 or (age >= 1800 and not same_job)
                 or not 0 <= (stamp - price_at).total_seconds() < price_lifetime
             ):
                 fact = dict(

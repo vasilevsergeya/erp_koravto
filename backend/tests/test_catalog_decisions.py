@@ -93,11 +93,11 @@ def test_shipping_cost_country_abbreviation(wording, expected):
 
 
 def test_supplier_note_keeps_whole_numbers_and_counts_the_rest():
-    from app.services.sales_drafts import supplier_note
+    from app.services.catalog_notes import supplier_note
 
     numbers = [f"SX{n:010}" for n in range(18)]
     note = supplier_note(numbers, 100)
-    shown, suffix = note.removeprefix("запросить поставщиков: ").split(" (ещё ")
+    shown, suffix = note.removeprefix("Нет у дилеров, запросить поставщиков: ").split(" (ещё ")
     assert len(note) <= 100
     assert shown.split(", ") == numbers[:len(shown.split(", "))]
     assert int(suffix[:-1]) == len(numbers) - len(shown.split(", "))

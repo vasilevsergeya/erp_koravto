@@ -146,7 +146,7 @@ def test_verified_catalog_and_no_generation(i, code):
     if i == 58:
         assert "43.75" in result["text"] and "41.20" not in result["text"]
     if code in ("T60", "T59"):
-        assert result["manager_note"] == "запросить поставщиков: " + queries[0]
+        assert result["manager_note"] == "Mobis ответил: в каталоге есть, у дилеров нет. Запросите поставщиков: " + queries[0]
     if code == "T62":
         facts = result["basis"]["facts"]
         assert {"Mobis", "Renault", "MOBS"} == {f["source"] for f in facts}
@@ -639,7 +639,7 @@ class TestSyntheticDialog:
                     assert (
                         row.state == "ready"
                         and c.needs_human
-                        and c.human_reason == "запросить поставщиков: 97133L1100"
+                        and c.human_reason == "Нет у дилеров, запросить поставщиков: 97133L1100"
                     )
                     assert row.auto_at is None and not db.scalar(
                         select(Message.id).where(
@@ -665,7 +665,7 @@ class TestSyntheticDialog:
                 with SessionLocal() as db:
                     assert (
                         db.get(Conversation, fixture_case.cid).human_reason
-                        == "запросить поставщиков: 97133L1100"
+                        == "Нет у дилеров, запросить поставщиков: 97133L1100"
                     )
                 with patch("app.api.ai.get_setting", return_value=uid()):
                     refreshed = fixture_case.client.post(
@@ -688,7 +688,7 @@ class TestSyntheticDialog:
                 with SessionLocal() as db:
                     assert (
                         db.get(Conversation, fixture_case.cid).human_reason
-                        == "запросить поставщиков: 97133L1100"
+                        == "Нет у дилеров, запросить поставщиков: 97133L1100"
                     )
                 transport.assert_not_called()
         finally:

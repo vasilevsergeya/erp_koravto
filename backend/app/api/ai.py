@@ -681,6 +681,8 @@ def pause_draft(draft_id: str, user=Depends(writer), db: Session = Depends(get_d
         row.decided_at = None
     if row.decision != "pending":
         raise HTTPException(409, "Решение уже принято")
+    if row.policy.get("retry_numbers") or row.reason == "checking_catalog":
+        row.policy = {**row.policy, "manager_edit": True}
     row.auto_at = None
     row.mode = "draft"
     db.commit()
