@@ -146,7 +146,7 @@ type Draft = {
   manager_text: string | null;
   manager_language: string;
   reason: string;
-  policy: { kind?: string; passed?: boolean; reasons?: string[]; manager_note?: string; price_notes?: string[]; uncovered?: string;
+  policy: { catalog_deadline?: number; kind?: string; passed?: boolean; reasons?: string[]; manager_note?: string; price_notes?: string[]; uncovered?: string;
     missing_facts?: string[]; not_found_numbers?: string[]; catalog_error_numbers?: string[];
     suggestions?: string[]; options?: {code:string;text:string}[]; translation_comparison?: {source:string;translation:string};
     basis?: {script_version:number|null;templates:Record<string,number>;rules:Record<string,number>;examples:string[];
@@ -336,8 +336,6 @@ export function DraftPanel({
           {pending && !!d?.policy.missing_facts?.length && <Alert color="orange">
             Не хватает: {d.policy.missing_facts.map(k => facts[k] || k).join(", ")}
           </Alert>}
-          {!!d?.policy.not_found_numbers?.length && <p>Номер не найден в каталогах: {d.policy.not_found_numbers.join(", ")}</p>}
-          {!!d?.policy.catalog_error_numbers?.length && <p>Каталог не ответил: {d.policy.catalog_error_numbers.join(", ")}</p>}
           {d?.body && pending && (
             <>
               {warnings.map((label) => (
@@ -508,13 +506,15 @@ export function DraftPanel({
                 </Button>
               </div>
             )}
-          {d?.reason === "checking_catalog" && <p>Проверяется каталог поставщиков…</p>}
+          {pending && d?.reason === "checking_catalog" && d.policy.catalog_deadline && <p>
+            Проверяется каталог. Если он не ответит до {new Date(d.policy.catalog_deadline * 1000).toLocaleTimeString("ru-RU", {hour: "2-digit", minute: "2-digit"})}, цену и наличие нужно будет проверить вручную
+          </p>}
           {d?.policy.manager_note && <Alert color="blue" style={{whiteSpace:"pre-line"}}>{d.policy.manager_note}</Alert>}
           {d?.policy.price_notes?.map(note => <Alert key={note} color="orange">{note}</Alert>)}
           {d?.policy.suggestions?.length ? <p>Подсказки: {d.policy.suggestions.map(code => [code,d.policy.basis?.template_titles?.[code]].filter(Boolean).join(" · ")).join(", ")}</p> : null}
           {d?.policy.options?.map(option => <div key={option.code}>
             <b>{[option.code,d.policy.basis?.template_titles?.[option.code]].filter(Boolean).join(" · ")}</b><p style={{whiteSpace:"pre-wrap"}}>{option.text}</p>
-            {canWrite && pending && <Button size="xs" onClick={()=>{onEdit(d.id,option.text,"en",sendLanguage,option.code);setOpened(false)}}>Выбрать</Button>}
+            {canWrite && pending && <Button size="xs" onClick={async()=>{if(await act("/api/drafts/"+d.id+"/pause")){onEdit(d.id,option.text,"en",sendLanguage,option.code);setOpened(false)}}}>Выбрать</Button>}
           </div>)}
           {d?.policy.uncovered && <p>{d.policy.uncovered}</p>}
           {d?.policy.translation_comparison && <div><p>{d.policy.translation_comparison.source}</p><p>{d.policy.translation_comparison.translation}</p></div>}
@@ -572,6 +572,7 @@ type Config = MarketConfig & {
   auto_prepare_thanks:boolean;
   catalog_year_limit:number;
   catalog_price_limit:number;
+  catalog_wait_minutes:number;
   catalog_ttl_hours:number;
   monthly_limit: number;
   timezone: string;
@@ -838,6 +839,7 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
         <Checkbox label="При расхождении с сайтом ставить в ответ большую цену" checked={c.use_higher_site_price}
           onChange={(e)=>change("use_higher_site_price",e.currentTarget.checked)}/>
         <NumberInput label="Порог T34 по году начала выпуска" value={c.catalog_year_limit} min={1900} max={2100} onChange={v=>change("catalog_year_limit",Number(v))}/>
+        <NumberInput label="Ждать каталог не дольше, минут" value={c.catalog_wait_minutes} min={1} max={1440} allowDecimal={false} onChange={v=>change("catalog_wait_minutes",Number(v))}/>
         <NumberInput label="Порог T34 по цене, USD" value={c.catalog_price_limit} min={0.01} onChange={v=>change("catalog_price_limit",Number(v))}/>
         <NumberInput label="Срок годности проверки каталога, часы" value={c.catalog_ttl_hours} min={1} max={720} onChange={v=>change("catalog_ttl_hours",Number(v))}/>
         <TagsInput label="Запрещённые фразы и обещания" value={c.forbidden} onChange={v=>change("forbidden",v)}/>

@@ -51,6 +51,7 @@ class AIConfig(BaseModel):
     summary_model: str = "gpt-6-luna"
     catalog_year_limit: int = Field(2012, ge=1900, le=2100)
     catalog_price_limit: float = Field(300, gt=0, allow_inf_nan=False)
+    catalog_wait_minutes: int = Field(30, ge=1, le=1440, strict=True)
     catalog_ttl_hours: int = Field(48, ge=1, le=720)
     auto_prepare_email: bool = False
     use_higher_site_price: bool = False

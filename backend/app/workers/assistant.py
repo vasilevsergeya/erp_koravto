@@ -15,11 +15,13 @@ from app.services.notifications import notification_loop
 async def startup(ctx):
     from app.services.catalog_health import monitor
     from app.services.catalog_jobs import catalog_loop
+    from app.services.catalog_retry import retry_loop
     from app.services.order_warnings import warning_loop
     from app.services.translations import translation_loop
 
     configure_logging("assistant")
     ctx["order_warnings"] = asyncio.create_task(warning_loop())
+    ctx["catalog_retry"] = asyncio.create_task(retry_loop())
     ctx["catalog_monitor"] = asyncio.create_task(monitor())
     ctx["short_catalog"] = asyncio.create_task(catalog_loop(bulk=False))
     ctx["bulk_catalog"] = asyncio.create_task(catalog_loop(bulk=True))
@@ -29,7 +31,7 @@ async def startup(ctx):
 
 
 async def shutdown(ctx):
-    for key in ("short_catalog", "bulk_catalog", "order_warnings", "catalog_monitor",
+    for key in ("catalog_retry", "short_catalog", "bulk_catalog", "order_warnings", "catalog_monitor",
                 "ai_recovery", "notification_loop", "translation_loop"):
         ctx[key].cancel()
         with contextlib.suppress(asyncio.CancelledError):

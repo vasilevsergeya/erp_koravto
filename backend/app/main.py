@@ -66,6 +66,9 @@ log = logging.getLogger("crm")
 @asynccontextmanager
 async def lifespan(app):
     configure_logging("api")
+    from app.services.catalog_retry import observe
+
+    recovery = asyncio.create_task(observe(proxies.call_pool))
     alerts = asyncio.create_task(proxies.alert_loop())
     journal = asyncio.create_task(journal_loop())
     tracking = asyncio.create_task(retry_loop())
@@ -74,6 +77,7 @@ async def lifespan(app):
     try:
         yield
     finally:
+        recovery.cancel()
         alerts.cancel()
         journal.cancel()
         tracking.cancel()
@@ -81,7 +85,7 @@ async def lifespan(app):
         for task in delivery:
             task.cancel()
         await asyncio.gather(
-            alerts, journal, tracking, fedex_tracking, *delivery, return_exceptions=True
+            recovery, alerts, journal, tracking, fedex_tracking, *delivery, return_exceptions=True
         )
         engine.dispose()
 

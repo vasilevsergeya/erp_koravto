@@ -258,10 +258,24 @@ async def classify(adapter, model, context, cards, rules):
     return None
 
 
+FITMENT = re.compile(
+    r"\b(?:fits?|fitment|compatib(?:le|ility)|suitable for|works? (?:with|on)|"
+    r"(?:right part|correct) for|подойд[её]т|подход(?:ит|ят)|подойдут|совместим\w*|"
+    r"sirve|le queda|encaja|serve|compatível|encaixa|convient|passt|kompatibel|uyar|uyumlu|"
+    r"[أاويف]?(?:يناسب\w*|تناسب\w*|متوافق\w*|يركب\w*|تركب\w*)|adatto|compatibile)\b"
+    r"|호환|适配|兼容|適合", re.I,
+)
+
+
+def compatibility(d, wording):
+    return ("compatibility" in d.facts or bool(set(d.templates) & {"T36", "T56", "T58"})
+            or bool(FITMENT.search(URL.sub(" ", wording))))
+
+
 def requests_catalog(d, features):
     if not features["parts"]:
         return False
-    if features["only_parts"] or features["vins"] or features.get("history_vin") and "compatibility" in d.facts:
+    if features["only_parts"] or features["vins"] or features.get("history_vin") and compatibility(d, features["wording"]):
         return True
     wording = features["wording"]
     if features.get("unconfirmed_parts") and re.search(rf"\border[ \t]+{SPACED}\b", wording, re.I):
@@ -328,25 +342,26 @@ def select_reply(
     # Resolve explicit business terms within the customer's own scope. These checks complement
     # classification when a short multi-topic question omits a word in one of its clauses.
     wording = f.get("wording", "")
-    compatible = (
-        "compatibility" in d.facts
-        or bool(set(selected) & {"T36", "T56", "T58"})
-        or bool(re.search(r"\b(fit|compatible|подойд[её]т)\b", wording, re.I))
-    )
-    used = bool(re.search(r"\b(used|second.hand|б/у|occasion)\b", wording, re.I))
-    if compatible and (f["product"] or used and f["named_site"]) and "S01" in rules:
+    compatible = compatibility(d, wording)
+    used = bool(re.search(r"\b(used|second.hand|б/у|подержан\w*|occasion|usad[oa]|gebraucht\w*|مستعمل\w*)\b", wording, re.I))
+    if compatible and (f["product"] or f["named_site"]) and "S01" in rules:
         if "S01" not in applied:
             applied.append("S01")
         selected = [k for k in selected if k not in ("T36", "T58")]
         if "T56" not in selected:
             selected.append("T56")
-    if (
+    elif compatible and (used or "T58" in selected) and not (f["product"] or f["named_site"]):
+        selected = [k for k in selected if k not in ("T36", "T32", "T58")]
+        selected.append("T58")
+    elif (
         compatible
         and not (used or f["product"] or f["named_site"] or f["vins"] or history_vin)
         and "T36" in cards
         and "T36" not in selected
     ):
         selected.append("T36")
+    if compatible and set(selected) & {"T56", "T58", "T36"}:
+        selected = [k for k in selected if k not in ("T32", "T35")]
     asks_duration = bool(
         re.search(
             r"how long (?:is|does|will).*?(?:delivery|shipping)|how long (?:does|will).*?take",
@@ -400,7 +415,7 @@ def select_reply(
             continue
         if code not in selected:
             selected.append(code)
-        if not re.search(r"\b(fit|compatible|compatibility)\b", wording, re.I):
+        if not compatible:
             selected = [k for k in selected if k not in ("T36", "T56", "T58")]
         if not re.search(r"how (?:long|much)|cost|rate", wording, re.I):
             selected = [k for k in selected if k not in ("T41", "T43", "T54")]
@@ -467,6 +482,11 @@ def select_reply(
         if banned[0] == 55 and re.search(r"(?:not|doesn.t) fit", wording, re.I):
             hints.append("T52")
         return result("human", "rule_" + str(banned[0]), list(dict.fromkeys(hints)))
+    if (compatible and (f["vins"] or history_vin) and not answers
+            and not (f["product"] or f["named_site"] or used or "T58" in selected)):
+        if manual_requested and d.no_reply and not re.search(r"[?？؟]", wording):
+            return result("acknowledge", ids=[])
+        return result("human", "missing_compatibility", selected)
     plain = not (f["parts"] or f["vins"] or f["orders"] or f.get("attachment") or
                  f["photo"] or f["other_link"] or f["product"] or re.search(r"[?？؟]", wording))
     greet = GREETING.match(wording.strip())
@@ -557,7 +577,7 @@ def select_reply(
         if len(selected) == 1 and wording.count("?") <= 1:
             topics = 1
     want = bool(answers)
-    if f["product"] and "price" in d.facts and "compatibility" not in d.facts and not f["parts"]:
+    if f["product"] and "price" in d.facts and not compatible and not f["parts"]:
         return result("human", "product_page_price", ["T37"])
     for k in list(selected):
         if k in CATALOG_CODES or k == "T19":
@@ -567,7 +587,7 @@ def select_reply(
         first = answers[0]
         if vin:
             selected = [k for k in selected if k not in ("T36", "T58", "T32", "T35")]
-        generate_catalog = not vin and len(answers) == 1 and first.renault and first.kind == CatalogKind.AVAILABLE
+        generate_catalog = not compatible and not vin and len(answers) == 1 and first.renault and first.kind == CatalogKind.AVAILABLE
         if not generate_catalog:
             code = "T61" if len(answers) > 1 else SINGLE_TEMPLATE[first.kind]
             selected.insert(0, "T77" if vin and code == "T33" else code)
@@ -675,6 +695,8 @@ def select_reply(
         return result("options")
     if selected:
         return result("template")
+    if compatible:
+        return result("human", "missing_compatibility")
     if vin and not want:
         if manual_requested and not missing - {"compatibility"} and not re.search(r"[?？؟]", wording):
             return result("acknowledge", ids=[])

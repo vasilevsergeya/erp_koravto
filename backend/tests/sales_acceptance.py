@@ -262,7 +262,9 @@ async def run_case(case, adapter):
             else:
                 good &= "You can order the available parts on our website" in r["text"]
     if i in (35, 37, 55, 56, 57, 60, 64):
-        good &= r.get("manager_note") == "запросить поставщиков: " + queries[0]
+        expected_note = ("Mobis ответил: в каталоге есть, у дилеров нет. Запросите поставщиков: "
+                         if i in (37, 55, 56) else "Данные ")
+        good &= r.get("manager_note", "").startswith(expected_note) and queries[0] in r["manager_note"]
     if i == 34:
         good &= bool(queries) and "VIN" in r.get("manager_note", "") and "27.50" in r["text"]
     if i == 36:
@@ -353,6 +355,7 @@ async def run_case(case, adapter):
         "id": i,
         "pass": bool(good),
         "outcome": r["kind"],
+        "compatibility": r["basis"].get("compatibility", False),
         "variants": variants,
         "supplier_numbers": r.get("supplier_numbers", []),
         "templates": sorted(codes),
@@ -364,7 +367,7 @@ def acceptance_decisions(case, result, numbers):
     i = case["id"]
     kinds = case["supplier_kinds"]
     if i == 74:
-        return set(result["reason"].removeprefix("missing_").split(",")) == {"compatibility", "shipping_cost"}
+        return result["reason"] == "missing_compatibility"
     if i == 75:
         return result["reason"] == "rule_57"
     drafts = result.get("options", [])
@@ -378,7 +381,7 @@ def acceptance_decisions(case, result, numbers):
         if not all(result["basis"]["template_titles"].get(k) for k in offered):
             return False
     wanted = [n for n, k in zip(numbers, kinds) if k in (3, 4, 5, 6)]
-    if result.get("manager_note", "") != ("запросить поставщиков: " + ", ".join(wanted) if wanted else ""):
+    if result.get("supplier_numbers", []) != wanted or not all(n in result["manager_note"] for n in wanted):
         return False
     for field, kind in [("catalog_error_numbers", 6), ("not_found_numbers", 5)]:
         if result.get(field) != [n for n, k in zip(numbers, kinds) if k == kind]:

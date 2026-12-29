@@ -14,12 +14,14 @@ from app.core.settings import pricing_expression
 from app.integrations.openai import output_json
 from app.models import AIDraft, Customer, Message, QuickReply, QuickReplyRevision, User, now
 from app.services.catalog_jobs import CatalogPending, verified_facts
+from app.services.catalog_notes import diagnostics
 from app.services.dialog_languages import client_language, manager_language
 from app.services.draft_assembly import (
     THANKS_KIND,
     URL,
     Decision,
     classify,
+    compatibility,
     features,
     product_link,
     requests_catalog,
@@ -45,21 +47,6 @@ from app.services.supplier_facts import (
 )
 from app.services.whatsapp_auto import AUTO
 from app.template_data.market_replies import market_cards
-
-
-def supplier_note(numbers, limit=None):
-    prefix = "запросить поставщиков: "
-    note = prefix + ", ".join(numbers)
-    if limit is None or len(note) <= limit:
-        return note
-    shown = []
-    for index, number in enumerate(numbers):
-        remaining = len(numbers) - index - 1
-        candidate = prefix + ", ".join([*shown, number]) + f" (ещё {remaining})"
-        if len(candidate) > limit:
-            break
-        shown.append(number)
-    return prefix + ", ".join(shown) + f" (ещё {len(numbers) - len(shown)})"
 
 
 def sent_thanks(db, sent_messages):
@@ -337,6 +324,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
     if classification is None:
         return finish("human", "invalid_classification")
     d = classification
+    base["compatibility"] = compatibility(d, f["wording"])
     # Ignore model-selected rule-only templates, including stale classifications.
     bound = {c["code"] for c in ctx.get("market_cards", {}).values()}
     d.templates = [code for code in d.templates if code not in bound]
@@ -372,7 +360,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
     if ctx.get("part_catalog", {}) is None:
         # A supplier may still have resolved every name from its own catalog snapshot.
         named = {q["number"] for q in quotes if q.get("mobis", {}).get("price", {}).get("name")}
-        if set(f["parts"]) - named:
+        if set(f["parts"]) - named - {q["number"] for q in quotes if q.get("catalog_error")}:
             return finish("human", "catalog_incomplete")
         ctx = {**ctx, "part_catalog": {}}
     unit_reason, units, warnings, drive = identify(cfg, ctx, f, d, quotes)
@@ -435,7 +423,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
     }
     suppliers = [a.number for a in answers if a.kind in CHECK_SUPPLIERS]
     if suppliers:
-        manager["manager_note"] = supplier_note(suppliers)
+        manager.update(diagnostics(answers, quotes))
         manager["supplier_numbers"] = suppliers
     replies = []
     for code in result["templates"]:
@@ -447,12 +435,18 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
         except ValueError:
             base["removed"][code] = "unfilled_or_forbidden"
     notes = [manager.get("manager_note", "")]
+    explicit = answers and compatibility(d, f["wording"])
+    if explicit:
+        vins = f["vins"] or [i["value"] for i in ctx["identifiers"] if i["type"] == "vins"]
+        notes.append("Клиент спрашивает о совместимости. Проверьте по VIN до отправки и допишите результат"
+                     + (" · VIN " + ", ".join(dict.fromkeys(vins)) if vins else ""))
+        manager["human_reason"] = "Совместимость: проверьте по VIN"
     for item in replies:
-        if item["code"] in ("T70", "T77"):
+        if item["code"] == "T70" or (item["code"] == "T77" and not explicit):
             notes.append(ctx["cards"][item["code"]].get("manager_note", ""))
-    if answers and (f["vins"] or f["history_vin"]) and "T77" not in base["templates"]:
+    if answers and not explicit and (f["vins"] or f["history_vin"]) and "T77" not in base["templates"]:
         notes.append("Клиент прислал VIN: сверьте номер по каталогу")
-    if answers and ctx.get("older_vin") and not (f["vins"] or f["history_vin"]):
+    if answers and not explicit and ctx.get("older_vin") and not (f["vins"] or f["history_vin"]):
         notes.append("В переписке раньше был VIN: при необходимости сверьте номер")
     if answers and (56 in d.prohibitions or re.search(r"discount|скидк|promo ?code", f["wording"], re.I)):
         notes.append("Клиент просит скидку: решает менеджер")
