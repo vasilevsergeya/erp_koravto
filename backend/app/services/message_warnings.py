@@ -3,6 +3,7 @@ import re
 
 from app.integrations.onec import phone_country
 from app.services.dialog_languages import client_language
+from app.services.market_country import COUNTRY_NAMES
 
 CYRILLIC = re.compile(r"[\u0400-\u0481\u048a-\u052f]{3,}")
 LANGUAGES = {"ru", "uk", "be", "bg", "sr", "mk", "kk", "ky", "tg", "mn"}
@@ -28,7 +29,9 @@ def warnings(text, country, language, translated, cfg):
     if not translated and country not in cfg.cyrillic_countries and language.split("-")[0] not in LANGUAGES:
         match = CYRILLIC.search(text)
         if match:
-            location = "клиент из страны " + country if country else "страна клиента неизвестна"
+            name = COUNTRY_NAMES.get(country)
+            label = f"{name} ({country})" if name else country
+            location = f"страна клиента — {label}" if country else "страна клиента неизвестна"
             fragment = text[match.start():].splitlines()[0][:80]
             result.append(f"В тексте есть русские слова, а {location}: «{fragment}»")
     for line in text.splitlines():

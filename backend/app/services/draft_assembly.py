@@ -10,7 +10,7 @@ from app.integrations.openai import AIError, output_json
 from app.integrations.parts import normalize_part_number
 from app.services.reply_templates import catalog_list_layout, render
 from app.services.reply_text import GREETING, QUANTITY_OR_DATE, site_text
-from app.services.sales_selection import GUIDANCE, SIGNALS
+from app.services.sales_selection import GUIDANCE, INVOICE, SIGNALS
 from app.services.supplier_facts import CHECK_SUPPLIERS, SINGLE_TEMPLATE, CatalogKind
 
 FACTS = [
@@ -411,8 +411,11 @@ def select_reply(
         "T46": r"air[ -]?bag",
         "T47": r"windshield|windscreen|window glass",
     }
-    asks_transport = bool(re.search(r"\b(ship|send|deliver|shipping)\b", wording, re.I))
+    asks_transport = bool(re.search(r"\b(ship|deliver|shipping)\b", wording, re.I)
+                          or not (selection and selection.photo) and re.search(r"\bsend\b", wording, re.I))
     for code, pattern in transport_items.items():
+        if code == "T46" and selection and not selection.airbag_intent:
+            continue
         mentions_item = re.search(pattern, wording, re.I)
         catalog_glass = code == "T47" and answers and (
             re.search(r"\bglass\b", wording, re.I) or mentions_item
@@ -508,8 +511,7 @@ def select_reply(
                 greet and not wording.strip()[greet.end():].strip(" !.,！")):
             return result("template", ids=["T71"])
     selected = [k for k in selected if k != "T71"]
-    if d.invoice_request or "T42" in selected or re.search(
-            r"\b(?:pay request|payment link|payment details|send (?:me )?(?:the |an )?invoice)\b", wording, re.I):
+    if d.invoice_request or "T42" in selected or INVOICE.search(wording):
         if f.get("has_order") or f["orders"] or d.supplement_discussed or f.get("supplement"):
             return result("human", "invoice_request", [])
         if "T42" in cards and "T42" not in selected:
@@ -561,16 +563,28 @@ def select_reply(
     if d.delay_complaint:
         return result("human", "delay_complaint", [])
     if (
-        f["photo"] and not payment
+        f["photo"] and not payment and not (selection and selection.photo)
         and f["has_text"]
         and not (f["parts"] or f["vins"] or history_vin or history_part)
     ):
-        if "T29" in cards and "T29" not in selected:
-            selected.append("T29")
+        if "T29" in cards and not cards["T29"].get("review"):
+            selected = [k for k in selected if k not in ("T32", "T35")]
+            if "T29" not in selected:
+                selected.append("T29")
     # Asking for availability by vehicle and part name requires the VIN or part number.
     # A model and year alone are not a second fitment question.
     vin = bool(f["vins"] or history_vin)
     part = bool(f["parts"] or history_part)
+    # A part search alone is not a request for courier delivery.
+    if (selection and selection.searching and "T45" in selected and "T32" in cards
+            and not (vin or part or f["partial"] or f["photo"] or f["other_link"] or f["product"]
+                     or compatible or selection.used or asks_transport or topics > 1
+                     or "shipping_cost" in d.facts or cards["T32"].get("review"))
+            and not re.search(r"livr|exp[ée]di|envo[yi]|env[ií]o|entrega|frete|versand|достав|отправ|شحن",
+                              wording, re.I)):
+        selected = [k for k in selected if k != "T45"]
+        if "T32" not in selected:
+            selected.append("T32")
     if (
         "T32" in cards
         and not (vin or part or f["partial"] or f["photo"] or f["other_link"] or f["product"])

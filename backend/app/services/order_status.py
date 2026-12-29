@@ -31,6 +31,10 @@ READY = {"Упакован", "Готов к отправке"}
 UNPAID = {"не оплачен", "не оплачено", "неоплачен", "неоплачено", "unpaid", "not paid", "pending"}
 
 
+def manager_number(number):
+    return "№" + display_number(number)
+
+
 def order_date(order):
     try:
         return date.fromisoformat(order.get("date") or "")
@@ -94,7 +98,7 @@ def choose_order(snapshot, requested, manual=(), *, wording="", days=90, implici
     if not matches:
         return None, "", "missing_order", ""
     if len(matches) > 1:
-        choices = [f'№{customer_number(o)} ({o.get("date") or "без даты"})'
+        choices = [f'{manager_number(customer_number(o))} ({o.get("date") or "без даты"})'
                   for o in matches]
         return None, "", "ambiguous_order", "Уточните заказ. " + ", ".join(choices)
     order = matches[0]
@@ -183,7 +187,7 @@ def receipt(detail, cfg, number, checked):
     count = sum(complete) if valid else None
     basis = dict(number=number, status=status, received=count, total=len(items), checked_at=checked.isoformat())
     def manual(reason="order_needs_manager", note=""):
-        return {}, reason, note or f"Заказ №{number}. Статус 1С — {status or 'не указан'}.", basis
+        return {}, reason, note or f"Заказ {manager_number(number)}. Статус 1С — {status or 'не указан'}.", basis
 
     if (status in HOLD or detail.returns or detail.refunded > 0
             or detail.payment.strip().casefold() in UNPAID):
@@ -206,7 +210,7 @@ def receipt(detail, cfg, number, checked):
         if age < 0:
             return manual("order_status_unknown")
         if age > cfg.order_delay_days:
-            return manual("order_delayed", f"Заказ №{number}. Принято {count} из {len(items)}.")
+            return manual("order_delayed", f"Заказ {manager_number(number)}. Принято {count} из {len(items)}.")
         if any(x.received_qty > 0 for x in items):
             key = "order_partial"
         else:
@@ -297,11 +301,11 @@ async def resolve(ctx, cfg, features, delay):
                     return {}, reason, note, {}
                 detail = details.get(id(order))
                 if detail and (detail.returns or detail.refunded > 0 or detail.status.strip() in HOLD):
-                    return {}, "order_needs_manager", f"Заказ №{number}. Статус 1С — {detail.status}.", {}
+                    return {}, "order_needs_manager", f"Заказ {manager_number(number)}. Статус 1С — {detail.status}.", {}
             facts, reason = as_tracking(order, number, snapshot)
             if reason == "order_needs_manager":
                 status = "Отменён" if order.get("cancelled") else "Полный возврат"
-                return {}, reason, f"Заказ №{number}. Статус 1С — {status}.", {}
+                return {}, reason, f"Заказ {manager_number(number)}. Статус 1С — {status}.", {}
             # The delay policy still escalates. Keep a verified tracking fact for the
             # manager, but never render a normal unshipped reply to a complaint.
             if facts or delay or not cfg.order_status_enabled:

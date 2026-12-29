@@ -95,7 +95,9 @@ def test_454_data_request_priority_and_courtesy():
 def test_455_priority_payment_data_then_customer_order():
     r = draft("When do you ship? Payment sent.", ["T41", "T70"])
     body = combined(r, "T70", "T41")
-    assert body.startswith(CARDS["T70"]["body"])
+    lead, closing = CARDS["T70"]["body"].strip().rsplit("\n\n", 1)
+    assert body.startswith(lead) and body.strip().endswith(closing)
+    assert body.count(closing) == 1
     assert "manager_note" in r and r["manager_note"] not in body
     assert choose_templates(["T41", "T84", "T33", "T70", "T54"]) == (
         ["T70", "T33", "T84"], ["T41", "T54"]
@@ -112,8 +114,9 @@ def test_order_data_precedes_non_data_templates(monkeypatch):
     facts = {"order_no": "999998", "tracking": "TESTTRACK99", "at": "2026-12-01T00:00:00Z"}
     monkeypatch.setattr("app.services.sales_drafts.resolve", AsyncMock(return_value=(facts, "", "", {})))
     reply = asyncio.run(assemble(model, cfg, ctx, lookup=lookup))
-    body = combined(reply, "T19", "T41")
-    assert body.index("TESTTRACK99") < body.index("The total time")
+    body = combined(reply, "T19")
+    assert "TESTTRACK99" in body and "The total time" not in body
+    assert reply["suggestions"] == ["T41"]
     assert body.count("#999998") == 1
 
 
@@ -178,3 +181,19 @@ def test_461_switch_restores_options_including_partial_and_legacy_limit():
         assert result["uncovered"] == topic and "combined_codes" not in result["basis"]
     many = draft("Multiple questions?", ["T15", "T48", "T54", "T41"], settings=cfg)
     assert many["kind"] == "human" and many["reason"] == "too_many_templates"
+
+
+def test_only_courtesies_keep_the_first_and_suggest_the_rest():
+    assert choose_templates(["T66", "T65", "T66", "T64"]) == (["T66"], ["T65", "T64"])
+    assert choose_templates(["T41", "T15", "T19", "T54", "T48"]) == (
+        ["T19", "T15", "T54"], ["T41", "T48"]
+    )
+
+
+@pytest.mark.parametrize("code", ["T19", "T70"])
+def test_closing_follows_other_topics(code):
+    cards = [{"code": c, "text": CARDS[c]["body"]} for c in [code, "T15"]]
+    result = combined_text(cards)
+    closing = cards[0]["text"].strip().split("\n\n")[-1]
+    assert closing.startswith("Thank you for your patience")
+    assert result.strip().endswith(closing) and result.count(closing) == 1
