@@ -19,7 +19,12 @@ SIGNALS = [
 GUIDANCE = """
 For sales_signals, use these meanings in EVERY language. Classify just the current block.
 decline: explicitly no longer wants the quoted item, bought elsewhere or will pass;
+Do not mark decline for timing, quantity or finish preferences, or when still buying from us,
+selecting another line, asking for an invoice or how to order/pay, even after buying elsewhere.
 high_price: says it costs too much (not itself a discount request); thanks: includes thanks.
+A form of address or negated complaint about cost is never high_price.
+When only looking for a part for a named vehicle without a VIN or part number, choose T32,
+even for a bumper. Keep T45 for questions about transporting large body parts.
 Do not infer a cancellation, a complaint, a discount request or a need for more identifiers
 from a refusal. If it also contains a question, describe that question in uncovered_topic in Russian.
 buy_offer: accepts our quoted parts or asks how to order them. For offer_lines list only
@@ -27,6 +32,8 @@ buy_offer: accepts our quoted parts or asks how to order them. For offer_lines l
 quantities, years or part numbers. Leave empty when unclear. payment_method and T49 mean
 an actual question about payment methods, never just how to order.
 new_photo means a request for real photos of a new part before purchase (T09).
+Referring to, sending or offering the customer's own photo is never new_photo or T09.
+For an image with text and no VIN or part number use T29 for identification, unless asking us for photos.
 A photo request alone never implies a price request. used means a second-hand item.
 other_make / T86: asking for a non-Korean vehicle part by make or OEM number.
 Hyundai, Kia, Genesis, KGM, SsangYong, Renault Korea/Samsung, GM Korea, Chevrolet and Daewoo
@@ -35,6 +42,7 @@ renault_korea: Renault Korea/Samsung parts including SM3/5/6/7, QM3/5/6, XM3, Ar
 Koleos, Talisman, Renault Master. T87 only if no OEM number and not an engine or gearbox.
 airbag / T46: the airbag itself even without a shipping question. Use airbag_component
 instead for an airbag control unit, sensor or clock spring.
+Exclude parts without airbags and questions about SRS lights, warnings or errors from airbag/T46.
 named_part_price: asks for price or availability of a part named in words. Freight alone
 is not part price. Mark compatibility only for actual fitment questions, never just a VIN.
 """
@@ -42,31 +50,65 @@ is not part price. Mark compatibility only for actual fitment questions, never j
 DECLINE = re.compile(
     r"\b(?:i(?:'ll| will) pass|(?:don'?t|do not|no longer) (?:need|want) (?:it|them|this|these|that)"
     r"|(?:won't|will not|not going to) (?:order|buy)|(?:bought|found) (?:it |them )?(?:elsewhere|somewhere else)"
-    r"|не буду (?:заказывать|брать|покупать)|больше не нуж\w*|наш[её]л\w* в другом месте"
+    r"|не (?:беру|буду (?:заказывать|брать|покупать))|больше не нуж\w*|наш[её]л\w* в другом месте"
     r"|(?:ya )?no (?:lo |la |los |las )?(?:necesito|quiero|comprar[ée]|voy a comprar|voy a pedir)(?:lo|la|los|las)?"
     r"|(?:lo |la )?encontr[ée] en ot\w+|mejor paso|lo dejar[ée] pasar"
     r"|لن (?:أ|ا)(?:طلب|شتري)\w*|(?:لم أعد|لا) (?:أ|ا)حتاج\w*|وجدت\w* في مكان آخر)\b", re.I
 )
+PREFERENCE = re.compile(
+    r"\b(?:don'?t|do not) (?:need|want) (?:it|them|this|these|that) "
+    r"(?:(?:so |that )?urgently|(?:right )?now|today|all|(?:to be )?painted|in a hurry)\b", re.I
+)
+INVOICE = re.compile(
+    r"\b(?:pay request|payment link|payment details|send (?:me )?(?:the |an )?invoice)\b", re.I
+)
+# Drop forms of address and negated phrases locally: a later price complaint still counts.
+PRICE_EXCLUSION = re.compile(
+    r"\b(?:(?:not|isn't|is not|no|не|pas|não|non)\s+(?:(?:very|too|so|that|muy|trop|очень|так)\s+)?"
+    r"(?:expensive|pricey|high|дорог\w*|car[oa]s?|ch[eè]re?s?)"
+    r"|(?:дорог(?:ой|ая|ие)|ch[eè]re?s?|car[oa]s?)\s+"
+    r"(?:друзья|друг|коллеги|monsieur|madame|ami[e]?s?|amig[oa]s?|[\w-]+(?=\s*[,!]))"
+    r"|(?:дорог(?:ой|ая|ие)|ch[eè]re?s?|car[oa]s?),\s*(?:добрый|здравств\w*|bonjour|merci|obrigad[oa]))\b",
+    re.I,
+)
 HIGH_PRICE = re.compile(
-    r"\b(?:(?:too |very |so )?(?:expensive|pricey)|price (?:is )?(?:too )?high|дорого\w*"
-    r"|car[oa]s?|precio (?:es )?(?:muy )?alto|غال[يى]?\w*|السعر مرتفع|cher|teuer)\b", re.I
+    r"\b(?:(?:too |very |so )?(?:expensive|pricey)|price (?:is )?(?:too )?high|дорого|дорог(?:ой|ая|ие|ое)"
+    r"|car[oa]s?|precio (?:es )?(?:muy )?alto|غال[يى]?\w*|السعر مرتفع|ch[eè]re?s?|teuer)\b", re.I
 )
 THANKS = re.compile(r"\b(?:thank(?:s| you)|gracias|спасибо|благодар\w*|شكرا|أشكرك\w*|merci|obrigad[oa]|danke)\b", re.I)
 BUY = re.compile(
     r"\b(?:i(?:'ll| will) (?:take|buy|order)|(?:i|we) (?:want|would like) to (?:buy|order|purchase)"
     r"|how (?:can |do |should )?(?:i |we )?(?:to )?(?:place (?:an |the )?order|order|buy|purchase)"
-    r"|я беру|беру позиции|хочу (?:купить|заказать)|как (?:оформить заказ|заказать)"
+    r"|(?:we|i) (?:order|buy) from you|(?:я )?беру|хочу (?:купить|заказать)|как (?:оформить заказ|заказать)"
     r"|quiero (?:comprar|pedir)|c[oó]mo (?:puedo )?(?:comprar|pedir)|أريد (?:شراء|طلب)|كيف أطلب)\b", re.I
+)
+ORDINAL = re.compile(
+    r"\bi(?:'ll| will) (?:take|buy|order) (?:the )?(first|second|third)\b"
+    r"(?: (?:one|item|part))?(?=\s*(?:$|[.!?]|,?\s*please\b))", re.I
 )
 METHOD = re.compile(
     r"\b(?:how (?:do i |can i |to )?pay|payment (?:methods?|options?)|(?:can|may|could) (?:i|we) pay(?=\s*[?؟!])"
     r"|pay (?:with|by|via|without)|accept (?:credit|debit|paypal|cards?|bank)"
     r"|как оплатить|способ\w* оплат\w*|pagar con|c[oó]mo (?:puedo )?pagar|طرق الدفع)\b", re.I
 )
-PHOTO = re.compile(
-    r"\b(?:send|show|provide|share|get|see|have|need|want|request|take|any)\b[^.!?\n]{0,80}"
-    r"\b(?:photos?|pictures?|images?|pics?)\b|\b(?:actual|real) (?:photos?|pictures?)\b"
-    r"|(?:пришлите|пришли|можно|дайте|нужн\w*) .{0,30}фото|(?:enviar|ver|mandar) .{0,25}fotos?", re.I
+# Match the object of the request, never just a photo somewhere later in the block.
+_PHOTOS = (r"(?:(?:a|an|the|any|some|more|real|actual|new|clear|additional|close-up|detailed)\s+){0,5}"
+           r"(?:photos?|pictures?|images?|pics?)\b"
+           r"(?!\s+(?:(?:that|which) )?(?:i|we) (?:have )?(?:sent|attached|shared)\b)")
+_RU_PHOTOS = r"(?:[, ]*пожалуйста[, ]*)?\s*(?:(?:реальн\w*|нов\w*|ещ[её])\s+)?фото(?:графи\w*)?\b"
+PHOTO_REQUEST = re.compile(
+    r"(?:^\s*|[.!?,;:\n]\s*|\b(?:please|kindly|(?:can|could|will|would) you|you to)\s+)"
+    r"(?:please\s+)?(?:send|show|provide|share|take)\s+(?:(?:me|us)\s+)?" + _PHOTOS
+    + r"|\b(?:(?:can|could|may) (?:i|we) (?:see|get|have)|(?:do you|would you happen to) have"
+    r"|(?:i|we) (?:want|would like) to see)\s+" + _PHOTOS
+    + r"|\b(?:пришлите|пришли|покажите|покажи|отправьте|вышлите|можно)\b" + _RU_PHOTOS
+    + r"|\b(?:pued[eo]s? (?:enviarme|mandarme|ver)|env[ií]ame|m[aá]ndame) (?:una?s? )?fotos?\b",
+    re.I,
+)
+PHOTO_HINT = re.compile(
+    r"(?:^\s*|\b(?:i|we) )(?:need|want|request)\s+" + _PHOTOS
+    + r"|^\s*(?:any|real|actual)\s+" + _PHOTOS
+    + r"|\bнужн[аыо]\b" + _RU_PHOTOS, re.I
 )
 USED = re.compile(r"\b(?:used|second[ -]?hand|б/у|occasion|usad[oa]s?|مستعمل\w*)\b", re.I)
 PRICE = re.compile(
@@ -74,7 +116,7 @@ PRICE = re.compile(
     r"сколько стоит|цен[ауы]|в наличии|precios?|cu[aá]nto cuesta|disponible|سعر|متوفر)\b", re.I
 )
 PART = re.compile(r"\b(?:shock absorbers?|struts?|filters?|brake pads?|headlights?|bumpers?|mirrors?|"
-                  r"pumps?|sensors?|амортизатор\w*|фильтр\w*|фар[аыу]|колодк\w*)\b", re.I)
+                  r"pumps?|sensors?|radiators?|радиатор\w*|амортизатор\w*|фильтр\w*|фар[аыу]|колодк\w*)\b", re.I)
 RENAULT = re.compile(
     r"\b(?:renault (?:korea|samsung|master)|sm[3567]|qm[356]|xm3|arkana|koleos|talisman"
     r"|рено (?:самсунг|мастер)|аркана|колеос|талисман)\b", re.I
@@ -95,6 +137,19 @@ AIRBAG = re.compile(
     r"\b(?:air[ -]?bags?|подуш\w* безопасности|bolsas? de (?:aire|ar)|"
     r"(?:ال)?وسا(?:دة|ئد) (?:ال)?هوائية|hava yastığı)\b|安全气囊|에어백", re.I
 )
+AIRBAG_EXCLUSION = re.compile(
+    r"\b(?:(?:without|w/o|no)\s+(?:(?:an?|the|driver'?s?|passenger|side|front)\s+)*air[ -]?bags?"
+    r"|без (?:передн\w+ |водительск\w+ )?подуш\w*(?: безопасности)?"
+    r"|(?:air[ -]?bag|srs) (?:warning light|light|warning|error|fault|indicator)s?"
+    r"|(?:ошибк\w*|ламп\w*|индикатор) (?:srs|подуш\w*(?: безопасности)?))\b", re.I
+)
+
+
+def requests_airbag(words, classified):
+    remaining = AIRBAG_EXCLUSION.sub(" ", words)
+    return bool(AIRBAG.search(remaining) or (classified and remaining == words))
+
+
 COMPONENT = re.compile(
     r"\b(?:control (?:unit|module)|unit assy.[as]?(?:air ?bag|srs)|controller|ecu|srs ?cm|"
     r"sensors?|clock[ -]?spring|spiral cable|contact reel|датчик\w*|шлейф\w*|блок\w* управления"
@@ -153,6 +208,8 @@ def selected_numbers(f, d, offer):
         return f["parts"]
     listed = [int(n) for group in INDEX.findall(f["wording"]) for n in re.findall(r"\d+", group)]
     indices = set(listed or d.offer_lines)
+    if not indices and (match := ORDINAL.search(f["wording"])):
+        indices = {("first", "second", "third").index(match[1].lower()) + 1}
     if not indices or min(indices) < 1 or max(indices) > len(offer):
         return list(offer)
     return [number for i, number in enumerate(offer, 1) if i in indices]
@@ -199,8 +256,9 @@ class Selection:
         choices = set(d.templates)
         self.words = words
         self.signals = signals
-        self.airbag_intent = bool("airbag" in signals or AIRBAG.search(words) or
-                                  ("T46" in choices and not f["parts"]))
+        self.airbag_intent = requests_airbag(
+            words, "airbag" in signals or ("T46" in choices and not f["parts"])
+        )
         self.notes: list[str] = []
         self.airbags: list[str] = []
         self.airbag_only = False
@@ -210,19 +268,32 @@ class Selection:
                           or choices.intersection({"T19", "T21"}))
         self.used = bool(f["product"] or f["named_site"] or USED.search(words) or "used" in signals
                          or re.search(r"(?<!\w)korean\.parts\b", words, re.I))
-        self.declined = bool(not self.order and (answered or "decline" in signals)
-                             and ("decline" in signals or DECLINE.search(words)))
+        positive = re.sub(r"\b(?:не (?:беру|хочу)|no quiero|لا أريد)\b", " ", words, flags=re.I)
+        buying = "buy_offer" in signals or BUY.search(positive)
+        invoice = d.invoice_request or "T42" in choices or INVOICE.search(words)
+        refusal = PREFERENCE.sub(" ", words)
+        self.declined = not (self.order or buying or invoice or self.method) and bool(
+            (answered or "decline" in signals) and DECLINE.search(refusal)
+            or ("decline" in signals and refusal == words)
+        )
         self.thanks = bool(THANKS.search(words) or "thanks" in signals)
-        self.expensive = bool("high_price" in signals or HIGH_PRICE.search(words))
+        self.expensive = "high_price" in signals or bool(
+            answered and HIGH_PRICE.search(PRICE_EXCLUSION.sub(" ", words))
+        )
         self.question = bool(re.search(r"[?؟？]", words))
-        self.photo = bool(not self.used and ("new_photo" in signals or "T09" in choices
-                                             or PHOTO.search(words)))
+        self.photo = not self.used and bool(
+            "new_photo" in signals or "T09" in choices or PHOTO_REQUEST.search(words)
+            or (not f["photo"] and PHOTO_HINT.search(words))
+        )
         price_words = PRICE.search(words) and not re.search(
             r"how much (?:is|for|will|does) (?:the )?(?:shipping|delivery|freight)", words, re.I)
         self.price = bool("named_part_price" in signals or price_words or
                           (not self.photo or d.topics > 1) and (
                               d.price_request != "none" or set(d.facts) & {"price", "supplier_availability"}))
         self.named = bool(d.part_kinds or "named_part_price" in signals or PART.search(words))
+        self.searching = bool(re.search(
+            r"\b(?:looking for|je (?:re)?cherche|busco|procuro|ищу|suche|أبحث عن)\b", words, re.I
+        ))
         self.wholesale = bool(d.wholesale or BULK.search(words) or 57 in d.prohibitions or "T51" in choices)
         self.equipment = bool("korean_equipment" in signals or EQUIPMENT.search(words) and (
             KOREAN.search(words) or re.search(r"\b(?:doosan|korean|корейск\w*)\b", words, re.I)))
@@ -231,9 +302,7 @@ class Selection:
                                  or self.used or KOREAN.search(words))
                             and ("other_make" in signals or OTHER.search(words) or "T86" in choices))
         self.offer: dict[str, str] = {}
-        if offer and not (self.declined or self.order or d.payment_reported or self.used) and (
-            "buy_offer" in signals or BUY.search(words)
-        ):
+        if offer and buying and not (self.order or d.payment_reported or self.used or invoice):
             numbers = selected_numbers(f, d, offer)
             if set(numbers).intersection(offer):
                 self.offer = offer
@@ -252,7 +321,7 @@ class Selection:
             return False
         return bool(normal or self.offer or self.foreign or self.renault or self.photo and self.price
                     or re.search(r"\bprices? (?:for|of)\b", self.words, re.I)
-                    or "airbag" in self.signals or AIRBAG.search(self.words))
+                    or self.airbag_intent)
 
     def apply_catalog(self, f, quotes, answers):
         """Remove restricted rows from both rendering and supplier escalation."""
@@ -271,7 +340,7 @@ class Selection:
         for number in f["parts"]:
             names = [entry["name"] for entry in self.local.get(number, [])]
             names.append(descriptions.get(number, ""))
-            airbag = any(AIRBAG.search(name) for name in names)
+            airbag = any(requests_airbag(name, False) for name in names)
             accessory = any(COMPONENT.search(name) for name in names)
             if accessory or component and len(f["parts"]) == 1:
                 continue
@@ -334,9 +403,12 @@ class Selection:
             if not (self.price or selected or compatible):
                 return approved("T09")
             selected.append("T09")
-        if (vin and not f["parts"] and self.price and self.named and not (
+        if (vin and not f["parts"] and self.named and not (
             compatible or self.used or self.method or self.offer or self.declined or d.invoice_request
-            or d.courtesy_only or "T70" in selected
+            or d.courtesy_only or "T70" in selected or "T42" in selected or INVOICE.search(self.words)
+            or (not self.price and (self.photo or self.wholesale or d.greeting_only or d.no_reply
+                                    or set(d.facts) - {"price", "supplier_availability"}
+                                    or set(selected) - ASK_DATA))
         )):
             if (re.search(r"shock absorbers?|амортизатор\w*", self.words, re.I)
                     and re.search(r"ship|deliver|доставк", self.words, re.I)

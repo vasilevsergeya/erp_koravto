@@ -76,9 +76,12 @@ _ISO = {
     for name in (country.alpha2, country.alpha3, country.name, getattr(country, "apolitical_name", None))
     if name
 }
+# First occurrence is the Russian display name. Later entries are lookup aliases.
+COUNTRY_NAMES: dict[str, str] = {}
 for _row in _NAMES.splitlines():
     for _item in _row.split("|"):
         if _item:
+            COUNTRY_NAMES.setdefault(_item[:2], _item[3:])
             _ISO[_normalized(_item[3:])] = _item[:2]
 
 

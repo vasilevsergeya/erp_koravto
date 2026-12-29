@@ -46,7 +46,7 @@ def test_351_to_356_cyrillic(country, lang, translated, count):
     result = warnings(TEST_MESSAGE, country, lang, translated, CFG)
     assert len(result) == count
     if count:
-        assert ("клиент из страны GB" if country else "страна клиента неизвестна") in result[0]
+        assert ("страна клиента — Великобритания (GB)" if country else "страна клиента неизвестна") in result[0]
         assert "«Проверьте расчёт»" in result[0]
 
 
@@ -106,7 +106,7 @@ def test_363_warning_is_bound_to_exact_body_and_no_message_is_created(dialog):
     first = dialog.client.post(path, json=body)
     assert first.status_code == 409, first.text
     data = first.json()["detail"]
-    assert data["warnings"] == ["В тексте есть русские слова, а клиент из страны US: «Проверьте расчёт»"]
+    assert data["warnings"] == [f"В тексте есть русские слова, а страна клиента — Соединенные Штаты (US): «{TEST_MESSAGE.splitlines()[0]}»"]
     body.update(value_confirmation=data["confirmation"], text=TEST_MESSAGE + "!")
     second = dialog.client.post(path, json=body)
     assert second.status_code == 409
