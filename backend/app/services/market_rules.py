@@ -226,9 +226,11 @@ def warn(reply, ctx, cfg, features, warnings, drive):
     where = ", ".join(filter(None, [customer.get("country") or "страна неизвестна",
                                     customer.get("source"), "руль со слов клиента" if drive else ""]))
     codes = set(base["templates"])
-    append = (reply["kind"] == "generate" or (reply["kind"] == "template"
+    # Multi-topic replies keep the same manager-only market guidance as separate options.
+    single = reply["kind"] == "template" and not base.get("combined_codes")
+    append = (reply["kind"] == "generate" or (single
               and bool(codes & {"T32", "T33", "T34", "T35", "T36", "T56", "T58", "T60", "T61", "T62", "T72", "T77"})))
-    if reply["kind"] == "template" and not append:
+    if single and not append:
         return reply
     notes = [reply.get("manager_note", "")]
     sections = []

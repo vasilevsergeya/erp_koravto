@@ -64,6 +64,7 @@ class AIConfig(BaseModel):
     auto_prepare_email: bool = False
     use_higher_site_price: bool = False
     auto_prepare_thanks: bool = False
+    combine_templates: bool = True
     confirm_draft_value_changes: bool = True
     confirm_service_text: bool = True
     cyrillic_countries: list[Country] = Field(

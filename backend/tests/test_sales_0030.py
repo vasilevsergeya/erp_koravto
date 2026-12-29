@@ -120,7 +120,7 @@ def test_119_123_payment_and_invoice():
         r = draft(body, choices=["T64"], media=kind)
         assert codes(r) == ["T70"] and r["manager_note"] and r["manager_note"] not in r["text"]
     r = draft("Payment sent. When will you ship?", choices=["T70", "T41"], general={"topics": 2})
-    assert r["kind"] == "options" and "T70" in codes(r)
+    assert r["kind"] == "template" and codes(r) == ["T70", "T41"]
     for context in (
         {"manual": ["7011"]},
         {"previous": [{"role": "out", "text": "Additional payment"}]},

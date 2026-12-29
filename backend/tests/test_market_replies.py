@@ -301,7 +301,7 @@ def test_220_unknown_country():
 
 @pytest.mark.parametrize(
     ("labels", "kind"),
-    [({"templates": ["T32", "T41"], "topics": 2}, "options"),
+    [({"templates": ["T32", "T41"], "topics": 2}, "template"),
      ({"facts": ["warehouse_stock"]}, "human")],
 )
 def test_221_manager_only(labels, kind):

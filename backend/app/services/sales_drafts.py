@@ -35,6 +35,7 @@ from app.services.market_rules import identify, part_catalog, recent_sent, unit_
 from app.services.onec_customers import customer_snapshot
 from app.services.order_status import resolve
 from app.services.parts_pricing import SaleFormula
+from app.services.reply_composition import choose_templates, combined_text
 from app.services.reply_templates import has_unfilled
 from app.services.reply_text import paragraphs, salute, strip_greetings
 from app.services.sales_script import active
@@ -60,8 +61,12 @@ def sent_thanks(db, sent_messages):
         return False
     editions = draft.policy.get("basis", {}).get("templates", {})
     code = draft.decision_input.get("option_code")
-    if not code and draft.policy.get("kind") == "template" and len(editions) == 1:
-        code = next(iter(editions))
+    if not code and draft.policy.get("kind") == "template":
+        combined = draft.policy.get("basis", {}).get("combined_codes")
+        if combined:
+            code = combined[0]
+        elif len(editions) == 1:
+            code = next(iter(editions))
     if code not in editions:
         return False
     snapshot = db.scalar(select(QuickReplyRevision.snapshot).join(QuickReply).where(
@@ -431,6 +436,12 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
         manual_requested=ctx.get("manual_requested", False),
         last_reply_was_thanks=ctx.get("last_reply_was_thanks", False),
     )
+    compose = result["kind"] == "options" and cfg.combine_templates
+    if compose:
+        codes, overflow = choose_templates(result["templates"], tracking.get("status_code"))
+        base["combined_codes"] = codes
+        result["templates"] = codes
+        result["suggestions"] = list(dict.fromkeys([*result["suggestions"], *overflow]))
     base.update(
         rules={k: rules[k]["version"] for k in result["rules"]},
         removed=result["removed"],
@@ -471,7 +482,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
     for code in result["templates"]:
         try:
             reply = template_reply(ctx["cards"][code], answers, tracking, ctx["name"])
-            if has_unfilled(reply) or any(t.casefold() in reply.casefold() for t in cfg.forbidden):
+            if not compose and (has_unfilled(reply) or any(t.casefold() in reply.casefold() for t in cfg.forbidden)):
                 raise ValueError()
             replies.append({"code": code, "text": reply})
         except ValueError:
@@ -498,12 +509,23 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
     if result["kind"] in ("template", "options"):
         if not replies:
             return finish("human", "unfilled_or_forbidden")
+        if compose:
+            body = combined_text(replies)
+            if (len(replies) != len(result["templates"]) or not body.strip() or has_unfilled(body)
+                    or any(t.casefold() in body.casefold() for t in cfg.forbidden)):
+                return finish("human", "unfilled_or_forbidden", **manager)
+            return finish(
+                "template", body=body, uncovered=result["uncovered_topic"],
+                client_language=ctx["client_language"], **manager,
+            )
         if result["kind"] == "options":
             return finish(
                 "options", options=replies, uncovered=result["uncovered_topic"],
                 client_language=ctx["client_language"], **manager,
             )
         code = replies[0]["code"]
+        if cfg.combine_templates and result["uncovered_topic"]:
+            manager["uncovered"] = result["uncovered_topic"]
         manager.setdefault("manager_note", ctx["cards"][code].get("manager_note", ""))
         return finish("template", body=replies[0]["text"], client_language=ctx["client_language"], **manager)
     if replies:

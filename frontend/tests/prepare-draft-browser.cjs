@@ -10,7 +10,7 @@ async function checkMarketSettings(page) {
     summary_model: "test", modes, hours: {}, rates: {}, holidays: [], keywords: [], forbidden: [], human_tags: [],
     market_enabled: true, order_warnings_enabled: true, rhd_countries: ["GB", "IE"], unit_names: ["SHORT ENGINE"], unit_prefixes: [],
     order_lookup_days: 90, order_delay_days: 14, order_status_enabled: false, order_work_statuses: [],
-    tracking_enabled: true,
+    tracking_enabled: true, combine_templates: true,
     part_groups: [{ key: "dashboard", title: "Торпедо", kind: "market", names, prefixes: [], enabled: true }],
   };
   let saved;
@@ -28,6 +28,11 @@ async function checkMarketSettings(page) {
   });
   await page.keyboard.press("Escape");
   await page.locator('.sidebar nav a[href="/settings"]').click();
+  await page.getByText("Факты и проверка ответа", { exact: true }).click();
+  const combine = page.getByLabel("Собирать один ответ из нескольких шаблонов", { exact: true });
+  assert.equal(await combine.isChecked(), true);
+  await combine.uncheck();
+  await page.getByText("Факты и проверка ответа", { exact: true }).click();
   const form = page.locator(".market-settings");
   await form.locator(":scope > summary").click();
   const save = page.getByRole("button", { name: "Сохранить правила AI" });
@@ -86,6 +91,7 @@ async function checkMarketSettings(page) {
   assert.equal(result.config.order_delay_days, 15);
   assert.equal(result.config.order_status_enabled, false);
   assert.equal(result.config.tracking_enabled, true);
+  assert.equal(result.config.combine_templates, false);
   assert.deepEqual(result.config.order_work_statuses, statuses);
   assert.deepEqual(result.config.rhd_countries, ["GB", "IE", "AU"]);
   assert.deepEqual(result.config.part_groups[0], config.part_groups[0]);
@@ -211,6 +217,19 @@ async function checkMarketSettings(page) {
       if (body) await panel.getByText(body, { exact: true }).first().waitFor();
       if (kind === "options") await panel.getByText("Synthetic option", { exact: true }).waitFor();
     }
+    item = { id: "draft", state: "ready", decision: "pending", language: "en", manager_language: "en",
+      body: "Synthetic answer", manager_text: "Synthetic answer", intent: "shipping",
+      policy: { kind: "template", uncovered: "Самовывоз", suggestions: ["T15"],
+        basis: { templates: { T41: 1, T70: 1 }, rules: {}, examples: [], facts: [], removed: {},
+          combined_codes: ["T70", "T41"], template_titles: { T70: "Payment", T41: "Timing", T15: "Weight" } } } };
+    await page.goto(url);
+    await page.getByTitle("AI-помощник · Alt+A").click();
+    const combined = page.getByRole("region", { name: "Панель AI-помощника" });
+    await combined.getByText("Ответ собран из шаблонов: T70 · Payment, T41 · Timing", { exact: true }).waitFor();
+    await combined.getByText("Без ответа осталось: Самовывоз", { exact: true }).waitFor();
+    await combined.getByText("Подсказки: T15 · Weight", { exact: true }).waitFor();
+    assert.equal(await combined.getByRole("button", { name: "Выбрать", exact: true }).count(), 0);
+    assert.equal(await combined.locator(".ai-draft-body").count(), 1);
     const checked = "2026-03-01T22:04:00Z";
     item = { id: "draft", state: "ready", decision: "pending", language: "en", manager_language: "en",
       body: "Synthetic partial", manager_text: "Synthetic partial", intent: "order_status",

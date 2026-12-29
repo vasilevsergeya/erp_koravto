@@ -203,3 +203,31 @@ def test_manager_can_edit_an_older_template_without_an_english_reading(dialog):
     fields = {"source_language": "fr", "target_language": "fr"}
     token = question(dialog, send(dialog, edited, **fields), ["USD 25"], ["USD 31"])
     assert send(dialog, edited, value_confirmation=token, **fields).status_code == 200
+
+
+@pytest.mark.parametrize("mode", ["direct", "unchanged", "edited"])
+def test_458_459_combined_draft_send_and_confirmation(dialog, mode):
+    from tests.test_reply_composition import NUMBER, draft
+
+    reply = draft(f"Price for {NUMBER}? Delivery time? Weight?", ["T41", "T15"], price=True)
+    body = reply["text"]
+    with SessionLocal.begin() as db:
+        row = db.get(AIDraft, dialog.did)
+        row.language, row.body, row.manager_versions = "en", body, {}
+        row.policy = {"kind": "template", "basis": reply["basis"]}
+    if mode == "direct":
+        response = dialog.client.post(f"/api/drafts/{dialog.did}/send", json={
+            "source_language": "en", "target_language": "en"})
+    elif mode == "unchanged":
+        response = send(dialog, body)
+    else:
+        body = body.replace("27.50", "31.00")
+        token = question(dialog, send(dialog, body), ["USD 27.50"], ["USD 31.00"])
+        response = send(dialog, body, value_confirmation=token)
+    assert response.status_code == 200, response.text
+    with SessionLocal() as db:
+        row = db.get(AIDraft, dialog.did)
+        assert row.decision == ("edited" if mode == "edited" else "sent")
+        assert row.policy["basis"]["combined_codes"] == ["T33", "T41", "T15"]
+        assert row.policy["basis"]["templates"] == reply["basis"]["templates"]
+        assert body.rstrip() in row.final_text and row.final_text.count("Best regards,") == 1
