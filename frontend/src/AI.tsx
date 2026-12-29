@@ -75,6 +75,11 @@ const reasons: Record<string, string> = {
   mixed_catalog_results: "Детали в запросе требуют разных ответов поставщиков",
   unit_supply_check: "Двигатель или коробка SsangYong, Renault, GM: проверьте, можем ли поставить",
   unit_wholesale: "Двигатель или коробка: оптовый или контейнерный запрос",
+  declined: "Клиент отказался от заказа: ответ на усмотрение менеджера",
+  price_objection: "Клиент считает цену высокой: решает менеджер",
+  photo_order: "Клиент просит фото детали. Проверьте, поступила ли она по заказу",
+  korean_equipment: "Запрос по корейской спецтехнике требует проверки менеджера",
+  vin_lookup: "Подберите номер детали по VIN",
   unit_mixed: "В запросе двигатель или коробка и другие детали",
   tracking_disabled: "Показ трек-номера по данным 1С выключен",
   missing_order: "Принадлежность заказа клиенту не подтверждена",
@@ -258,7 +263,8 @@ export function DraftPanel({
     ...new Set(
       [...(d?.policy.reasons || []), d?.reason || ""]
         .filter(value => value && !(value === "wazzup_stub" && d?.policy.manager_note))
-        .map((value) => reasonLabel(value)),
+        .map((value) => reasonLabel(value))
+        .filter((label) => !d?.policy.manager_note?.split("\n").includes(label)),
     ),
   ];
   async function act(path: string, body?: unknown) {

@@ -10,6 +10,7 @@ from app.integrations.openai import AIError, output_json
 from app.integrations.parts import normalize_part_number
 from app.services.reply_templates import catalog_list_layout, render
 from app.services.reply_text import GREETING, QUANTITY_OR_DATE, site_text
+from app.services.sales_selection import GUIDANCE, SIGNALS
 from app.services.supplier_facts import CHECK_SUPPLIERS, SINGLE_TEMPLATE, CatalogKind
 
 FACTS = [
@@ -105,6 +106,8 @@ def features(block, quote=""):
 
 class Decision(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    sales_signals: list[str] = Field(default_factory=list)
+    offer_lines: list[int] = Field(default_factory=list)
     part_kinds: list[str] = Field(default_factory=list)
     drive: str = ""
     wholesale: bool = False
@@ -149,6 +152,7 @@ def schema_for(cards, rules):
         ("templates", list(cards)),
         ("rules", list(rules)),
         ("prohibitions", BANS),
+        ("sales_signals", SIGNALS),
         ("facts", FACTS),
     ]:
         node = schema["properties"][k]
@@ -236,7 +240,7 @@ async def classify(adapter, model, context, cards, rules):
         try:
             output = await adapter.response(
                 model,
-                INSTRUCTIONS,
+                INSTRUCTIONS + GUIDANCE,
                 [{"role": "user", "content": json.dumps(payload, ensure_ascii=False)}],
                 schema,
                 purpose="classification",
@@ -245,6 +249,7 @@ async def classify(adapter, model, context, cards, rules):
             if (
                 set(d.templates) <= cards.keys()
                 and set(d.rules) <= rules.keys()
+                and set(d.sales_signals) <= set(SIGNALS)
                 and set(d.prohibitions) <= set(BANS)
                 and set(d.facts) <= set(FACTS)
                 and d.price_request in ("none", "price", "price_and_stock")
@@ -321,6 +326,7 @@ def select_reply(
     conflicts=(),
     manual_requested=False,
     last_reply_was_thanks=False,
+    selection=None,
 ):
     selected = [k for k in dict.fromkeys(d.templates) if k != "T22" and cards.get(k, {}).get("mode") != "manual"]
     thanks_cards = {k for k, card in cards.items() if card.get("kind") == THANKS_KIND
@@ -490,6 +496,10 @@ def select_reply(
     plain = not (f["parts"] or f["vins"] or f["orders"] or f.get("attachment") or
                  f["photo"] or f["other_link"] or f["product"] or re.search(r"[?？؟]", wording))
     greet = GREETING.match(wording.strip())
+    if selection is not None and not d.delay_complaint:
+        special = selection.choose(d, f, selected, cards, compatible, answers, bool(f["vins"] or history_vin), result)
+        if special:
+            return special
     if not d.delay_complaint and not answers:
         if "T21" in cards and ("T21" in selected or re.search(r"\b(?:please )?cancel (?:my |the )?order\b", wording, re.I)):
             return result("template", ids=["T21"])
@@ -588,7 +598,8 @@ def select_reply(
         if vin:
             selected = [k for k in selected if k not in ("T36", "T58", "T32", "T35")]
         generate_catalog = not compatible and not vin and len(answers) == 1 and first.renault and first.kind == CatalogKind.AVAILABLE
-        if not generate_catalog:
+        if not generate_catalog or selection and (selection.offer or selection.airbags or selection.photo):
+            generate_catalog = False
             code = "T61" if len(answers) > 1 else SINGLE_TEMPLATE[first.kind]
             selected.insert(0, "T77" if vin and code == "T33" else code)
     if ("order_status" in d.facts or "tracking" in d.facts or "T19" in d.templates) and not any(

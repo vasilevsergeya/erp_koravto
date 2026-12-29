@@ -13,6 +13,7 @@ from sqlalchemy import select, text
 from app.core.settings import pricing_expression
 from app.integrations.openai import output_json
 from app.models import AIDraft, Customer, Message, QuickReply, QuickReplyRevision, User, now
+from app.services import sales_selection
 from app.services.catalog_jobs import CatalogPending, verified_facts
 from app.services.catalog_notes import diagnostics
 from app.services.dialog_languages import client_language, manager_language
@@ -183,8 +184,11 @@ def collect(db, conversation, cfg):
     for card in keyed.values():
         cards.pop(card["code"], None)
     history = [m.body for m in recent if m.direction == "in" and m.id not in current_ids]
+    outgoing = db.scalars(sent_messages.with_only_columns(Message.body).order_by(
+        Message.timeline_at.desc(), Message.id.desc()).limit(3)).all()
+    history_offer = sales_selection.offer_history(outgoing)
     try:
-        private_catalog = part_catalog(fact["parts"])
+        private_catalog = part_catalog([*fact["parts"], *history_offer[0]])
     except (OSError, sqlite3.Error):
         private_catalog = None
     return {
@@ -195,6 +199,7 @@ def collect(db, conversation, cfg):
         ),
         "market_sent": recent_sent(db, conversation.id) if cfg.market_enabled else {},
         "part_catalog": private_catalog,
+        "history_offer": history_offer,
         "block": block,
         "wazzup_stub": bool(stub),
         "has_order": bool(customer and customer.order_count) or any(
@@ -324,11 +329,14 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
         return finish("human", "photo_only", suggestions=["T29"])
     # Reuse the classifier only for the very same block, pricing and approved rules.
     # No raw message text is copied into the durable checkpoint.
+    history_offer = ctx.get("history_offer")
+    if history_offer is None:
+        history_offer = sales_selection.offer_history([m["text"] for m in reversed(ctx["previous"]) if m["role"] == "out"])
     job = ctx.get("_catalog_job")
     signature = ""
     if ctx.get("_defer_catalog") and lookup is fetch_parts:
         signature = hashlib.sha256(json.dumps([
-            ctx["block"], f["parts"], ctx["formula"], cfg.classifier,
+            ctx["block"], f["parts"], ctx["formula"], cfg.classifier, list(history_offer[0].items()), history_offer[1],
             {k: v.get("version") for k, v in ctx["scripts"].items()},
             {k: v.get("version") for k, v in ctx["cards"].items()},
         ], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -350,14 +358,17 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
     base["compatibility"] = compatibility(d, f["wording"])
     # Ignore model-selected rule-only templates, including stale classifications.
     bound = {c["code"] for c in ctx.get("market_cards", {}).values()}
-    d.templates = [code for code in d.templates if code not in bound]
+    d = d.model_copy(update={"templates": [code for code in d.templates if code not in bound]})
+    selection = sales_selection.Selection(d, f, history_offer, ctx)
+    if selection.photo and not (d.prohibitions or selection.order):
+        selection.active_order = await sales_selection.photo_in_progress(ctx["orders"], cfg.order_lookup_days)
     quotes = []
     answers = []
-    if requests_catalog(d, f) and not (set(d.prohibitions) - {56} or d.delay_complaint):
+    if selection.needs_catalog(requests_catalog(d, f), f) and not (set(d.prohibitions) - {56} or d.delay_complaint):
         if job:
             fetched = verified_facts(job, now())
         elif signature:
-            raise CatalogPending(ctx, d, signature)
+            raise CatalogPending({**ctx, "features": f}, classification, signature)
         else:
             if checking:
                 checking()
@@ -389,6 +400,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
     unit_reason, units, warnings, drive = identify(cfg, ctx, f, d, quotes)
     if unit_reason is not None:
         return unit_reply(ctx, cfg, unit_reason, units, base, finish)
+    selection.apply_catalog(f, quotes, answers)
     tracking, order_error, order_note = {}, "missing_order", ""
     if set(d.facts) & {"tracking", "order_status"} or d.delay_complaint or "T19" in d.templates:
         tracking, order_error, order_note, evidence = await resolve(ctx, cfg, f, d.delay_complaint)
@@ -411,6 +423,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
         tracking,
         order_error,
         cfg,
+        selection=selection,
         conflicts=ctx.get("conflicts", ()),
         history_vin=f["history_vin"],
         history_part=any(i["type"] == "parts" for i in ctx["identifiers"]),
@@ -429,6 +442,12 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
         return finish("generate", body=salute("en", name) +
             "\n\nThank you. We have received your message.\n\nOur manager will check the details and reply here.",
             client_language=ctx["client_language"])
+    if result["kind"] == "human" and result["reason"] in sales_selection.MESSAGES:
+        reason = result["reason"]
+        note = sales_selection.MESSAGES[reason]
+        return finish("human", reason, suggestions=result["templates"], manager_note=note,
+                      human_reason="Подбор по VIN: номера детали нет" if reason == "vin_lookup" else note,
+                      client_language=ctx["client_language"])
     if result["kind"] in ("no_reply", "human"):
         return finish(
             result["kind"],
@@ -473,6 +492,7 @@ async def assemble(adapter, cfg, ctx, *, lookup=fetch_parts, checking=None, site
         notes.append("В переписке раньше был VIN: при необходимости сверьте номер")
     if answers and (56 in d.prohibitions or re.search(r"discount|скидк|promo ?code", f["wording"], re.I)):
         notes.append("Клиент просит скидку: решает менеджер")
+    notes.extend(selection.notes)
     if any(notes):
         manager["manager_note"] = "\n".join(dict.fromkeys(filter(None, notes)))
     if result["kind"] in ("template", "options"):
