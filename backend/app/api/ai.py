@@ -538,7 +538,8 @@ async def _send_draft(draft_id, body, user, db):
         prepared=(final, reading_language, target),
         exact_template=unchanged_template,
     )
-    row.decision = "sent" if body.final_text is None else "edited"
+    unchanged_combined = unchanged_template and bool(row.policy.get("basis", {}).get("combined_codes"))
+    row.decision = "sent" if body.final_text is None or unchanged_combined else "edited"
     row.final_text, row.final_manager_text, row.final_language = final, manager_text, target
     row.decision_input = fingerprint
     row.decided_by, row.decided_at, row.message_id, row.auto_at = user.id, now(), msg.id, None

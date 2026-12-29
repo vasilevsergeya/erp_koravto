@@ -27,6 +27,8 @@ def cases_0030():
             case.update(kind="template", codes=["T77"])
         if case["id"] == 44:
             case.update(kind="human", codes=[])
+        if case["kind"] == "options" or case["id"] == 54:
+            case.update(kind="template")
         if case["id"] == 95:
             case["message"] = "Test contact " + " ".join("0" * n for n in (3, 4, 4)) + ", I need a front bumper"
     return cases
@@ -280,14 +282,14 @@ async def run_case(case, adapter):
         good &= acceptance_decisions(case, r, ctx["features"]["parts"])
     if i in (39, 63):
         good &= any(f["kind"] == "found" and f["value"] == (i == 63) for f in r["basis"]["facts"])
-    if i in (21, 25, 87, 88, 89) and r["kind"] == "options":
-        offered = {option["code"] for option in r["options"]}
-        good = bool(queries) and set(case["codes"]) <= offered and bool(offered & {"T33", "T61"})
+    combined = r["basis"].get("combined_codes", [])
+    if i in (21, 25, 87, 88, 89) and combined:
+        good = (r["kind"] == "template" and bool(queries) and set(case["codes"]) <= codes
+                and bool(codes & {"T33", "T61"}))
     if "expected_queries" in case:
         expected = case["codes"][0]
         good = queries == case["expected_queries"] and (
-            (r["kind"] == "template" and codes == {expected})
-            or (r["kind"] == "options" and r["options"][0]["code"] == expected)
+            r["kind"] == "template" and (codes == {expected} or combined[:1] == [expected])
         )
     variants = []
     if 90 <= i <= 93:
@@ -330,7 +332,7 @@ async def run_case(case, adapter):
     if i == 50:
         good &= len(r["basis"]["rules"]) == 4
     if i == 54:
-        good &= codes == {"T49", "T41", "T48", "T50"}
+        good &= len(combined) == 3 and codes | set(r["suggestions"]) == {"T49", "T41", "T48", "T50"}
     drafts = [r["text"], *(option["text"] for option in r.get("options", []))]
     good &= not any(
         v in draft.casefold() for draft in drafts for v in ("in stock", "есть на складе")
@@ -371,13 +373,24 @@ def acceptance_decisions(case, result, numbers):
         return result["reason"] == "missing_compatibility"
     if i == 75:
         return result["reason"] == "rule_57"
-    drafts = result.get("options", [])
-    body = drafts[0]["text"] if drafts else result["text"]
-    if i in (76, 77) and (not drafts or drafts[0]["code"] != "T61"):
-        return False
+    combined = result["basis"].get("combined_codes", [])
+    body = result["text"]
+    if i in (76, 77):
+        if combined[:1] != ["T61"] or result.get("options"):
+            return False
+        # Check each appended section exactly, then validate the original list independently.
+        body = body.rstrip()
+        for code in reversed(combined[1:]):
+            parts = CARDS[code]["body"].strip().split("\n\n")[1:]
+            if parts[0].startswith("Thank you for"):
+                parts.pop(0)
+            tail = "\n\n" + "\n\n".join(parts)
+            if not body.endswith(tail):
+                return False
+            body = body.removesuffix(tail)
     if i == 77:
-        offered = [opt["code"] for opt in drafts] + result.get("suggestions", [])
-        if len(drafts) != 3 or set(offered) != {"T61", "T54", "T41", "T48", "T49"}:
+        offered = combined + result.get("suggestions", [])
+        if len(combined) != 3 or set(offered) != {"T61", "T54", "T41", "T48", "T49"}:
             return False
         if not all(result["basis"]["template_titles"].get(k) for k in offered):
             return False
@@ -405,6 +418,8 @@ def acceptance_decisions(case, result, numbers):
         return False
     phrases = CARDS["T61"]["body"].splitlines()[-7:-1]
     include = (any(k in (1,3,4) for k in kinds), 1 in kinds, bool({3,4,5,6}.intersection(kinds)), 2 in kinds, 5 in kinds, 1 in kinds)
+    if "T41" in combined:
+        include = (include[0], False, *include[2:])
     return [line for line in body.splitlines()[body.splitlines().index(listed[-1]) + 1:] if line] == [p for p, yes in zip(phrases, include) if yes]
 
 

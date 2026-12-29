@@ -221,7 +221,8 @@ card per question, the most specific applicable. Order ownership, tracking and s
 after classification. For an explicit price/availability inquiry with OEM numbers, include price or
 supplier_availability. Record shipping_cost independently when the customer asks the actual freight
 amount. T54 answers how shipping is calculated or displayed, not a simultaneous request for an exact
-freight quotation. For several separate questions select the applicable cards for every other topic.
+freight quotation. For several separate questions select applicable cards for every topic in the order
+the customer asks the questions. Keep this order across messages and in every language.
 A price question alone is not a compatibility question. Threats to open a dispute are
 rule 60; an existing dispute, refund demand, claim for a received item are 55; discount is 56; wholesale with
 specific parts, documents, pricing or supply conditions is 57. A simple cancellation request is T21. A complaint
@@ -693,6 +694,9 @@ def select_reply(
     if exact_freight:
         missing.add("shipping_cost")
     if len(selected) + int(generate_catalog) > 3:
+        if cfg.combine_templates and not generate_catalog:
+            # Resolve priority and duplicate requests before assigning overflow to suggestions.
+            return result("options")
         if not want:
             return result("human", "too_many_templates")
         limit = 3 - int(generate_catalog)

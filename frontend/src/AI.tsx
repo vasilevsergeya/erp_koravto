@@ -158,7 +158,7 @@ type Draft = {
     basis?: {script_version:number|null;templates:Record<string,number>;rules:Record<string,number>;examples:string[];
       order_status?: {number:string; status:string; received:number | null; total:number; checked_at:string};
       facts:{source:string;kind:string;value:string|boolean|number;checked_at:string;number:string}[];
-      template_titles?:Record<string,string>;removed:Record<string,string>;photo:boolean} };
+      combined_codes?:string[];template_titles?:Record<string,string>;removed:Record<string,string>;photo:boolean} };
   catalog_stale?: boolean;
   auto_at: string | null;
   created_at: string;
@@ -523,7 +523,12 @@ export function DraftPanel({
             <b>{[option.code,d.policy.basis?.template_titles?.[option.code]].filter(Boolean).join(" · ")}</b><p style={{whiteSpace:"pre-wrap"}}>{option.text}</p>
             {canWrite && pending && <Button size="xs" onClick={async()=>{if(await act("/api/drafts/"+d.id+"/pause")){onEdit(d.id,option.text,"en",sendLanguage,option.code);setOpened(false)}}}>Выбрать</Button>}
           </div>)}
-          {d?.policy.uncovered && <p>{d.policy.uncovered}</p>}
+          {d?.policy.basis?.combined_codes && d.policy.basis.combined_codes.length > 1 && d.body && (
+            <p>Ответ собран из шаблонов: {d.policy.basis.combined_codes.map(code =>
+              [code, d.policy.basis?.template_titles?.[code]].filter(Boolean).join(" · ")
+            ).join(", ")}</p>
+          )}
+          {d?.policy.uncovered && <p>Без ответа осталось: {d.policy.uncovered}</p>}
           {d?.policy.translation_comparison && <div><p>{d.policy.translation_comparison.source}</p><p>{d.policy.translation_comparison.translation}</p></div>}
           {d?.catalog_stale && <div>Проверка каталога устарела. <Button size="xs" onClick={regenerate} disabled={busy}>Проверить заново</Button></div>}
           {d?.policy.basis && <details>
@@ -580,6 +585,7 @@ type Config = MarketConfig & {
   auto_prepare_email:boolean;
   use_higher_site_price:boolean;
   auto_prepare_thanks:boolean;
+  combine_templates:boolean;
   catalog_year_limit:number;
   catalog_price_limit:number;
   catalog_wait_minutes:number;
@@ -841,6 +847,8 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
         <summary>Факты и проверка ответа</summary>
         <Checkbox label="Готовить черновики для писем" checked={c.auto_prepare_email}
           onChange={(e)=>change("auto_prepare_email",e.currentTarget.checked)}/>
+        <Checkbox label="Собирать один ответ из нескольких шаблонов" checked={c.combine_templates}
+          onChange={(e)=>change("combine_templates",e.currentTarget.checked)}/>
         <Checkbox label="Готовить ответ на благодарность сразу, без кнопки" checked={c.auto_prepare_thanks}
           onChange={(e)=>change("auto_prepare_thanks",e.currentTarget.checked)}/>
         <Checkbox label="Спрашивать, если менеджер изменил числа черновика" checked={c.confirm_draft_value_changes}
