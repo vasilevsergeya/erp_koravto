@@ -28,14 +28,19 @@ import {
 import "./storefront.css";
 
 import { languages, selectShopLanguage, t } from "./shop-language";
-const availability = (p: Product) =>
-  p.mode === "quantity"
-    ? t("{{quantity}} in stock", {
-        quantity: (p.quantity || 0).toLocaleString("en-US"),
-      })
-    : p.available
-      ? t("In stock")
-      : t("Out of stock");
+const isSoldOut = (p: Product) =>
+  !p.available || (p.mode === "quantity" && (p.quantity ?? 0) <= 0);
+
+function availability(p: Product) {
+  if (isSoldOut(p)) return t("Sold out");
+  if (p.mode === "quantity" && p.quantity !== null) {
+    return t("{{quantity}} in stock", {
+      quantity: p.quantity.toLocaleString("en-US"),
+    });
+  }
+  return t("In stock");
+}
+
 const readCart = (): CartLine[] => {
   try {
     const a = JSON.parse(localStorage.getItem("kp-shop-cart") || "[]");
@@ -162,6 +167,7 @@ function App() {
     }
   }, []);
   const add = (p: Product) => {
+    if (isSoldOut(p) || p.price <= 0) return;
     const entry = cart.find((x) => productKey(x.product) === productKey(p)),
       qty = (entry?.qty || 0) + 1;
     if (
@@ -388,18 +394,20 @@ function Catalog({ add }: { add: (p: Product) => void }) {
               </button>
               <span>{p.name || "Automotive part"}</span>
             </div>
-            <span className={p.available ? "kp-yes" : "kp-no"}>
-              {p.available && <Check size={15} />} {availability(p)}
+            <span className={isSoldOut(p) ? "kp-no" : "kp-yes"}>
+              {!isSoldOut(p) && <Check size={15} />} {availability(p)}
             </span>
             <strong>{p.price > 0 ? usd(p.price) : "—"}</strong>
-            <button
-              className="kp-add"
-              disabled={!p.available || p.price <= 0}
-              onClick={() => add(p)}
-            >
-              <Plus size={16} /> {t("Add")}
-              <span> {t("to cart")}</span>
-            </button>
+            {!isSoldOut(p) && (
+              <button
+                className="kp-add"
+                disabled={p.price <= 0}
+                onClick={() => add(p)}
+              >
+                <Plus size={16} /> {t("Add")}
+                <span> {t("to cart")}</span>
+              </button>
+            )}
           </article>
         ))}
         {busy && <p role="status">{t("Loading parts…")}</p>}
@@ -468,16 +476,18 @@ function Detail({
         ))}
       </ul>
       {!p.models?.length && <p>{t("No models listed.")}</p>}
-      <button
-        className="kp-primary"
-        disabled={!p.available || p.price <= 0}
-        onClick={() => {
-          add(p);
-          close();
-        }}
-      >
-        {t("Add to cart")}
-      </button>
+      {!isSoldOut(p) && (
+        <button
+          className="kp-primary"
+          disabled={p.price <= 0}
+          onClick={() => {
+            add(p);
+            close();
+          }}
+        >
+          {t("Add to cart")}
+        </button>
+      )}
     </dialog>
   );
 }
