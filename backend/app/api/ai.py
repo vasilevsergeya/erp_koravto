@@ -50,6 +50,7 @@ from app.services.dialog_summary import message_batches, summarize
 from app.services.outbox import emit
 from app.services.reply_templates import already_signed, has_unfilled, signed_template
 from app.services.translation_values import EditCheck, changed, confirm_edits
+from app.services.wazzup_stub import is_stub
 from app.services.whatsapp_auto import AUTO
 
 router = APIRouter(prefix="/api", tags=["ai"])
@@ -443,7 +444,11 @@ async def _send_draft(draft_id, body, user, db):
     if body.final_text is not None:
         if has_unfilled(body.final_text):
             raise HTTPException(422, "Заполните все метки шаблона перед отправкой")
-        confirm_edits(db, body, user.id, cid, [draft_id, body.option_code], body.final_text, reference)
+        edited = body.final_text != reference
+        if edited:
+            reading_language = source_for_send(body.final_text, reading_language, target, body.target_language)
+        confirm_edits(db, body, user.id, cid, [draft_id, body.option_code], body.final_text, reference,
+                      chat=conversation if edited else None, customer=profile, translated=reading_language != target)
     db.rollback()
     is_template = row.policy.get("kind") == "template"
     unchanged_template = is_template and (
@@ -482,9 +487,6 @@ async def _send_draft(draft_id, body, user, db):
         )
     else:
         manager_text = body.final_text
-        reading_language = source_for_send(
-            manager_text, reading_language, target, body.target_language
-        )
         final = await translate_before_send(manager_text, reading_language, target)
     comparison = original_body if unchanged_template or body.final_text is None else manager_text
     if changed(comparison, final):
@@ -542,17 +544,18 @@ async def _send_draft(draft_id, body, user, db):
     row.decided_by, row.decided_at, row.message_id, row.auto_at = user.id, now(), msg.id, None
     inbound = db.get(Message, row.inbound_id)
     assert inbound is not None
-    db.add(
-        ApprovedExample(
-            draft_id=row.id,
-            intent=row.intent,
-            language=target,
-            question=inbound.body[:10000],
-            reply=final,
-            manager_reply=manager_text,
-            manager_language=reading_language,
+    if not is_stub(inbound):
+        db.add(
+            ApprovedExample(
+                draft_id=row.id,
+                intent=row.intent,
+                language=target,
+                question=inbound.body[:10000],
+                reply=final,
+                manager_reply=manager_text,
+                manager_language=reading_language,
+            )
         )
-    )
     db.add(AuditEvent(user_id=user.id, action="ai.draft." + row.decision, target=row.id))
     db.commit()
     emit("ai.changed", conversations=[conversation.id])

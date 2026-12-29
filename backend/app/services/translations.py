@@ -19,12 +19,14 @@ from app.services.dialog_languages import client_language, incoming_enabled, man
 from app.services.draft_usage import current_usage
 from app.services.outbox import emit
 from app.services.reply_templates import has_unfilled
+from app.services.wazzup_stub import PREFIX, is_stub
 from app.services.whatsapp_auto import AUTO
 
 
 def languages(message, customer):
     if (
         message.is_private_note
+        or is_stub(message)
         or message.author_type in ("system", AUTO)
         or not message.body
         or message.deleted
@@ -93,6 +95,7 @@ def view_translation(db, message, customer, user):
     """Return the viewer's reading version without translating on a polling request."""
     if (
         message.deleted
+        or is_stub(message)
         or message.is_private_note
         or message.author_type in ("system", AUTO)
         or not message.body
@@ -264,8 +267,19 @@ def protect_catalog_values(value, source, target):
 
 async def translate_wire(adapter,model,value,source,target):
     value, slots = protect_catalog_values(value, source, target)
+    # Keep product and tracking URLs literal, in the same position relative to
+    # their prices. Never hand a tracking link to the translator for rewriting.
+    links = {}
+    def protect_link(match):
+        placeholder = f"[[{uuid4().hex}]]"
+        links[placeholder] = match[0]
+        return placeholder
+
+    value = re.sub(r"https?://[^\s<>]+", protect_link, value)
+    if links:
+        slots = dict(sorted({**slots, **links}.items(), key=lambda pair: value.index(pair[0])))
     preserve = (
-        "Each placeholder represents a complete price or duration including its unit. "
+        "Each placeholder represents a URL or a complete price or duration including its unit. "
         "Keep these placeholders in the same order. Do not add a unit, currency or amount beside them. "
         if slots else ""
     )
@@ -334,7 +348,8 @@ async def translate_one():
         # All paths lock the message before its translation, including manual retries.
         msg = db.scalar(
             select(Message)
-            .where(~Message.deleted, Message.author_type != AUTO, due)
+            .where(~Message.deleted, Message.author_type != AUTO, due,
+                   ~((Message.direction == "in") & Message.body.startswith(PREFIX)))
             .order_by(Message.created_at)
             .limit(1)
             .with_for_update(skip_locked=True)

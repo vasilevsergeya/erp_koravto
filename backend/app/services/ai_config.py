@@ -4,13 +4,21 @@ import hashlib
 import json
 from datetime import datetime
 from typing import Literal
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.settings import get_setting
 from app.services.market_config import (
-    NAMES, PREFIXES, RHD_COUNTRIES, Country, Name, PartGroup, Prefix, part_groups,
+    NAMES,
+    PREFIXES,
+    RHD_COUNTRIES,
+    Country,
+    Name,
+    PartGroup,
+    Prefix,
+    part_groups,
 )
 
 # Only these 1C status values may be selected. None is enabled by default.
@@ -57,6 +65,12 @@ class AIConfig(BaseModel):
     use_higher_site_price: bool = False
     auto_prepare_thanks: bool = False
     confirm_draft_value_changes: bool = True
+    confirm_service_text: bool = True
+    cyrillic_countries: list[Country] = Field(
+        default_factory=lambda: "RU BY KZ KG UZ TJ TM AM AZ GE MD UA".split(), max_length=249
+    )
+    fedex_tracking_link: str = Field("https://www.fedex.com/fedextrack/?trknbr={номер}", max_length=500)
+    ems_tracking_link: str = Field("https://t.17track.net/en#nums={номер}", max_length=500)
     tracking_enabled: bool = True
     market_enabled: bool = True
     order_warnings_enabled: bool = True
@@ -106,6 +120,12 @@ class AIConfig(BaseModel):
 
     @model_validator(mode="after")
     def check_rules(self):
+        for url in (self.fedex_tracking_link, self.ems_tracking_link):
+            parts = urlsplit(url)
+            if (parts.scheme != "https" or not parts.hostname or parts.username is not None
+                    or any(c.isspace() for c in url) or "{" in parts.netloc or url.count("{номер}") != 1
+                    or "{" in url.replace("{номер}", "") or "}" in url.replace("{номер}", "")):
+                raise ValueError("Для отслеживания укажите HTTPS-ссылку с одной меткой {номер}")
         try:
             ZoneInfo(self.timezone)
         except Exception:

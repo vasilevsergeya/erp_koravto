@@ -68,6 +68,9 @@ def test_active_edits_legacy_replies_and_unpublished_scripts_survive_rollback():
         cfg = Config("alembic.ini")
         cfg.attributes["connection"] = db.connection()
 
+        command.downgrade(cfg, RELEASE)
+        db.expire_all()
+
         def template(code):
             return db.scalar(select(QuickReply).where(QuickReply.template_code == code))
 

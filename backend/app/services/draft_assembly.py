@@ -726,12 +726,26 @@ def template_reply(card, answers, tracking, name):
             CatalogKind.NOT_FOUND in kinds, CatalogKind.AVAILABLE in kinds,
         )
         items = [render(SINGLE_TEMPLATE[a.kind], rows[a.kind - 1], a.slots(), []) for a in answers]
+        if len(phrases) == 7:
+            linked_order = phrases.pop()
+            available = [i for i, a in enumerate(answers) if a.kind == CatalogKind.AVAILABLE]
+            if 0 < len(available) <= 10:
+                linked = 0
+                for index in available:
+                    url = answers[index].site_url
+                    if re.fullmatch(r"https://crdi[.]online/products/[a-zA-Z0-9_-]{1,255}", url):
+                        items[index] += "\n" + url
+                        linked += 1
+                if linked == len(available):
+                    phrases[-1] = linked_order
         included = [phrase for phrase, include in zip(phrases, conditions, strict=True) if include]
         body = catalog_list_text(header, items, included)
         if name and body.startswith("Hello!"):
             body = "Hello " + name + "!" + body[len("Hello!"):]
         return body
-    slots = {"tracking": tracking.get("tracking", ""), "order_no": tracking.get("order_no", "")}
+    slots = {key: tracking.get(key, "") for key in (
+        "tracking", "order_no", "carrier", "ship_date", "tracking_link"
+    )}
     if answers:
         slots.update(answers[0].slots())
     return render(card["code"], card["body"], slots, [], name)

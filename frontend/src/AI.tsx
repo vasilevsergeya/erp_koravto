@@ -57,6 +57,7 @@ const reasons: Record<string, string> = {
   rule_57: "Оптовый запрос о деталях, документах, ценах или условиях поставки — решает менеджер",
   rule_60: "Резкое обращение, угроза спора или повторные сообщения без ответа — нужен менеджер",
   script_not_approved: "Общая редакция скрипта ещё не утверждена",
+  wazzup_stub: "Заглушка Wazzup: сообщение клиента не дошло до ERP. Проверьте его в Wazzup",
   photo_only: "Клиент прислал изображение без пояснения",
   block_too_long: "Блок сообщений превышает допустимый объём",
   invalid_classification: "Не удалось определить вопрос после повторной классификации",
@@ -256,7 +257,7 @@ export function DraftPanel({
   const warnings = [
     ...new Set(
       [...(d?.policy.reasons || []), d?.reason || ""]
-        .filter(Boolean)
+        .filter(value => value && !(value === "wazzup_stub" && d?.policy.manager_note))
         .map((value) => reasonLabel(value)),
     ),
   ];
@@ -567,6 +568,9 @@ type Config = MarketConfig & {
   summary_model:string;
   tracking_enabled:boolean;
   confirm_draft_value_changes:boolean;
+  confirm_service_text:boolean;
+  fedex_tracking_link:string;
+  ems_tracking_link:string;
   auto_prepare_email:boolean;
   use_higher_site_price:boolean;
   auto_prepare_thanks:boolean;
@@ -835,7 +839,13 @@ function ConfigForm({ initial }: { initial: ConfigResult }) {
           onChange={(e)=>change("auto_prepare_thanks",e.currentTarget.checked)}/>
         <Checkbox label="Спрашивать, если менеджер изменил числа черновика" checked={c.confirm_draft_value_changes}
           onChange={(e)=>change("confirm_draft_value_changes",e.currentTarget.checked)}/>
+        <Checkbox label="Спрашивать, если в тексте клиенту русские слова или служебная разметка"
+          checked={c.confirm_service_text} onChange={(e)=>change("confirm_service_text",e.currentTarget.checked)}/>
         <Checkbox label="Предлагать T19 по трек-номеру подтверждённого заказа" checked={c.tracking_enabled} onChange={(e)=>change("tracking_enabled",e.currentTarget.checked)}/>
+        <TextInput label="Ссылка на отслеживание FedEx" description="Для трек-номера укажите {номер}"
+          value={c.fedex_tracking_link} onChange={e=>change("fedex_tracking_link",e.currentTarget.value)}/>
+        <TextInput label="Ссылка на отслеживание EMS" description="Для трек-номера укажите {номер}"
+          value={c.ems_tracking_link} onChange={e=>change("ems_tracking_link",e.currentTarget.value)}/>
         <Checkbox label="При расхождении с сайтом ставить в ответ большую цену" checked={c.use_higher_site_price}
           onChange={(e)=>change("use_higher_site_price",e.currentTarget.checked)}/>
         <NumberInput label="Порог T34 по году начала выпуска" value={c.catalog_year_limit} min={1900} max={2100} onChange={v=>change("catalog_year_limit",Number(v))}/>

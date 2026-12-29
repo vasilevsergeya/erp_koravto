@@ -142,13 +142,14 @@ function OrderDraftButton({ item, clientLanguage, translateOutgoing, managerLang
         </details>
         {error && <Alert color="red" style={{ whiteSpace: "pre-line" }}>{error}</Alert>}
         {canWrite && (question ? <>
-          <Alert color="orange" title="Числа в тексте отличаются от черновика">
-            <p>Убрано из черновика: {question.removed.join(", ")}</p>
+          <Alert color="orange" title={question.warnings?.length ? "Проверьте текст перед отправкой" : "Числа в тексте отличаются от черновика"}>
+            {question.warnings?.map(w => <p key={w}>{w}</p>)}
+            {!!question.removed.length && <p>Убрано из черновика: {question.removed.join(", ")}</p>}
             {!!question.added.length && <p>Добавлено вами: {question.added.join(", ")}</p>}
           </Alert>
           <div className="ai-actions">
             <Button size="xs" variant="light" onClick={() => setQuestion(undefined)}>Вернуться к тексту</Button>
-            <Button size="xs" onClick={() => void act("send", question.confirmation)}>Подтвердить отправку</Button>
+            <Button size="xs" onClick={() => void act("send", question.confirmation)}>{question.warnings?.length ? "Отправить так" : "Подтвердить отправку"}</Button>
           </div>
         </> : rejecting ? <>
           <p>Отклонить этот черновик? Повторно он не появится.</p>

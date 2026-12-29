@@ -422,7 +422,7 @@ export function MessageActions({
         </Menu.Target>
         <Menu.Dropdown>
           {!m.is_private_note &&
-            !m.deleted &&
+            !m.deleted && !m.wazzup_stub &&
             m.external &&
             m.author_type !== "system" && (
               <Menu.Item onClick={onReply}>Ответить</Menu.Item>

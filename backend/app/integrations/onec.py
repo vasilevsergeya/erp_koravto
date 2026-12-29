@@ -220,6 +220,10 @@ class OneCAdapter:
                                 if type(order[key]) is not bool:
                                     raise ValueError
                                 details[-1][key] = order[key]
+                        if isinstance(order.get("carrier"), str):
+                            details[-1]["carrier"] = order["carrier"]
+                        if isinstance(order.get("shipped_at"), str):
+                            details[-1]["shipped_at"] = order["shipped_at"]
                         for key in ("order_id", "number_1c", "sales_channel_number"):
                             if key in order:
                                 if not isinstance(order[key], str):

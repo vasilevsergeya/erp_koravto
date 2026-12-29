@@ -210,11 +210,12 @@ def send(draft_id: str, body: SendInput, user=Depends(writer), db: Session = Dep
         raise HTTPException(422, "Заполните текст и все метки шаблона перед отправкой")
     edited = text != reference
     if edited:
+        source = source_for_send(text, source, target, body.target_language)
         confirm_edits(
             db, EditCheck(value_confirmation=body.value_confirmation), actor, cid,
             ["order", draft_id], text, reference,
+            chat=chat, customer=customer, translated=source != target,
         )
-        source = source_for_send(text, source, target, body.target_language)
     # An unchanged template is always translated from English, never via the reading copy.
     canonical, lang = (text, source) if edited else (original, "en")
     translated = None if edited else _version(row, target)

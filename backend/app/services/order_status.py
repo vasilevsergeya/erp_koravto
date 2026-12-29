@@ -21,6 +21,7 @@ from app.services.order_numbers import (
 )
 from app.services.parts_pricing import CATALOG
 from app.services.reply_text import QUANTITY_OR_DATE
+from app.services.shipment_reply import tracking_fields
 
 TIMEOUT = 15
 KST = ZoneInfo("Asia/Seoul")
@@ -263,6 +264,17 @@ async def eligible_legacy(orders):
     return choices, details
 
 
+async def add_delivery(ctx, cfg, facts, order, detail):
+    if not facts.get("tracking"):
+        return
+    tracking = facts["tracking"].strip()
+    invoice = str(detail.id) if detail else order.get("order_id")
+    carrier = detail.carrier if detail else order.get("carrier", "")
+    lookup = ctx.get("shipment_lookup")
+    local = await asyncio.to_thread(lookup, tracking, invoice) if lookup else ("", None)
+    facts.update(tracking_fields(tracking, cfg, carrier=carrier, shipped=order.get("shipped_at"), local=local))
+
+
 async def resolve(ctx, cfg, features, delay):
     snapshot = await fresh_orders(ctx["orders"], ctx.get("conversation_id"))
     implicit = []
@@ -293,9 +305,12 @@ async def resolve(ctx, cfg, features, delay):
             # The delay policy still escalates. Keep a verified tracking fact for the
             # manager, but never render a normal unshipped reply to a complaint.
             if facts or delay or not cfg.order_status_enabled:
+                await add_delivery(ctx, cfg, facts, order, detail)
                 return facts, reason, "", {}
             if detail is None:
                 detail = await checked_card(order)
-            return await asyncio.to_thread(receipt, detail, cfg, number, now())
+            resolved = await asyncio.to_thread(receipt, detail, cfg, number, now())
+            await add_delivery(ctx, cfg, resolved[0], order, detail)
+            return resolved
     except (TimeoutError, HTTPException, OneCError, OSError, ValueError):
         return {}, "order_status_unknown", "", {}

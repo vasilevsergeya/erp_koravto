@@ -715,14 +715,15 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
       setBusy(false);
     }
   }
-  async function create() {
+  async function create(confirmation = "") {
     setBusy(true);
     setError("");
     try {
       const c = mail ? await api<Conversation>("/api/mail/conversations", "POST", {
-        client_id: newId, email: email.trim(), subject: subject.trim(), text: firstText,
+        client_id: newId, value_confirmation: confirmation, email: email.trim(), subject: subject.trim(), text: firstText,
       }) : await api<Conversation>("/api/conversations", "POST", {
         client_id: newId,
+        value_confirmation: confirmation,
         phone,
         country,
         name,
@@ -739,7 +740,8 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
       choose(c.id);
       refresh();
     } catch (e) {
-      setError(errorText(e));
+      if (e instanceof DraftValueQuestionError) setValueQuestion(e.question);
+      else setError(errorText(e));
     } finally {
       setBusy(false);
     }
@@ -1140,16 +1142,18 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
     >
       {canWrite && dialogOrder && <DialogOrderDrawer order={dialogOrder} onClose={closeOrder} />}
       <Modal opened={!!valueQuestion} onClose={() => setValueQuestion(null)}
-        title="Числа в тексте отличаются от черновика" returnFocus>
+        title={valueQuestion?.warnings?.length ? "Проверьте текст перед отправкой" : "Числа в тексте отличаются от черновика"} returnFocus>
         {valueQuestion && <>
-          <p>Убрано из черновика: {valueQuestion.removed.join(", ")}</p>
+          {valueQuestion.warnings?.map(w => <p key={w}>{w}</p>)}
+          {!!valueQuestion.removed.length && <p>Убрано из черновика: {valueQuestion.removed.join(", ")}</p>}
           {!!valueQuestion.added.length && <p>Добавлено вами: {valueQuestion.added.join(", ")}</p>}
           <div className="ai-actions">
             <Button variant="light" onClick={() => setValueQuestion(null)}>Вернуться к тексту</Button>
             <Button onClick={() => {
               setValueQuestion(null);
-              void send(valueQuestion.confirmation);
-            }}>Отправить</Button>
+              if (newOpen) void create(valueQuestion.confirmation);
+              else void send(valueQuestion.confirmation);
+            }}>{valueQuestion.warnings?.length ? "Отправить так" : "Отправить"}</Button>
           </div>
         </>}
       </Modal>
@@ -1559,7 +1563,8 @@ export function Inbox({ user, mail = false }: { user: User; mail?: boolean }) {
                         Открыть задачу T-{m.task_number}
                       </a>
                     )}
-                    {m.text &&
+                    {m.wazzup_stub && !m.deleted && <Alert color="orange">{m.text}</Alert>}
+                    {m.text && !m.wazzup_stub &&
                       (m.kind !== "vcard" || !m.content?.phones?.length) && (
                         <div className="crm-message-text">
                           <LinkedText

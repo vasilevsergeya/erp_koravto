@@ -111,11 +111,14 @@ def select_prices(quotes, *, use_higher_site_price=False):
 
 
 def notices(quotes, *, use_higher_site_price=False):
+    missing = [q["number"] for q in quotes if q.get("site_status") == "not_found"]
+    if missing:
+        yield "Товара нет на сайте: " + ", ".join(missing)
     for q in quotes:
         if "catalog_usd" not in q:
             continue
         if q.get("site_status") == "not_found":
-            msg = "Товара нет на сайте"
+            continue
         elif not q.get("site_usd"):
             msg = "Цена на сайте не проверена"
         elif abs(Decimal(q["site_usd"]) - Decimal(q["catalog_usd"])) > Decimal("0.01"):

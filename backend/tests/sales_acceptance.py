@@ -12,7 +12,8 @@ from app.services.parts_pricing import DEFAULT_FORMULA
 from app.services.sales_drafts import assemble
 from app.template_data.editions_0027 import DATA, previous_editions
 from app.template_data.editions_0030 import rule_21
-from app.template_data.editions_0039 import PERIODS, approved_cards, revised_script
+from app.template_data.editions_0039 import PERIODS, revised_script
+from app.template_data.editions_0040 import approved_cards
 from app.template_data.market_replies import MARKET_REPLIES
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,7 +41,7 @@ def card_version(code):
         version = PREVIOUS[code][0] + (1 if code == "T16" else 2)
     else:
         version = 2 if code <= "T69" else 1
-    return version + int(code in PERIODS)
+    return version + int(code in PERIODS) + int(code in {"T19", "T61"})
 
 
 CARDS = {
@@ -402,7 +403,7 @@ def acceptance_decisions(case, result, numbers):
     if not all(n in line and texts[k-1] in line and ("USD " in line) == (k in (1,3,4))
                for n, k, line in zip(numbers, kinds, listed, strict=True)):
         return False
-    phrases = CARDS["T61"]["body"].splitlines()[-6:]
+    phrases = CARDS["T61"]["body"].splitlines()[-7:-1]
     include = (any(k in (1,3,4) for k in kinds), 1 in kinds, bool({3,4,5,6}.intersection(kinds)), 2 in kinds, 5 in kinds, 1 in kinds)
     return [line for line in body.splitlines()[body.splitlines().index(listed[-1]) + 1:] if line] == [p for p, yes in zip(phrases, include) if yes]
 

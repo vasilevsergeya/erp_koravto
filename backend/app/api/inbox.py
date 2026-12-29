@@ -61,6 +61,7 @@ from app.services.outbox import emit, error_text
 from app.services.reply_templates import has_unfilled
 from app.services.storage import MAX_FILE_SIZE, read_file, save_file
 from app.services.translation_values import EditCheck, changed, confirm_edits
+from app.services.wazzup_stub import NOTICE, PREFIX, display, is_stub
 
 router = APIRouter(prefix="/api", tags=["inbox"])
 
@@ -218,7 +219,7 @@ def describe_conversation(c, db, user_id=None, *, cards=None, onec_settings=None
                 select(pending_draft()).select_from(Conversation).where(Conversation.id == c.id)
             )
         ),
-        "last_message": ("Сообщение удалено" if last.deleted else last.body[:120]) if last else "",
+        "last_message": ("Сообщение удалено" if last.deleted else display(last)[:120]) if last else "",
         "last_status": last.status if last else "",
         "last_has_attachment": bool(last and last.attachment_id and not last.deleted),
     }
@@ -266,7 +267,8 @@ def describe_message(m, db, user_id=None):
         "direction": m.direction,
         "author_type": m.author_type,
         "author_name": author.name if author else archive_author,
-        "text": "" if m.deleted else m.body,
+        "text": "" if m.deleted else display(m),
+        "wazzup_stub": is_stub(m),
         "version": m.version,
         "author_id": m.author_id,
         "task_id": m.task_id,
@@ -299,9 +301,9 @@ def describe_message(m, db, user_id=None):
         "status": "" if m.status == "archived" else m.status,
         "edited": m.edited,
         "history": []
-        if m.deleted
+        if m.deleted or is_stub(m)
         else [entry for entry in history if isinstance(entry.get("body"), str)],
-        "content": rich_content(m.kind, "" if m.deleted else m.body),
+        "content": rich_content(m.kind, "" if m.deleted else display(m)),
         "deleted": m.deleted,
         # The inbox merges pages by this ISO string. Use one offset and fixed precision.
         "created_at": m.timeline_at.astimezone(timezone.utc).isoformat(timespec="microseconds"),
@@ -309,7 +311,9 @@ def describe_message(m, db, user_id=None):
         "error_code": m.error_code,
         "error_text": error_text(m.error_code),
         "quoted_message_id": m.quoted_message_id,
-        "quoted_text": "Сообщение удалено" if quote_hidden else m.quoted_text,
+        "quoted_text": "Сообщение удалено" if quote_hidden else (
+            NOTICE if (m.quoted_text or "").startswith(PREFIX) else m.quoted_text
+        ),
         "attachment_name": attachment.filename if attachment else None,
         "attachment_mime": attachment.mime if attachment else None,
         "attachment_url": "/api/files/" + file_signer().dumps(m.attachment_id)
@@ -657,8 +661,18 @@ def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None, ex
         raise HTTPException(422, {"code":"translation_values", "source":body.text, "translation":prepared[0]})
     if not body.is_private_note and has_unfilled(body.text, prepared[0] if prepared else None, new_subject, user.mail_signature if mail else None):
         raise HTTPException(422, "Заполните все метки шаблона перед отправкой")
-    if not body.is_private_note and (body.template_proofs or body.inserted_templates):
-        confirm_edits(db, body, user.id, conversation.id, message_id, body.text)
+    # Prepared sends (including drafts) already ran this check before translation.
+    if not body.is_private_note and prepared is None:
+        profile = db.get(Customer, conversation.customer_id) if conversation.customer_id else None
+        translated = bool(profile and profile.translate_outgoing
+                          and profile.translation_manager_language != client_language(profile))
+        # Creation can be rolled back on a 409. Bind confirmation to the stable
+        # destination and request UUID instead of a transient conversation UUID.
+        scope_id = [conversation.channel_id, conversation.chat_id] if (
+            new_subject is not None or isinstance(body, NewConversation)
+        ) else conversation.id
+        confirm_edits(db, body, user.id, scope_id, message_id, body.text, chat=conversation,
+                      customer=profile, translated=translated)
     if not body.text.strip() and not body.attachment_id:
         raise HTTPException(400, "Введите текст или выберите файл")
     attachment = db.get(Attachment, body.attachment_id) if body.attachment_id else None
@@ -669,6 +683,7 @@ def enqueue(db, conversation, body, user, *, prepared=None, new_subject=None, ex
         not quoted
         or quoted.conversation_id != conversation.id
         or quoted.is_private_note
+        or is_stub(quoted)
         or quoted.deleted
         or quoted.external_id.startswith("local:")
         or quoted.author_type == "system"
@@ -799,10 +814,10 @@ async def _send(conversation_id, body, user, db):
         source = body.source_language or manager_language(user)
         target = outgoing_language(profile, source, body.target_language)
         source = source_for_send(body.text, source, target, body.target_language)
-        if body.template_proofs or body.inserted_templates:
-            if has_unfilled(body.text):
-                raise HTTPException(422, "Заполните все метки шаблона перед отправкой")
-            confirm_edits(db, body, user.id, conversation_id, str(body.client_id), body.text)
+        if has_unfilled(body.text):
+            raise HTTPException(422, "Заполните все метки шаблона перед отправкой")
+        confirm_edits(db, body, user.id, conversation_id, str(body.client_id), body.text,
+                      chat=conversation, customer=profile, translated=source != target)
         rate_limit("translate-send:" + user.id, 30, 60)
         # No conversation/DB lock is held while waiting for the translator.
         db.rollback()
@@ -891,6 +906,7 @@ async def _new_conversation(body, user, db):
 
 
 class NewMailDialog(BaseModel):
+    value_confirmation: str = Field("", max_length=64)
     client_id: uuid.UUID
     email: str = Field(max_length=254, pattern=r"^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$")
     subject: str = Field(min_length=1, max_length=250, pattern=r"^[^\r\n]+$")
@@ -908,7 +924,8 @@ def new_mail_conversation(body: NewMailDialog, user=Depends(writer), db: Session
     email = body.email.casefold()
     structure_lock(db)
     conversation = contact_dialog(db, channel, {"email": email}, now())
-    enqueue(db, conversation, MessageInput(client_id=body.client_id, text=body.text),
+    enqueue(db, conversation, MessageInput(client_id=body.client_id, text=body.text,
+                                           value_confirmation=body.value_confirmation),
             user, new_subject=body.subject.strip())
     db.commit()
     emit(conversations=[conversation.id])

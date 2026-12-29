@@ -61,6 +61,9 @@ const labels: Values = {
   description: "Название детали",
   qty: "Количество",
   ship_day: "День отправки",
+  ship_date: "Дата отправки",
+  carrier: "Служба доставки",
+  tracking_link: "Ссылка для отслеживания",
   item: "Узел или артикул",
   product_link: "Ссылка на товар",
   invoice_id: "Номер счёта PayPal",
@@ -450,6 +453,8 @@ export function TemplateFill({
       };
     if (k === "order_no")
       return <OrderNumberInput key={k} orderNumbers={orderNumbers} value={value} onChange={(v) => set(k, v)} />;
+    if (item.code === "T19" && ["ship_date", "carrier", "tracking_link"].includes(k))
+      return k === "carrier" ? <small key={k}>Служба, ссылка и дата отправки добавятся автоматически при наличии данных.</small> : null;
     if (k === "product_link" && ["T33", "T77"].includes(item.code))
       return <small key={k}>Ссылка на товар добавится по артикулу при подготовке ответа.</small>;
     if (k === "invoice_id")

@@ -54,6 +54,7 @@ from app.services.onec_customers import customer_snapshot
 from app.services.outbox import emit
 from app.services.parts_pricing import SaleFormula
 from app.services.reply_templates import has_unfilled
+from app.services.wazzup_stub import PREFIX, is_stub
 from app.services.whatsapp_auto import AUTO
 
 DetectorFactory.seed = 0
@@ -372,7 +373,7 @@ def context_snapshot(db, conversation, cfg):
     )
     return {
         "messages": [
-            {"role": m.direction, "text": m.body[:2000], "kind": m.kind} for m in reversed(messages)
+            {"role": m.direction, "text": m.body[:2000], "kind": m.kind} for m in reversed(messages) if not is_stub(m)
         ],
         "manager_language": manager_language(
             db.get(User, conversation.assignee_id) if conversation.assignee_id else None
@@ -845,7 +846,7 @@ def queue_auto():
 async def index_example(ctx, example_id):
     with SessionLocal() as db:
         row = db.get(ApprovedExample, example_id)
-        if not row or row.embedding is not None or row.next_attempt_at > now():
+        if not row or row.embedding is not None or row.next_attempt_at > now() or row.question.startswith(PREFIX):
             return
         draft = db.get(AIDraft, row.draft_id)
         assert draft is not None
@@ -905,6 +906,7 @@ async def recovery(ctx):
                     select(ApprovedExample.id)
                     .where(
                         ApprovedExample.embedding.is_(None),
+                        ~ApprovedExample.question.startswith(PREFIX),
                         ApprovedExample.next_attempt_at <= now(),
                     )
                     .limit(10)
