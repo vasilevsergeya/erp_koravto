@@ -92,8 +92,14 @@ def schedule(draft_id, job):
         row = db.get(AIDraft, draft_id, with_for_update=True)
         if not row or row.decision != "pending" or row.state != "generating":
             return
-        job.update(started_at=row.policy.get("catalog_started_at", now().timestamp()),
-                   wait_minutes=row.policy.get("catalog_wait_minutes", 30))
+        # A follow-up may refer only to positions from a previous quote.
+        # Its parts first become known after classification.
+        if "catalog_started_at" not in row.policy:
+            from app.services.ai import checking_catalog
+
+            checking_catalog(row, settings(db))
+        job.update(started_at=row.policy["catalog_started_at"],
+                   wait_minutes=row.policy["catalog_wait_minutes"])
         row.entities = {**row.entities, JOB: job}
         # A null ARQ lease means the catalog owns this draft. Per-position leases
         # are in the checkpoint, so ARQ recovery cannot expire a waiting list.
