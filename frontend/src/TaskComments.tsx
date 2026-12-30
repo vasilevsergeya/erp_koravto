@@ -8,7 +8,7 @@ import { api, uploadFile } from "./api";
 import { ImageViewer, type DialogImage } from "./ImageViewer";
 import { memberOptions, type Member } from "./team";
 import { taskLabel as t } from "./task-i18n";
-import { FileView, isImage } from "./TaskFiles";
+import { FileView, isImage, taskFileError } from "./TaskFiles";
 import "./task-comments.css";
 
 type Attachment = DialogImage & { size: number; mime: string };
@@ -89,11 +89,9 @@ function Composer({ team, url, editing, parent, cancel, onChange }: ComposerProp
   function add(filesIn: FileList) {
     if (busy) return;
     const added = Array.from(filesIn);
-    if (files.length + added.length > 20 || added.some(f => !f.size || f.size > 10 * 1024 * 1024)) {
-      setError(t("commentFiles"));
-      return;
-    }
-    setError("");
+    const problem = taskFileError(files.length, added);
+    setError(problem);
+    if (problem) return;
     setFiles([...files, ...added.map(file => ({ name: file.name, file, id: "" }))]);
   }
 

@@ -267,6 +267,9 @@ export async function uploadFile(
     headers: { "X-CSRF-Token": csrf },
     body,
   }));
+  // A 413 from the reverse proxy can have an empty or non-JSON body.
+  if (response.status === 413)
+    throw new ApiError("Файл слишком большой. Выберите файл размером до 10 МБ.", 413);
   return readResponse(response);
 }
 

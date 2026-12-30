@@ -10,6 +10,13 @@ export type DraftTaskFile = TaskFile & { local?: File };
 const imageType = /^image\/(jpeg|png|gif|webp|avif|bmp)$/i;
 const imageName = /\.(jpe?g|png|gif|webp|avif|bmp)$/i;
 
+export function taskFileError(existingCount: number, added: File[]) {
+  if (added.some(file => file.size > 10 * 1024 * 1024)) return t("fileLimit");
+  if (existingCount + added.length > 20 || added.some(file => !file.size))
+    return t("commentFiles");
+  return "";
+}
+
 // Comment files include MIME. Task details return only the stored filename.
 export function isImage(file: TaskFile) {
   return file.mime ? imageType.test(file.mime) : imageName.test(file.name);
