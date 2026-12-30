@@ -27,6 +27,12 @@ FACTS = [
 BANS = [55, 56, 57, 60]
 THANKS_KIND = "Благодарность"
 CATALOG_CODES = set(SINGLE_TEMPLATE.values()) | {"T61", "T77"}
+PANEL = r"(?:bumper|hood|fender|door panel)s?"
+ACCESSORY = r"(?:handle|sensor|bracket|mou?lding)s?"
+PANEL_ACCESSORY = re.compile(
+    rf"\b(?:{PANEL}[ -]+(?:parking )?{ACCESSORY}|{ACCESSORY} (?:for|of|on) "
+    rf"(?:(?:the|a|front|rear|left|right) )*{PANEL})\b", re.I
+)
 VIN = re.compile(r"(?<![A-Z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])", re.I)
 SEPARATOR = r"(?:[ \t]*[-‐‑‒–—−][ \t]*)"
 POINTER = r"(?:[#№]|\b(?:No\.|P/N|PN|part number|номер детали)\s*:?)"
@@ -407,7 +413,7 @@ def select_reply(
         ):
             applied.append(k)
     transport_items = {
-        "T45": r"bumper|hood|fender|door panel",
+        "T45": rf"\b{PANEL}\b",
         "T46": r"air[ -]?bag",
         "T47": r"windshield|windscreen|window glass",
     }
@@ -416,7 +422,9 @@ def select_reply(
     for code, pattern in transport_items.items():
         if code == "T46" and selection and not selection.airbag_intent:
             continue
-        mentions_item = re.search(pattern, wording, re.I)
+        # Exclude only the accessory phrase. A separate panel may still need T45.
+        subject = PANEL_ACCESSORY.sub(" ", wording) if code == "T45" else wording
+        mentions_item = re.search(pattern, subject, re.I)
         catalog_glass = code == "T47" and answers and (
             re.search(r"\bglass\b", wording, re.I) or mentions_item
             or any(re.match(r"GLASS\b", a.description.lstrip(), re.I) for a in answers)
@@ -575,16 +583,6 @@ def select_reply(
     # A model and year alone are not a second fitment question.
     vin = bool(f["vins"] or history_vin)
     part = bool(f["parts"] or history_part)
-    # A part search alone is not a request for courier delivery.
-    if (selection and selection.searching and "T45" in selected and "T32" in cards
-            and not (vin or part or f["partial"] or f["photo"] or f["other_link"] or f["product"]
-                     or compatible or selection.used or asks_transport or topics > 1
-                     or "shipping_cost" in d.facts or cards["T32"].get("review"))
-            and not re.search(r"livr|exp[ée]di|envo[yi]|env[ií]o|entrega|frete|versand|достав|отправ|شحن",
-                              wording, re.I)):
-        selected = [k for k in selected if k != "T45"]
-        if "T32" not in selected:
-            selected.append("T32")
     if (
         "T32" in cards
         and not (vin or part or f["partial"] or f["photo"] or f["other_link"] or f["product"])

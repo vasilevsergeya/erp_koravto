@@ -56,14 +56,54 @@ def test_buying_takes_priority():
         assert draft(prefix, previous=[SINGLE], **params)[1] == [expected]
 
 
-@pytest.mark.parametrize("word", ["дорого", "expensive", "trop cher", "muy caro"])
+@pytest.mark.parametrize("action, destination", [
+    ("I'll buy", "it locally"),
+    ("I will buy", "elsewhere"),
+    ("I’ll order", "it from another seller"),
+    ("I'll buy", "somewhere else"),
+    ("I will purchase", "from a local dealer"),
+    ("I will buy", "here in my country"),
+    ("I'll take", "a pass"),
+    ("куплю", "у себя"),
+    ("закажу", "в другом месте"),
+    ("возьму", "у другого продавца"),
+    ("quiero comprar", "en otro lugar"),
+    ("سأطلبها", "من بائع آخر"),
+])
+@pytest.mark.parametrize("signals", [[], ["decline"], ["buy_offer"]])
+def test_purchase_elsewhere_never_repeats_offer(action, destination, signals):
+    phrase = f"{action} {destination}"
+    reply, _, queried = draft(phrase, previous=[SINGLE], sales_signals=signals)
+    assert reply["kind"] == "human" and reply["reason"] == "declined"
+    assert "T66" in reply["suggestions"] and not queried and not reply["text"]
+    reply, codes, queried = draft("thanks, " + phrase, previous=[SINGLE], sales_signals=signals)
+    assert codes == ["T66"] and not queried
+    assert "Клиент готов заказать" not in reply["manager_note"]
+
+
+@pytest.mark.parametrize("prefix", ["we bought elsewhere", "I cannot buy locally", "I won't order elsewhere",
+                                    "I wanted to buy locally", "не хочу купить у себя"])
+def test_order_from_us_after_alternative(prefix):
+    reply, codes, queried = draft(prefix + ", now we order from you", previous=[SINGLE])
+    assert codes == ["T33"] and queried == NUMBERS[:1] and reply["reason"] != "declined"
+
+
+@pytest.mark.parametrize("action, seller", [("quiero comprar", "en otra tienda"),
+                                            ("хочу заказать", "в соседнем магазине")])
+def test_classified_refusal_beats_generic_verb(action, seller):
+    reply, _, queried = draft(f"{action} {seller}", previous=[SINGLE], sales_signals=["decline"])
+    assert reply["reason"] == "declined" and not queried
+
+
+@pytest.mark.parametrize("word", ["дорого", "дороговато", "дорогущий", "expensive", "trop cher", "muy caro"])
 def test_objection_requires_context(word):
     assert draft(word, previous=[SINGLE, "-", "-", "-"])[0]["reason"] != "price_objection"
     assert draft(word, previous=["available", "-", "-"])[0]["reason"] == "price_objection"
     assert draft(word, sales_signals=["high_price"])[0]["reason"] == "price_objection"
 
 
-@pytest.mark.parametrize("phrase", ["не дорого", "not expensive", "cher monsieur", "cara amiga", "дорогие друзья"])
+@pytest.mark.parametrize("phrase", ["не дорого", "не дороговато", "not expensive", "cher monsieur",
+                                     "cara amiga", "дорогие друзья", "дорогой друг"])
 def test_false_objections(phrase):
     assert draft(phrase, previous=[SINGLE])[0]["reason"] != "price_objection"
 
@@ -102,7 +142,24 @@ def test_named_part_lookup_without_price(history):
     assert draft(words + " fit?", updates=ctx)[0]["reason"] == "missing_compatibility"
 
 
-def test_body_part_lookup_vs_shipping():
-    search = "je cherche " + "un pare-chocs"
-    assert draft(search, templates=["T45"])[1] == ["T32"]
-    assert draft(search + " avec livraison", templates=["T45"])[1] == ["T45"]
+@pytest.mark.parametrize("prefix, part", [
+    ("bonjour cher monsieur, je cherche", "un pare-chocs"),
+    ("looking for", "a front bumper"),
+    ("ищу", "капот"),
+    ("busco", "una puerta"),
+    ("looking for", "a bumper with shipping"),
+])
+def test_body_part_keeps_classification(prefix, part):
+    reply, codes, _ = draft(f"{prefix} {part}", templates=["T45"])
+    assert codes == ["T45"] and reply["reason"] != "price_objection"
+
+
+@pytest.mark.parametrize("part", ["door handle", "bumper sensor", "hood bracket", "trunk lid molding",
+                                  "fender moulding", "bracket for the front bumper"])
+def test_body_accessories_keep_classification(part):
+    assert draft("looking for " + part, templates=["T32"])[1] == ["T32"]
+    assert "T45" not in draft("can you ship a " + part, templates=["T32"])[1]
+
+
+def test_transport_with_accessory_and_whole_panel():
+    assert "T45" in draft("ship " + "a bumper sensor and a hood")[1]
