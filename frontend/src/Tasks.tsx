@@ -34,7 +34,7 @@ import { useTranslation } from "react-i18next";
 import { api, type Conversation, type User } from "./api";
 import { taskLabel } from "./task-i18n";
 import { ImageViewer, type DialogImage } from "./ImageViewer";
-import { DraftAttachment, FileView, isImage, type TaskFile } from "./TaskFiles";
+import { DraftAttachment, FileView, isImage, taskFileError, type TaskFile } from "./TaskFiles";
 import { TaskOrderPicker } from "./TaskOrderPicker";
 import {
   TaskDescriptionEditor,
@@ -339,13 +339,9 @@ function ReadyForm({
   const [wasCompleted] = useState(!!task?.completed_at);
   function addFiles(files: File[]) {
     if (busy || !files.length) return [];
-    if (
-      files.length + attachments.length > 20 ||
-      files.some((file) => !file.size || file.size > 10 * 1024 * 1024)
-    ) {
-      setFileError(t("commentFiles"));
-      return [];
-    }
+    const problem = taskFileError(attachments.length, files);
+    setFileError(problem);
+    if (problem) return [];
     const added = files.map((local) => ({
       id: crypto.randomUUID(),
       name: local.name,
@@ -353,7 +349,6 @@ function ReadyForm({
       url: "",
       local,
     }));
-    setFileError("");
     update({ attachments: [...attachments, ...added] });
     return added;
   }

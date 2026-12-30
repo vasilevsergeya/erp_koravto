@@ -19,6 +19,19 @@ async function setup() {
 }
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return {promise, resolve}; };
 
+test('task uploads report the file limit for a proxy 413 without JSON', async () => {
+  const mod = await setup();
+  const file = new File(['image'], 'photo.jpg', { type: 'image/jpeg' });
+  for (const body of [null, '<html>Payload Too Large</html>']) {
+    globalThis.fetch = async () => new Response(body, { status: 413 });
+    await assert.rejects(mod.uploadFile(file, '/api/task-uploads'),
+      e => e instanceof mod.ApiError && e.status === 413 && e.message.includes('10 МБ'));
+  }
+  globalThis.fetch = async () => response(400, { detail: 'Ошибка загрузки' });
+  await assert.rejects(mod.uploadFile(file, '/api/task-uploads'),
+    e => e.status === 400 && e.message === 'Ошибка загрузки');
+});
+
 test('parallel 401 responses share one refresh and each request retries once', async () => {
   const mod = await setup();
   const gate = deferred();

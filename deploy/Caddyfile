@@ -65,7 +65,9 @@
         }
         reverse_proxy renault:8000
     }
-    handle /api/uploads {
+    # Allow a 10 MiB file plus multipart headers on the two upload endpoints only.
+    @uploads path /api/uploads /api/task-uploads
+    handle @uploads {
         request_body {
             max_size 11MB
         }

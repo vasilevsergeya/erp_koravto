@@ -215,7 +215,21 @@ const assert = require("node:assert/strict");
     await save.click();
     await pictures.first().waitFor();
     assert.deepEqual(saves.at(-1).body.attachment_ids, ["doc", "png2"]);
-    await pasteImage(composer.locator("textarea"));
+    // Keep a decodable PNG at the front of a file of the requested byte size.
+    async function pasteSizedPhoto(field, extraBytes) {
+      await field.evaluate((el, { png, extraBytes }) => {
+        const bytes = new Uint8Array(10 * 1024 * 1024 + extraBytes);
+        bytes.set(png);
+        const dt = new DataTransfer();
+        dt.items.add(new File([bytes], "photo.png", {type: "image/png"}));
+        el.dispatchEvent(new ClipboardEvent("paste", {clipboardData: dt, bubbles: true, cancelable: true}));
+      }, { png: Array.from(photo), extraBytes });
+    }
+    const commentBox = composer.locator("textarea");
+    await pasteSizedPhoto(commentBox, 1);
+    await composer.getByText(/не больше 10 МБ/).waitFor();
+    assert.equal(await composer.locator(".tc-draft-file").count(), 0);
+    await pasteSizedPhoto(commentBox, 0);
     await composer.locator(".tc-draft-file").waitFor();
     await composer.locator("textarea").press("Control+Enter");
     await find(7).waitFor();
@@ -223,15 +237,11 @@ const assert = require("node:assert/strict");
     assert.equal(calls.at(-1).body.text, "");
     await page.evaluate(() => window.dispatchEvent(new CustomEvent("crm:task", {detail: {}})));
     await form.getByLabel("Заголовок").fill("Новая задача со снимком");
-    await description.evaluate(el => {
-      const dt = new DataTransfer();
-      dt.items.add(new File([new Uint8Array(10 * 1024 * 1024 + 1)], "big.png", {type:"image/png"}));
-      el.dispatchEvent(new ClipboardEvent("paste", {clipboardData: dt, bubbles: true, cancelable: true}));
-    });
-    await form.locator(".task-drafts [role=alert]").waitFor();
+    await pasteSizedPhoto(description, 1);
+    await form.getByText(/не больше 10 МБ/).waitFor();
     assert.equal(await drafts.count(), 0);
     await page.setViewportSize({width: 375, height: 810});
-    await pasteImage(description);
+    await pasteSizedPhoto(description, 0);
     await drafts.first().waitFor();
     assert.ok(await form.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "mobile form overflow");
     await save.click();
