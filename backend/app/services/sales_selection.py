@@ -19,12 +19,15 @@ SIGNALS = [
 GUIDANCE = """
 For sales_signals, use these meanings in EVERY language. Classify just the current block.
 decline: explicitly no longer wants the quoted item, bought elsewhere or will pass;
+Choosing to buy locally or from someone else, or taking a pass, is decline, never buy_offer.
 Do not mark decline for timing, quantity or finish preferences, or when still buying from us,
 selecting another line, asking for an invoice or how to order/pay, even after buying elsewhere.
 high_price: says it costs too much (not itself a discount request); thanks: includes thanks.
 A form of address or negated complaint about cost is never high_price.
-When only looking for a part for a named vehicle without a VIN or part number, choose T32,
-even for a bumper. Keep T45 for questions about transporting large body parts.
+For a whole bumper, hood, door, fender or trunk lid choose T45 with or without a shipping question.
+These panels cannot be shipped by courier. For that item use T45 alone, never add destination
+or shipping templates (including T10) or T32. Exclude handles, sensors, brackets and moldings.
+A request only for a photo of a panel is T09 alone, never T45.
 Do not infer a cancellation, a complaint, a discount request or a need for more identifiers
 from a refusal. If it also contains a question, describe that question in uncovered_topic in Russian.
 buy_offer: accepts our quoted parts or asks how to order them. For offer_lines list only
@@ -72,15 +75,37 @@ PRICE_EXCLUSION = re.compile(
     re.I,
 )
 HIGH_PRICE = re.compile(
-    r"\b(?:(?:too |very |so )?(?:expensive|pricey)|price (?:is )?(?:too )?high|дорого|дорог(?:ой|ая|ие|ое)"
+    r"\b(?:(?:too |very |so )?(?:expensive|pricey)|price (?:is )?(?:too )?high"
+    r"|дорог(?:о(?:вато)?|ой|ая|ие|ое|ущ(?:ий|ая|ие|ее))"
     r"|car[oa]s?|precio (?:es )?(?:muy )?alto|غال[يى]?\w*|السعر مرتفع|ch[eè]re?s?|teuer)\b", re.I
 )
 THANKS = re.compile(r"\b(?:thank(?:s| you)|gracias|спасибо|благодар\w*|شكرا|أشكرك\w*|merci|obrigad[oa]|danke)\b", re.I)
 BUY = re.compile(
     r"\b(?:i(?:'ll| will) (?:take|buy|order)|(?:i|we) (?:want|would like) to (?:buy|order|purchase)"
-    r"|how (?:can |do |should )?(?:i |we )?(?:to )?(?:place (?:an |the )?order|order|buy|purchase)"
-    r"|(?:we|i) (?:order|buy) from you|(?:я )?беру|хочу (?:купить|заказать)|как (?:оформить заказ|заказать)"
-    r"|quiero (?:comprar|pedir)|c[oó]mo (?:puedo )?(?:comprar|pedir)|أريد (?:شراء|طلب)|كيف أطلب)\b", re.I
+    r"|(?:я )?беру|хочу (?:купить|заказать)|quiero (?:comprar|pedir)|أريد (?:شراء|طلب))\b", re.I
+)
+ORDER_FROM_US = re.compile(
+    r"\b(?:how (?:can |do |should )?(?:i |we )?(?:to )?(?:place (?:an |the )?order|order|buy|purchase)"
+    r"|(?:order|buy|purchase|take) (?:it |them )?from you|(?:беру|куплю|закажу|купить|заказать) у вас"
+    r"|как (?:оформить заказ|заказать)|c[oó]mo (?:puedo )?(?:comprar|pedir)|كيف أطلب)\b", re.I
+)
+# Keep the seller tied to the purchase, not to an unrelated clause or a past order.
+BUY_ELSEWHERE = re.compile(
+    r"\b(?:take a pass"
+    r"|(?:buy|order|purchase|take)(?:\s+(?!(?:and|but|from|to|not)\b)[\w'-]+){0,4}\s+"
+    r"(?:locally|elsewhere|somewhere else|(?:here )?in (?:my|our) country"
+    r"|from (?:someone else|another (?:seller|dealer|supplier|shop|store)"
+    r"|(?:a |the |my |our )?local (?:dealer|seller|supplier|shop|store)))"
+    r"|(?:куплю|закажу|возьму|купить|заказать|взять)(?:\s+(?!(?:и|но|не|у)\b)[\w-]+){0,3}\s+"
+    r"(?:у себя|в другом месте|у друг(?:ого|их)|у местн\w+|в сво[её]м городе)"
+    r"|(?:comprar|pedir)(?:[ée]|emos)?(?:lo|la|los|las)?\s+"
+    r"(?:localmente|en otro (?:sitio|lugar)|a otro vendedor|en mi pa[ií]s)"
+    r"|(?:سأشتري|سأطلب)(?:ه|ها)?\s+(?:محليا|من بائع آخر|من مكان آخر|في بلدي))\b", re.I
+)
+NEGATED_PURCHASE = re.compile(
+    r"\b(?:(?:can't|cannot|couldn't|won't|don't|not|never)(?:\s+(?:want|able) to)?\s+"
+    r"(?:take|buy|order|purchase|get)|не (?:беру|куплю|закажу|возьму|(?:хочу|могу)(?: купить| заказать)?)"
+    r"|no quiero(?: comprar| pedir)?|لا أريد)\b", re.I
 )
 ORDINAL = re.compile(
     r"\bi(?:'ll| will) (?:take|buy|order) (?:the )?(first|second|third)\b"
@@ -268,12 +293,21 @@ class Selection:
                           or choices.intersection({"T19", "T21"}))
         self.used = bool(f["product"] or f["named_site"] or USED.search(words) or "used" in signals
                          or re.search(r"(?<!\w)korean\.parts\b", words, re.I))
-        positive = re.sub(r"\b(?:не (?:беру|хочу)|no quiero|لا أريد)\b", " ", words, flags=re.I)
-        buying = "buy_offer" in signals or BUY.search(positive)
+        positive = NEGATED_PURCHASE.sub(" ", words)
+        elsewhere = BUY_ELSEWHERE.search(positive)
+        # A separate, explicit choice can follow a refusal. A generic verb cannot
+        # override a classified decline in languages beyond the local patterns.
+        remaining = positive[elsewhere.end():] if elsewhere else positive
+        buying = bool(ORDER_FROM_US.search(remaining) or ORDINAL.search(remaining))
+        if not (buying or elsewhere):
+            selection = d.offer_lines or INDEX.search(positive)
+            buying = "buy_offer" in signals or bool(
+                BUY.search(positive) and ("decline" not in signals or selection)
+            )
         invoice = d.invoice_request or "T42" in choices or INVOICE.search(words)
         refusal = PREFERENCE.sub(" ", words)
         self.declined = not (self.order or buying or invoice or self.method) and bool(
-            (answered or "decline" in signals) and DECLINE.search(refusal)
+            (answered or "decline" in signals) and (elsewhere or DECLINE.search(refusal))
             or ("decline" in signals and refusal == words)
         )
         self.thanks = bool(THANKS.search(words) or "thanks" in signals)
@@ -291,9 +325,6 @@ class Selection:
                           (not self.photo or d.topics > 1) and (
                               d.price_request != "none" or set(d.facts) & {"price", "supplier_availability"}))
         self.named = bool(d.part_kinds or "named_part_price" in signals or PART.search(words))
-        self.searching = bool(re.search(
-            r"\b(?:looking for|je (?:re)?cherche|busco|procuro|ищу|suche|أبحث عن)\b", words, re.I
-        ))
         self.wholesale = bool(d.wholesale or BULK.search(words) or 57 in d.prohibitions or "T51" in choices)
         self.equipment = bool("korean_equipment" in signals or EQUIPMENT.search(words) and (
             KOREAN.search(words) or re.search(r"\b(?:doosan|korean|корейск\w*)\b", words, re.I)))
