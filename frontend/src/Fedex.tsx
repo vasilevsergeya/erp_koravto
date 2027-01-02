@@ -13,15 +13,16 @@ import {
 } from "./ShippingFields";
 import { checkFedexAddress, type FedexRules } from "./FedexAddress";
 import "./ems.css";
-import { ShipmentBar, ShipmentDialog, ShipmentForm, useShipmentHistory, type ShipmentOrder } from "./ShipmentForm";
+import {
+  applyPackage, checkPackage, PackageNotice, packageSummary, packageValue, type PackageCatalog,
+} from "./ShipmentPackage";
+import { ShipmentBar, ShipmentDialog, ShipmentForm, useShipmentHistory, type ShipmentSource } from "./ShipmentForm";
 
 type Parcel = {
   country: string; recipient: Address; tax_id: string; items: Line[];
   length: number; width: number; height: number; gross: number;
 };
-export type FedexPackaging = { code: string; name: string; sizes: string };
-type Order = FedexRules & {
-  packaging?: FedexPackaging;
+type Order = FedexRules & PackageCatalog & {
   invoice_number: string; invoice_date: string;
   product_ids: ProductIds;
   valuation?: Valuation;
@@ -75,7 +76,7 @@ function Confirm({ order, parcel, service, previous, close, issue, amountMode }:
     submit={
         <Button color="teal.8" disabled={!service || !duties || !invoice || !agreed || needsEmail || shipping.blocked}
           onClick={() => issue({
-            service, duties, invoice, shipment_purpose: purpose,
+            service, duties, invoice, shipment_purpose: purpose, packaging_type: order.packaging_type,
             parcel: { ...parcel, items: shippingItems(parcel.items) },
             customs: customsDeclaration(parcel.items),
             revision: order.revision, confirm: true, amount_mode: amountMode,
@@ -85,9 +86,10 @@ function Confirm({ order, parcel, service, previous, close, issue, amountMode }:
     }>
       <Text size="sm">Тариф · <b>{order.services[service]}</b></Text>
       <Text size="sm">Заказ {order.channel || order.number} · {parcel.recipient.name} · {countryText(parcel.country)}
-        <br />1 место · {parcel.gross} г · {parcel.items.length} поз. · Customs value <b>{usd(parcel.items.reduce((v, i) => v + i.cents, 0))}</b>
-        {order.packaging && <><br />Упаковка · {order.packaging.name}</>}
+        <br />1 место · {parcel.items.length} поз. · Customs value <b>{usd(parcel.items.reduce((v, i) => v + i.cents, 0))}</b>
+        <br />Упаковка · <b>{packageSummary(parcel, order)}</b>
       </Text>
+      <PackageNotice invoice={order} />
       <Text size="sm">Инвойс <b>{order.invoice_number}</b> · {order.invoice_date} (Корея)
         {duties && <> · Incoterms <b>{duties}</b></>}
       </Text>
@@ -129,7 +131,7 @@ function Confirm({ order, parcel, service, previous, close, issue, amountMode }:
 }
 
 export function Fedex({ id, service, back, source }: {
-  id: string; service?: string; back: () => void; source: ShipmentOrder;
+  id: string; service?: string; back: () => void; source: ShipmentSource;
 }) {
   const queries = useQueryClient();
   const url = "/api/fedex/invoices/" + id;
@@ -156,6 +158,7 @@ export function Fedex({ id, service, back, source }: {
       const issued = result && ["ready", "saving"].includes(result.state);
       if (issued) {
         setChanges(undefined);
+        source.changePacking();
         void queries.invalidateQueries({ queryKey: ["onec-order", id] });
         void queries.invalidateQueries({ queryKey: ["onec-orders"] });
       }
@@ -163,10 +166,11 @@ export function Fedex({ id, service, back, source }: {
       view.reveal();
     },
   });
-  const o = service ? order.data : undefined;
+  const initial = service ? order.data : undefined;
+  const edits = revision === initial?.revision ? changes : undefined;
+  const o = initial && applyPackage({ ...initial, parcel: edits?.parcel ?? initial.parcel }, source.packing);
   const serviceName = o && service ? o.services[service] : undefined;
-  const edits = revision === o?.revision ? changes : undefined;
-  const p = edits?.parcel ?? o?.parcel;
+  const p = o?.parcel;
   const address = o && p && checkFedexAddress(o, p);
   const busy = action.isPending || order.isFetching || history.isFetching || source.refreshing;
   const update = (patch: Partial<Parcel>, amountMode = edits?.amountMode, target = patch.items ? undefined : edits?.target) => {
@@ -182,7 +186,10 @@ export function Fedex({ id, service, back, source }: {
         action.reset();
         void history.refetch();
         if (service) void order.refetch().then(result => {
-          if (result.isSuccess) setChanges(undefined);
+          if (result.isSuccess) {
+            setChanges(undefined);
+            source.changePacking();
+          }
         });
       }} />
     {busy && <Group my="sm" role="status"><Loader size="xs" />
@@ -220,7 +227,7 @@ export function Fedex({ id, service, back, source }: {
             {d.invoice === "MANUAL" ? "Приложите бумажный инвойс к посылке. " :
               "Проверьте отметку ETD на этикетке. При EWO приложите также бумажные документы. "}
             {d.onec_sync === "synced" ? "Трек записан в 1С." : d.onec_sync === "pending"
-              ? "Запись в 1С ожидает подтверждения. ERP повторит её автоматически." : "Сверьте трек с 1С."}
+              ? "1С пока не подтвердила запись. ERP повторит её автоматически. Сверьте трек и параметры посылки после синхронизации." : "Сверьте трек и параметры посылки с 1С."}
           </small>}
           {d.warning && <Alert color="orange" mt="xs">{d.warning} · {d.reference}</Alert>}
         </div>;
@@ -228,31 +235,31 @@ export function Fedex({ id, service, back, source }: {
     </div>}
     {waiting && <Alert color="orange" mt="sm">До сверки с FedEx новый выпуск заблокирован.</Alert>}
     {o && !serviceName && <Alert color="orange" mt="sm">Выбранный тариф FedEx недоступен. Вернитесь к заказу и повторите расчёт.</Alert>}
-    {o && p && address && service && serviceName && <fieldset disabled={busy}>
+    {initial && o && p && address && service && serviceName && <fieldset disabled={busy}>
       <ShipmentForm fedex={address} invoice={o} parcel={p} pendingCurrency={!!o.valuation && !edits?.amountMode}
         tracking={previous?.tracking && <TrackingNumber value={previous.tracking} delivery={previous.delivery} />}
         sync={previous?.onec_sync}
         update={patch => {
           const recipient = patch.recipient;
           if (recipient && o.suggested && recipient.postal !== p.recipient.postal
-            && recipient.region === o.parcel.recipient.region) {
+            && recipient.region === initial.parcel.recipient.region) {
             update({ ...patch, recipient: { ...recipient, region: "" } });
           } else update(patch);
         }}
-        addressNote={o.suggested && p.recipient.region === o.parcel.recipient.region && <small>
+        addressNote={o.suggested && p.recipient.region === initial.parcel.recipient.region && <small>
           Регион подобран по индексу. Проверьте его перед отправкой.{" "}
           <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a> ·{" "}
           <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>
           {p.country === "GB" && " · Contains Royal Mail data © Royal Mail copyright and database right 2022."}
         </small>}
-        packaging={o.packaging && <div className="shipment-packaging" role="note">
-          <b>{o.packaging.name} · из 1С</b>
-          {o.packaging.sizes && <span>Внутренние размеры по справочнику FedEx · {o.packaging.sizes}</span>}
-          <span>Для фирменной упаковки FedEx использует тип и вес. Размеры из 1С не передаются.</span>
-        </div>}
+        changePacking={value => {
+          action.reset();
+          source.changePacking(value);
+        }}
         actions={
           <Button color="teal.8" leftSection={<PackageCheck size={16} />}
             disabled={busy || !!address.reason || !!source.error || !history.isSuccess || !order.isSuccess || waiting || !!o.blocked.length ||
+              !!checkPackage(packageValue(p, o.packaging_type), o.packaging_types, "fedex").error ||
               (!!o.valuation && !edits?.amountMode) || customsPending(p.items, edits?.target) ||
               previous?.state === "saving" || previous?.onec_sync === "pending" || checkGoods(p.items, p.gross).itemsBlocked}
             onClick={() => setConfirm(true)}>
@@ -260,7 +267,7 @@ export function Fedex({ id, service, back, source }: {
           </Button>
         }>
         <InvoiceHint order={o} />
-        <InvoiceLines items={p.items} original={o.parcel.items} gross={p.gross} carrier="FedEx"
+        <InvoiceLines items={p.items} original={initial.parcel.items} gross={p.gross} carrier="FedEx"
           productIds={o.product_ids}
           valuation={o.valuation} mode={edits?.amountMode} target={edits?.target}
           changeItems={(items, mode, target) => update({ items }, mode, target)} />

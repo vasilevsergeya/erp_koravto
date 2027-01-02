@@ -1050,7 +1050,7 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         assert issued["state"] == "saving" and issued["tracking"] == receipt["tracking"]
         assert issued["reference"] != rejected["reference"]
         assert issued["onec_sync"] == "pending" and sync.call_count == 1
-        assert sync.call_args.args[1:] == (url.split("/")[-1], "INV", receipt["tracking"])
+        assert sync.call_args.args[1:] == (url.split("/")[-1], "INV", receipt["tracking"], "")
         changed = body | {"parcel": body["parcel"] | {"service": "32", "width": 12}}
         assert submit(changed).json()["existing"]
         s3.blocked = False
@@ -1207,12 +1207,12 @@ def test_confirm_different_tracking_before_first_issue_and_reissue(monkeypatch, 
         doc = api.issue(ident, consent, db, user)
         assert doc["state"] == "ready" and doc["onec_sync"] == "pending"
         sync.assert_called_once_with(("https://example.test", "u", "p"), str(ident),
-                                     "INV", receipt["tracking"], old, mismatch=True)
+                                     "INV", receipt["tracking"], old, mismatch=True, package=None)
         assert api.issue(ident, consent, db, user)["existing"]
         assert send.call_count == 1
         sync.return_value = "conflict"
         tracking.sync_tracking(db, db.get(EmsDocument, doc["id"]), user.id)
-        assert sync.call_args.args[-1] == old and sync.call_args.kwargs == {"mismatch": True}
+        assert sync.call_args.args[-1] == old and sync.call_args.kwargs == {"mismatch": True, "package": None}
         source["current_tracking"] = "LEGACY-2"
         replacement = consent.model_copy(update={
             "revision": api.signature(source), "reissue_of": doc["id"], "confirm_reissue": True,
@@ -1223,7 +1223,7 @@ def test_confirm_different_tracking_before_first_issue_and_reissue(monkeypatch, 
         sync.return_value = "synced"
         second = api.issue(ident, replacement, db, user)
         assert second["onec_sync"] == "synced" and send.call_count == 2
-        assert sync.call_args.args[-1] == "LEGACY-2" and sync.call_args.kwargs == {"mismatch": True}
+        assert sync.call_args.args[-1] == "LEGACY-2" and sync.call_args.kwargs == {"mismatch": True, "package": None}
         db.add(ShipmentStatus(document_id=doc["id"], invoice_id=str(ident),
                               tracking=doc["tracking"], status="accepted"))
         db.commit()
@@ -1239,7 +1239,7 @@ def test_confirm_different_tracking_before_first_issue_and_reissue(monkeypatch, 
         blocked(empty.model_copy(update={"confirm_mismatch": False}))
         send.return_value = receipt | {"tracking": "EG000000012KR"}
         assert api.issue(ident, empty, db, user)["onec_sync"] == "synced"
-        assert len(sync.call_args.args) == 4 and not sync.call_args.kwargs
+        assert sync.call_args.args[-1] == "" and sync.call_args.kwargs == {"mismatch": False, "package": None}
 
 
 def test_postal_fee_and_rounding(monkeypatch):
@@ -1268,6 +1268,7 @@ def test_issue_ems_with_another_carrier_then_sync_after_upgrade(monkeypatch, ser
     monkeypatch.setenv("EMS_PRODUCTION", "1")
     sender, parcel = api.example()
     inv = SimpleNamespace(number="00НФ-001234", channel="TEST", tracking="", carrier="Fedex",
+                          fedex_package_type="", tracking_package_write=True,
                           currency="840", closed=False, returns=False, date="2026-01-01",
                           shipping=Decimal("8.15"), amount=Decimal("50.25"),
                           items=[SimpleNamespace(amount=Decimal(i.cents) / 100, kind_name="MOBS", kind="01")
@@ -1308,8 +1309,25 @@ def test_issue_ems_with_another_carrier_then_sync_after_upgrade(monkeypatch, ser
         assert form["invoice_number"] == invoices.invoice_number(inv.number, invoices.issue_date())
         assert form["sender"].registration == "000-00-00000"
         assert not form["issues"]
-        request = api.Issue(mode="production", revision=form["revision"], confirm=True,
-                            include_shipping=True, parcel=parcel.model_copy(update={"service": service}))
+        assert form["packaging_type"] == "YOUR_PACKAGING"
+        assert len(form["packaging_types"]) == 11 and form["tracking_package_write"]
+        request = api.Issue(
+            mode="production", revision=form["revision"], confirm=True,
+            packaging_type="FEDEX_BOX", include_shipping=True,
+            parcel=parcel.model_copy(update={
+                "service": service, "gross": 2375, "length": 40, "width": 25, "height": 16,
+            }),
+        )
+        for invalid in (
+            request.model_copy(update={"packaging_type": "UNKNOWN"}),
+            request.model_copy(update={"parcel": request.parcel.model_copy(update={"height": 0})}),
+            request.model_copy(update={"parcel": request.parcel.model_copy(update={"gross": 0})}),
+        ):
+            with pytest.raises(api.HTTPException) as exc:
+                api.issue(ident, invalid, db, user)
+            assert exc.value.status_code == 422
+        send.assert_not_called()
+        write.assert_not_called()
         profile.return_value["registration"] = "000-00-00001"
         with pytest.raises(api.HTTPException) as stale:
             api.issue(ident, request, db, user)
@@ -1329,6 +1347,10 @@ def test_issue_ems_with_another_carrier_then_sync_after_upgrade(monkeypatch, ser
         actual = send.call_args.args[2]
         assert actual == form["sender"]
         payload = fields(send.call_args.args[1], actual, "ref")
+        assert [payload[k] for k in ("totweight", "boxlength", "boxwidth", "boxheight")] == [
+            "2375", "40", "25", "16",
+        ]
+        assert payload["weight"] == "490;310"
         assert payload["sender"] == "Test Export Co"
         assert payload["senderaddr1"] == profile.return_value["street"]
         assert payload["senderaddr2"] == payload["senderaddr3"] == "Incheon"
@@ -1366,11 +1388,15 @@ def test_issue_ems_with_another_carrier_then_sync_after_upgrade(monkeypatch, ser
             assert printed.count("NA") == 2 and printed.count("TEST-001") == 2
             assert not any("Reference" in t or "FedEx" in t for t in printed)
             assert any("Invoice No. " + saved["invoice_number"] in t for t in printed)
-        support.assert_called_once_with(db, carrier_mismatch=True)
+        support.assert_called_once_with(db, carrier_mismatch=True, package=True)
+        parcel.gross = 3300  # Retry must use the issued measurements.
         write.assert_not_called()
         support.return_value = True
         assert api.retry_tracking(doc["id"], db, user)["onec_sync"] == "synced"
-        write.assert_called_once_with(("url", "u", "p"), str(ident), inv.number, track)
+        write.assert_called_once_with(
+            ("url", "u", "p"), str(ident), inv.number, track, "", mismatch=False,
+            package=dict(fedex_package_type="FEDEX_BOX", weight_kg=2.375, length=40, width=25, height=16),
+        )
         send.assert_called_once()
 
 
@@ -1397,6 +1423,9 @@ def test_onec_replacement_contract(monkeypatch):
     assert not tracking.check_replacement(db)
     flags["ems_tracking_replace"] = True
     assert tracking.check_replacement(db)
+    assert not tracking.check_replacement(db, package=True)
+    flags["tracking_package_write"] = True
+    assert tracking.check_replacement(db, package=True)
     assert not tracking.check_replacement(db, carrier_mismatch=True)
     flags["carrier_independent_tracking"] = True
     assert tracking.check_replacement(db, carrier_mismatch=True)

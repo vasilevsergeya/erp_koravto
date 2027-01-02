@@ -20,7 +20,13 @@ from app.ems.customs import customs_snapshot
 from app.ems.documents import render
 from app.fedex.address import ADDRESS_CHARS, FedexExporter, form_street, street_lines
 from app.fedex.model import FedexDocument as Doc
-from app.fedex.packaging import UNSUPPORTED, standard_packaging
+from app.fedex.packaging import (
+    PACKAGING_TYPES,
+    packaging_code,
+    selected_packaging,
+    standard_packaging,
+    tracking_package,
+)
 from app.fedex.shipment import (
     SERVICES,
     SHIPMENT_PURPOSES,
@@ -71,12 +77,9 @@ def source(db, ident):
     if inv.closed or inv.returns:
         blocked.append("Накладная закрыта или есть возвраты. Проверьте заказ в 1С.")
     packaging = standard_packaging(inv.fedex_package_type)
-    if packaging == UNSUPPORTED:
-        blocked.append("Проверьте тип упаковки FedEx в 1С.")
-    if packaging:
-        # Only the FedEx form and its revision ignore the 1C measurements.
-        p = p.model_copy(update=dict(length=0, width=0, height=0))
     result = dict(number=inv.number, channel=inv.channel, carrier=inv.carrier,
+                  packaging_type=packaging_code(inv.fedex_package_type),
+                  tracking_package_write=inv.tracking_package_write,
                   invoice_number=invoice_no, invoice_date=day.isoformat(), product_ids=product_ids,
                   carrier_mismatch=invoices.carrier_mismatch(inv.carrier, fedex=True),
                   current_tracking=inv.tracking.strip(), sender=sender, blocked=blocked,
@@ -100,6 +103,7 @@ def invoice(ident: UUID, db: DB, user=Depends(writer)):
     if suggestion:
         info["parcel"]["recipient"]["region"] = suggestion
     return dict(info, id=ident, services=SERVICES, suggested=bool(suggestion),
+                packaging_types=PACKAGING_TYPES,
                 address_chars=ADDRESS_CHARS, sender_street_lines=street_lines(info["sender"].street),
                 current_delivery=current_delivery(db, ident, info["current_tracking"]),
                 manual_invoice=manual_invoice_requirements(p.country))
@@ -177,9 +181,11 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     edited = invoices.check_lines(p, original, body.customs)
     shipping_cents = valuation.checked_shipping(info, body.amount_mode, p) if body.include_shipping else None
     sender = info["sender"]
-    packaging = info.get("packaging")
-    if packaging:
-        # An older form may still submit dimensions. Never let it switch the package.
+    code = body.packaging_type if body.packaging_type is not None else info["packaging_type"]
+    packaging = selected_packaging(code)
+    package = tracking_package(p, original, body.packaging_type, info, fedex=True)
+    if packaging and body.packaging_type is None:
+        # Older forms never confirmed measured sides for a branded package.
         p = p.model_copy(update=dict(length=0, width=0, height=0))
     problems = info["blocked"] + errors(p, sender, packaging=packaging)
     if body.incoterms == "DAP" and not p.recipient.email:
@@ -218,6 +224,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         **customs_snapshot(p, edited, body.customs),
         shipment_purpose=body.shipment_purpose, sender=sender.model_dump(),
         packaging_type=request["packagingType"],
+        **package,
         parcel=p.model_dump(include=set(Package.model_fields)), stamp=request["shipDateStamp"],
     )
     if body.include_shipping:

@@ -114,6 +114,7 @@ class Package(Input):
 
 
 class Issue(Input):
+    packaging_type: str | None = None
     customs: Customs | None = None
     include_shipping: bool = Field(default=False, strict=True)
     amount_mode: Mode | None = None

@@ -66,6 +66,14 @@ const services = {
   FEDEX_INTERNATIONAL_PRIORITY: "FedEx International Priority",
   INTERNATIONAL_ECONOMY: "FedEx International Economy",
 };
+const catalog = {
+  packaging_type: "YOUR_PACKAGING", tracking_package_write: true,
+  packaging_types: [
+    {code: "YOUR_PACKAGING", name: "Своя упаковка", sizes: ""},
+    {code: "FEDEX_PAK", name: "FedEx Pak", sizes: "30,48 × 39,37 см"},
+    {code: "FEDEX_BOX", name: "FedEx Box", sizes: ""},
+  ],
+};
 const rates = [
   { service: "FEDEX_INTERNATIONAL_PRIORITY", name: "FedEx Priority®", amount: "106", currency: "USD" },
   { service: "INTERNATIONAL_ECONOMY", name: "FedEx Economy®", amount: "40", currency: "USD" },
@@ -101,6 +109,7 @@ async function run() {
       return [
         ...documents.filter(d => d.printable).map(d => ({
           ...d, carrier: "ems", has_invoice: true, archived: d.replaced_by ? "replaced" : "",
+          package_summary: "Своя упаковка · 2375 г · 40 × 25 × 16 см",
           fees: {USD: d.fee_usd, KRW: d.fee_krw},
         })),
         ...fedexDocs.map(d => ({
@@ -195,7 +204,7 @@ async function run() {
         const orderItems = documents[0]?.rejected_hs
           ? lines.map((row, i) => ({...item, part: row.part, ems_rejected_hs: i === 4 ? documents[0].rejected_hs : ""}))
           : [item];
-        const order = { ...row, recipient, items: orderItems, posted: true, carrier: "EMS",
+        const order = { ...row, ...catalog, recipient, items: orderItems, posted: true, carrier: "EMS",
           shipping_receipts: shippingReceipts(row),
           weight_kg: "1.5", length: "20", width: "14", height: "12", shipping: "23.45",
           refunded: "0", discount: "0", extra: "0", comment: "Test note" };
@@ -225,7 +234,7 @@ async function run() {
         }
         if (p.endsWith("/documents")) return send(fedexDocs);
         return send({ ...sample, carrier: "EMS Premium", carrier_mismatch: true,
-          packaging: fedexDocs.length ? undefined : {code: "FEDEX_PAK", name: "FedEx Pak", sizes: "30,48 × 39,37 см"},
+          ...catalog, packaging_type: fedexDocs.length ? "YOUR_PACKAGING" : "FEDEX_PAK",
           manual_invoice: fedexDocs.length ? {signature: true, letterhead: true} : null,
           current_tracking: fedexDocs[0]?.tracking || "",
           valuation: nonDollar([2000]),
@@ -306,7 +315,8 @@ async function run() {
             {already_usd: {shipping: 501, total: 15501}},
           valuation: !documents.length && !rows[25].tracking ? nonDollar(lines.map(l => l.cents)) : undefined,
           sender: {}, blocked: [], issues: [], revision: "sample", region_source: "geonames",
-          parcel: { recipient, gross: 1500, country: "AU", items: lines, service: "31", tax_id: "" } });
+          ...catalog, tracking_package_write: false,
+          parcel: { recipient, gross: 1500, length: 20, width: 14, height: 12, country: "AU", items: lines, service: "31", tax_id: "" } });
       }
       if (p === "/api/conversations" || p.startsWith("/api/conversations/")) {
         const dialog = (id) => ({ id, chat_type: id.startsWith("mail") ? "email" : "whatsapp",
@@ -465,6 +475,16 @@ async function run() {
     };
     assert.equal(await page.locator(".oc-summary").getByRole("button", {name: /EMS|FedEx/}).count(), 0);
     assert.equal(await table.count(), 0);
+    const packingFields = page.locator(".oc-packing");
+    for (const width of [1366, 1024, 390, 320]) {
+      await page.setViewportSize({width, height: 850});
+      assert.ok(await packingFields.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "parcel overflow " + width);
+      if (process.env.PREVIEW_DIR) {
+        await fs.mkdir(process.env.PREVIEW_DIR, {recursive: true});
+        await packingFields.screenshot({path: path.join(process.env.PREVIEW_DIR, "packing-" + width + ".png")});
+      }
+    }
+    await page.setViewportSize({width:1366, height:850});
     await calculate();
     assert.equal(await table.getByRole("radio").count(), rates.length);
     const displayedRates = () => table.locator("tbody tr td:first-child b").allTextContents();
@@ -511,6 +531,8 @@ async function run() {
     // First issue, no documents or valuation. Even an unchanged revision must replace local edits.
     const sample = rows[25], readyStatus = sample.status;
     const field = name => page.getByLabel(name, {exact: true});
+    const gross = field("Вес брутто, г"), packaging = field("Тип упаковки");
+    const sides = ["Длина", "Ширина", "Высота"].map(side => field(side + ", см"));
     const warning = page.locator(".fedex-warning");
     const marks = page.locator(".shipment-form mark");
     const price = i => field("Цена позиции " + i + ", USD");
@@ -527,16 +549,24 @@ async function run() {
         if (unavailable) return route.fulfill({ status: 504, json: { detail: "Нет ответа от 1С" } });
         const open = sample.status === readyStatus;
         return route.fulfill({ json: {
-          ...sample, carrier, services, ...(backend === "fedex" ? fedexFields(badSender) : { sender: {} }),
+          ...sample, ...catalog, carrier, services, ...(backend === "fedex" ? fedexFields(badSender) : { sender: {} }),
           revision: "same", issues: [], blocked: open ? [] : [closed],
           item_kinds: ["MOBS"], product_ids: [{mpid: "PART-1_MOBS", nspid: "PART-1", spid: "NO"}],
           parcel: { recipient: { ...(backend === "fedex" ? fedexRecipient : recipient),
               city: open ? "Melbourne" : "Sydney" }, country: "AU",
-            service: "31", tax_id: "", gross: 150, items: [{...lines[0], origin:"DE"}] },
+            service: "31", tax_id: "", gross: 150, length: 22, width: 18, height: 9, items: [{...lines[0], origin:"DE"}] },
         } });
       });
       sample.status = "Доставлен";
-      await openService(choice, carrier);
+      await gross.fill("1750");
+      await sides[0].fill("42");
+      await packaging.selectOption("FEDEX_BOX");
+      assert.equal(await table.count(), 0);
+      const [calculation] = await Promise.all([page.waitForRequest(req => req.url().endsWith("/delivery")), openService(choice, carrier)]);
+      assert.deepEqual(calculation.postDataJSON(), {packaging_type:"FEDEX_BOX", gross:1750, length:42, width:14, height:12});
+      assert.equal(await gross.inputValue(), "1750");
+      assert.equal(await packaging.inputValue(), "FEDEX_BOX");
+      assert.equal(await sides[0].inputValue(), "42");
       const issueName = "Оформить " + carrier + " с трек-номером";
       const issue = button(issueName);
       const refresh = page.locator(".shipment-panel .shipment-refresh:enabled");
@@ -646,6 +676,14 @@ async function run() {
       await text("Статус в 1С · " + readyStatus).waitFor();
       assert.equal(await text(closed).count(), 0);
       assert.equal(await city.inputValue(), "Melbourne");
+      assert.equal(await gross.inputValue(), "150");
+      assert.equal(await packaging.inputValue(), "YOUR_PACKAGING");
+      assert.equal(await sides[0].inputValue(), "22");
+      for (const invalid of ["-1", "3.5", "10000"]) {
+        await sides[0].fill(invalid);
+        assert.ok(await issue.isDisabled(), "length " + invalid);
+      }
+      await sides[0].fill("22");
       assert.equal(await target.inputValue(), "10.00");
       assert.equal(await price(1).inputValue(), "5.00");
       assert.equal(await qty(1).inputValue(), "2");
@@ -687,7 +725,11 @@ async function run() {
       await refresh.waitFor();
       assert.ok(await issue.isDisabled());
       await text("Статус в 1С · Отправлен").waitFor();
+      await gross.fill("995");
       await button("К заказу").click();
+      assert.equal(await gross.inputValue(), "995");
+      await button("Вернуть данные 1С").click();
+      assert.equal(await gross.inputValue(), "1500");
       await page.locator(".oc-summary").getByText(/Отправлен/).waitFor();
       await rowFor(25).locator(".oc-status").filter({hasText: "Отправлен"}).waitFor();
       await page.unroute(invoiceUrl);
@@ -697,8 +739,8 @@ async function run() {
     await openService(rates[1].name, "FedEx");
     const fedexRegister = button("Оформить FedEx с трек-номером");
     await fedexRegister.waitFor();
-    await page.getByText("FedEx Pak · из 1С", {exact: true}).waitFor();
-    await page.getByText(/по справочнику FedEx · 30,48/).waitFor();
+    assert.equal(await packaging.inputValue(), "FEDEX_PAK");
+    await page.getByText(/Внутренние размеры FedEx · 30,48/).waitFor();
     await page.getByText(/В 1С указан перевозчик «EMS Premium». Вы оформляете FedEx/).waitFor();
     await page.getByText(/Посылка легче на 30 г/).waitFor();
     assert.ok(await fedexRegister.isDisabled());
@@ -781,11 +823,22 @@ async function run() {
         assert.ok(await control.isEnabled());
       }
       assert.equal(fedexRequests.length, i);
-      for (const name of ["Длина", "Ширина", "Высота"]) {
-        const side = page.getByLabel(name + ", см", {exact: true});
-        if (i) assert.equal(await side.inputValue(), "10");
-        else assert.equal(await side.count(), 0);
+      for (const side of sides) assert.equal(await side.inputValue(), i ? "10" : "");
+      if (!i) {
+        await packaging.selectOption("YOUR_PACKAGING");
+        assert.ok(await control.isDisabled(), "custom package requires dimensions");
+        await packaging.selectOption("FEDEX_BOX");
+        assert.ok(await control.isEnabled(), "branded parcel can omit all dimensions");
+        await sides[0].fill("33");
+        assert.ok(await control.isDisabled(), "partial dimensions");
+        await sides[1].fill("24");
+        await sides[2].fill("11");
       }
+      for (const invalid of ["", "-1", "3.5", "10000000"]) {
+        await gross.fill(invalid);
+        assert.ok(await control.isDisabled(), "gross " + invalid);
+      }
+      await gross.fill("120");
       await firstWeight.fill("");
       assert.ok(await control.isDisabled());
       await button("Заполните строку 1").click();
@@ -813,7 +866,9 @@ async function run() {
         await page.getByText(/M-PID 0009_RNKR/).waitFor();
         assert.ok(await control.isEnabled());
       }
+      await gross.fill(i ? "122" : "165");
       await (i ? button("Перевыпустить квитанцию FedEx") : fedexRegister).click();
+      await page.getByRole("dialog").getByText(i ? /122 г · 10 × 10 × 10 см/ : /FedEx Box · 165 г · 33 × 24 × 11 см/).waitFor();
       const request = button("Получить трек FedEx");
       await page.getByRole("dialog", { name: /квитанции FedEx/ }).getByText(/Вы оформляете FedEx/).waitFor();
       await checkConfirmation("FedEx");
@@ -854,9 +909,10 @@ async function run() {
       const sent = fedexRequests[i];
       assert.equal(sent.parcel.recipient.street, "Example Street\nUnit " + (i ? "3" : "4") + "\nGate B");
       assert.equal(sent.service, i ? "FEDEX_INTERNATIONAL_PRIORITY" : "INTERNATIONAL_ECONOMY");
-      assert.equal(sent.parcel.length, i ? 10 : 0);
-      assert.equal(sent.packaging, undefined);
-      assert.equal(sent.parcel.gross, 120);
+      assert.equal(sent.parcel.length, i ? 10 : 33);
+      assert.equal(sent.packaging_type, i ? "YOUR_PACKAGING" : "FEDEX_BOX");
+      assert.equal(sent.parcel.packaging_type, undefined);
+      assert.equal(sent.parcel.gross, i ? 122 : 165);
       assert.equal(sent.parcel.items[0].grams, i ? 120 : 115);
       assert.equal(sent.amount_mode, i ? "already_usd" : "convert");
       assert.equal(sent.parcel.items[0].cents, i ? 2000 : 20);
@@ -970,6 +1026,11 @@ async function run() {
     await page.waitForTimeout(500);
     assert.equal(await region.inputValue(), "Manual");
     await region.fill("NSW");
+    await gross.fill("1600");
+    await packaging.selectOption("FEDEX_BOX");
+    for (const side of sides) await side.fill("");
+    assert.ok(await register.isDisabled(), "EMS needs all dimensions even for a branded package");
+    for (const [i, side] of sides.entries()) await side.fill(["35", "20", "11"][i]);
     await register.click();
     const dialog = page.getByRole("dialog", { name: /квитанции EMS/ });
     const radio = name => dialog.getByRole("radio", {name, exact:true});
@@ -978,6 +1039,8 @@ async function run() {
     await checkConfirmation("EMS");
     await dialog.getByText(/HS-коды по порядку строк .*012345/).waitFor();
     await dialog.getByText("Реальная заявка на забор посылки").waitFor();
+    await dialog.getByText(/FedEx Box · 1600 г · 35 × 20 × 11 см/).waitFor();
+    await dialog.getByText(/1С не подтвердила приём параметров посылки/).waitFor();
     assert.ok(await radio("Sample 상품견본").isChecked());
     assert.equal(await radio("EMS").count(), 0);
     assert.equal(await radio("EMS Premium").count(), 0);
@@ -1034,6 +1097,9 @@ async function run() {
     assert.ok(!("label_format" in submissions[0].parcel));
     assert.equal(await button("Перегенерировать").count(), 0);
     assert.equal(submissions[0].mode, "production");
+    assert.equal(submissions[0].packaging_type, "FEDEX_BOX");
+    assert.equal(submissions[0].parcel.gross, 1600);
+    assert.deepEqual(["length", "width", "height"].map(key => submissions[0].parcel[key]), [35, 20, 11]);
     assert.equal(submissions[0].include_shipping, true);
     assert.equal(submissions[0].amount_mode, "already_usd");
     const replace = page.getByRole("button", {name: /^Перевыпустить квитанцию EMS( Premium)?$/});
@@ -1056,6 +1122,8 @@ async function run() {
       assert.equal(await pdfLink(paidTitle).getAttribute("href"), smallLabelUrl);
     });
     await button("Перевыпустить квитанцию EMS Premium").waitFor();
+    await gross.fill("1800");
+    await sides[1].fill("15");
     await qty(1).fill("3");
     await price(1).fill("13.00");
     await target.fill("71,39");
@@ -1092,6 +1160,9 @@ async function run() {
     assert.equal(submissions.length, 3);
     assert.equal(submissions[2].include_shipping, false);
     assert.equal(submissions[2].parcel.service, "32");
+    assert.equal(submissions[2].parcel.gross, 1800);
+    assert.equal(submissions[2].parcel.width, 15);
+    assert.equal(submissions[2].packaging_type, "YOUR_PACKAGING");
     assert.equal(submissions[2].customs.total_cents, 7139);
     assert.ok(submissions[2].customs.rows.every(row => row.fitted === true));
     assert.equal(submissions[2].parcel.items.reduce((sum, row) => sum + row.cents, 0), 7139);
@@ -1142,6 +1213,7 @@ async function run() {
     await page.setViewportSize(viewport);
     await button("Закрыть товары").click();
     assert.deepEqual(await tracks(), ["EG000000002KR"]);
+    await receipts.first().getByText("Своя упаковка · 2375 г · 40 × 25 × 16 см").waitFor();
     assert.match(await receipts.first().innerText(), /\$37\.50[\s\S]*50\s000 ₩/);
     assert.equal(await receipts.locator(".delivery-badge").innerText(), "Ждём статус");
     assert.deepEqual(await receipts.first().locator(".oc-receipt-files a").allInnerTexts(),

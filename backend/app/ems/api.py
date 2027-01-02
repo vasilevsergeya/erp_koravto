@@ -38,6 +38,7 @@ from app.ems.parcel import (
     korean_phone,
 )
 from app.ems.tracking import check_replacement, confirmed_track, sync_tracking
+from app.fedex.packaging import PACKAGING_TYPES, packaging_code, tracking_package
 from app.models import AuditEvent, EmsDocument, uid
 from app.services.delivery import DeliveryLookup, current_delivery
 from app.services.storage import s3_client
@@ -249,6 +250,7 @@ def order(db, ident):
             channel="",
             carrier="EMS",
             carrier_mismatch=False,
+            packaging_type="YOUR_PACKAGING",
             date="",
             sender=Exporter(**sample.model_dump(), registration="000-00-00000"),
             parcel=p,
@@ -276,6 +278,8 @@ def order(db, ident):
         channel=inv.channel,
         carrier=inv.carrier,
         carrier_mismatch=invoices.carrier_mismatch(inv.carrier),
+        packaging_type=packaging_code(inv.fedex_package_type),
+        tracking_package_write=inv.tracking_package_write,
         date=inv.date,
         sender=exporter(db, postal_defaults=settings(db).sender),
         invoice_number=invoice_no,
@@ -329,6 +333,7 @@ def invoice(ident: UUID, db: DB, user=Depends(writer)):
         result,
         id=ident,
         region_source=origin,
+        packaging_types=PACKAGING_TYPES,
         current_delivery=current_delivery(db, ident, result.get("current_tracking", "")),
         revision=revision,
         issues=errors(result["parcel"], result["sender"], pending_amounts="valuation" in result),
@@ -336,6 +341,7 @@ def invoice(ident: UUID, db: DB, user=Depends(writer)):
 
 
 class Issue(Input):
+    packaging_type: str | None = None
     customs: Customs | None = None
     include_shipping: bool = Field(default=False, strict=True)
     amount_mode: valuation.Mode | None = None
@@ -455,6 +461,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
     p = body.parcel.for_shipping()
     if ident == DEMO and body.customs is not None:
         raise HTTPException(422, "В учебной накладной нельзя менять состав и стоимость товаров.")
+    package = tracking_package(p, original, None if ident == DEMO else body.packaging_type, source)
     edited = invoices.check_lines(p, original, body.customs)
     sender = source["sender"]
     validation = errors(p, sender)
@@ -468,6 +475,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             raise HTTPException(422, "Проверьте поля. " + " · ".join(problems[:15]))
     data = dict(
         itemized=True, product_ids=True, number=source["number"],
+        **package,
         invoice_number=source["invoice_number"],
         sender=sender.model_dump(), parcel=p.model_dump(),
         **customs_snapshot(p, edited, body.customs),

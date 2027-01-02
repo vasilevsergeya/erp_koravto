@@ -25,7 +25,10 @@ import {
   AmountSummary, CarrierWarning, useInvoiceShipping, type InvoiceTotals, type Address, type AmountMode, type Line, type Sender, type Valuation,
 } from "./ShippingFields";
 import "./ems.css";
-import { ExporterDetails, ShipmentBar, ShipmentDialog, ShipmentForm, useShipmentHistory, type ShipmentOrder } from "./ShipmentForm";
+import {
+  applyPackage, checkPackage, PackageNotice, packageSummary, packageValue, type PackageCatalog,
+} from "./ShipmentPackage";
+import { ExporterDetails, ShipmentBar, ShipmentDialog, ShipmentForm, useShipmentHistory, type ShipmentSource } from "./ShipmentForm";
 
 type Options = {
   service: "31" | "32";
@@ -53,7 +56,7 @@ type Match = {
   country: string;
 };
 type Exporter = Sender & { registration: string };
-type Invoice = {
+type Invoice = PackageCatalog & {
   item_kinds?: string[];
   invoice_number: string;
   valuation?: Valuation;
@@ -238,6 +241,7 @@ function ShippingDialog({ request, invoice, selectedService, close, submit }: {
           HS-коды по порядку строк · {invoice.parcel.items.map(item => item.hs).join(", ")}
         </Text>
         <AmountSummary info={invoice.valuation} mode={invoice.amountMode} />
+        {live && <PackageNotice invoice={invoice} />}
         {!invoice.demo && shipping.control}
         <Checkbox label="수출면장건 · Требуется экспортная декларация"
           checked={required} onChange={(e) => setRequired(e.currentTarget.checked)} />
@@ -262,7 +266,8 @@ function ShippingDialog({ request, invoice, selectedService, close, submit }: {
               {previous ? "Перевыпустить квитанцию с новым треком?" : "Оформить квитанцию в Korea Post?"}
             </Text>
             <Text size="sm" fw={600}>
-              {service === "32" ? "EMS Premium" : "EMS"} · {category} · {invoice.parcel.gross} г
+              {service === "32" ? "EMS Premium" : "EMS"} · {category}
+              <br />Упаковка · {packageSummary(invoice.parcel, invoice)}
             </Text>
             <Text size="sm">
               {invoice.parcel.recipient.name} · {invoice.parcel.recipient.city} · {countryText(invoice.parcel.country)}
@@ -314,7 +319,7 @@ async function readInvoice(id: string) {
 
 export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, back, source }: {
   admin: boolean; invoiceId?: string; editHs?: { index: number; part: string };
-  source?: ShipmentOrder;
+  source?: ShipmentSource;
   selectedService?: Options["service"]; historyOnly?: boolean; back?: () => void;
 }) {
   const [focusHs, setFocusHs] = useState(editHs);
@@ -330,8 +335,12 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
     [secrets, setSecrets] = useState<Record<string, string>>({});
   const [query, setQuery] = useState(""),
     [matches, setMatches] = useState<Match[]>(),
-    [invoice, setInvoice] = useState<Invoice & { originalItems: Line[] }>(),
+    [rawInvoice, setInvoice] = useState<Invoice & { originalItems: Line[] }>(),
     [docs, setDocs] = useState<Doc[]>([]);
+  const invoice = rawInvoice && applyPackage(rawInvoice, source?.packing);
+  // The invoice checks describe the original 1C data, before applying the quoted package.
+  const issues = invoice?.issues.filter(issue => !source?.packing ||
+    !["Размеры коробки в см", "Укажите полный вес посылки в граммах"].includes(issue)) ?? [];
   const [stale, setStale] = useState(false);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
@@ -366,6 +375,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
       !cfg && api<Config>(endpoint + "/settings").then(setCfg),
     ]);
     setInvoice(fresh);
+    source?.changePacking();
     showDocs(list);
     setStale(false);
     if (!source && !fresh.demo) refreshOrders(id);
@@ -415,7 +425,8 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
   const p = invoice?.parcel;
   const items = p?.items ?? [];
   const itemsBlocked = checkGoods(items, p?.gross ?? 0).itemsBlocked || customsPending(items, invoice?.target) ||
-    (!!invoice?.valuation && !invoice.amountMode);
+    (!!invoice?.valuation && !invoice.amountMode) ||
+    (!!invoice && !invoice.demo && !!checkPackage(packageValue(invoice.parcel, invoice.packaging_type), invoice.packaging_types, "ems").error);
   const live = cfg?.mode === "production";
   const addressId = invoice?.id;
   const country = p?.country;
@@ -494,7 +505,10 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
     if (invoice || invoiceId) refreshOrders(invoice?.id ?? invoiceId!);
     else void queries.invalidateQueries({ queryKey: ["onec-orders"] });
     await recent(invoice?.id);
-    if (invoice && result.onec_sync === "synced") setInvoice(await readInvoice(invoice.id));
+    if (invoice && result.onec_sync === "synced") {
+      setInvoice(await readInvoice(invoice.id));
+      source?.changePacking();
+    }
     setNote(result.onec_sync === "synced" ? "Трек записан в 1С." :
       result.onec_sync === "conflict" ? "Сверьте накладную в 1С." :
       "1С пока не подтвердила запись. ERP повторит попытку автоматически.");
@@ -509,6 +523,7 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
       "POST",
       { mode, parcel: { ...parcel, items: shippingItems(p.items) },
         customs: invoice.demo ? undefined : customsDeclaration(p.items),
+        packaging_type: invoice.demo ? undefined : invoice.packaging_type,
         revision: invoice.revision, confirm: true, amount_mode: invoice.amountMode,
         include_shipping: includeShipping,
         ...(mode === "production" && tracksDiffer(invoice, previous) && { confirm_mismatch: true }),
@@ -534,7 +549,10 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
         : "Проверьте результат запроса в списке документов.",
     );
     await recent(invoice.id);
-    if (d.mode === "production" && d.tracking) setInvoice(await readInvoice(invoice.id));
+    if (d.mode === "production" && d.tracking) {
+      setInvoice(await readInvoice(invoice.id));
+      source?.changePacking();
+    }
   };
   return (
     <section className={invoiceId ? "ems-panel shipment-panel" : "ems-panel shipment-panel surface"}>
@@ -836,10 +854,10 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
                 <strong><TrackingNumber value={d.previous_tracking} delivery={d.previous_delivery} /></strong>
               </p>}
               {!d.replaced_by && d.onec_sync === "pending" && (
-                <p role="status">Трек в ERP. Запись в 1С ожидает подтверждения и повторится автоматически.</p>
+                <p role="status">Трек в ERP. Запись в 1С повторится автоматически. После синхронизации сверьте параметры посылки.</p>
               )}
               {!d.replaced_by && d.onec_sync === "conflict" && (
-                <p role="alert">1С отклонила запись трека. Сверьте номер накладной, статус и трек в 1С.</p>
+                <p role="alert">1С отклонила запись. Сверьте накладную, статус, параметры посылки и трек в 1С.</p>
               )}
               {d.error && <p role="alert">{d.error}</p>}
               {d.reference && !d.printable && <p>Номер для сверки с Korea Post · {d.reference}</p>}
@@ -851,6 +869,12 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
         </div>
         {invoice && p && (
           <ShipmentForm invoice={invoice} parcel={p} update={update} countryEditable
+            changePacking={value => {
+              source?.changePacking(value);
+              setInvoice({ ...applyPackage(invoice, value), issues: [] });
+              setNote("");
+              setError("");
+            }}
             pendingCurrency={!!invoice.valuation && !invoice.amountMode}
             sync={registered?.onec_sync} tracking={registered && <>
               <TrackingNumber value={registered.tracking} delivery={registered.delivery} /><EmsFee fee={registered} />
@@ -904,9 +928,9 @@ export function Ems({ admin, invoiceId, editHs, selectedService, historyOnly, ba
                 {" "}Нажмите на HS-код в строке товара, чтобы увидеть варианты из{" "}
                 <a href="https://ems.epost.go.kr/front.EmsSearchHscode.postal?openGubun=Y" target="_blank" rel="noreferrer">справочника Korea Post</a>.
               </Alert>}
-              {invoice.issues.length > 0 && (
+              {issues.length > 0 && (
                 <Alert color="orange" title="Проверьте данные для EMS">
-                  {invoice.issues.join(" · ")}
+                  {issues.join(" · ")}
                 </Alert>
               )}
               {!!cfg?.missing.length && (

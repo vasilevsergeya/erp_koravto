@@ -5,6 +5,7 @@ import {
   AddressFields, checkGoods, countryName, usd, type Address, type Line, type Sender,
 } from "./ShippingFields";
 import { FedexFields, type FedexCheck } from "./FedexAddress";
+import { PackageFields, packageValue, type PackageCatalog, type Packing } from "./ShipmentPackage";
 import "./shipment.css";
 
 export function useShipmentHistory(needsAttention: boolean) {
@@ -24,6 +25,10 @@ export type ShipmentOrder = {
   refreshing: boolean;
   error: Error | null;
   refresh: () => void;
+};
+export type ShipmentSource = ShipmentOrder & {
+  packing?: Packing;
+  changePacking: (value?: Packing) => void;
 };
 
 export function ShipmentBar({ back, service, test, busy, refresh, history, count, children, order }: {
@@ -77,15 +82,15 @@ type ShipmentParcel = {
   country: string; recipient: Address; tax_id: string; items: Line[];
   length: number; width: number; height: number; gross: number;
 };
-type ShipmentInvoice = {
+type ShipmentInvoice = PackageCatalog & {
   number: string; channel: string; carrier: string; invoice_number: string; date?: string;
   sender: Sender & { registration: string }; demo?: boolean; invoice_date?: string;
 };
 
-export function ShipmentForm({ invoice, parcel, update, countryEditable, addressNote, packaging, fedex,
+export function ShipmentForm({ invoice, parcel, update, countryEditable, addressNote, changePacking, fedex,
   children, actions, pendingCurrency, tracking, sync }: {
   invoice: ShipmentInvoice; parcel: ShipmentParcel; update: (patch: Partial<ShipmentParcel>) => void;
-  countryEditable?: boolean; addressNote?: ReactNode; packaging?: ReactNode; fedex?: FedexCheck;
+  countryEditable?: boolean; addressNote?: ReactNode; changePacking: (value: Packing) => void; fedex?: FedexCheck;
   children: ReactNode; actions: ReactNode; pendingCurrency: boolean; tracking?: ReactNode; sync?: string;
 }) {
   const form = useRef<HTMLDivElement>(null);
@@ -131,16 +136,12 @@ export function ShipmentForm({ invoice, parcel, update, countryEditable, address
             placeholder="Укажите код страны" />
           <TextInput label="Код страны" size="xs" error={fedex?.errors.country} readOnly={!countryEditable} maxLength={2}
             value={parcel.country} onChange={e => update({ country: e.currentTarget.value.toUpperCase() })} />
-          <TextInput label={invoice.demo ? "Общий вес, г" : "Общий вес из 1С, г"} size="xs"
-            value={parcel.gross || ""} readOnly />
-          {!packaging && ([["length", "Длина"], ["width", "Ширина"], ["height", "Высота"]] as const).map(([key, title]) =>
-            <TextInput key={key} type="number" min={1} size="xs" label={title + ", см"} value={parcel[key] || ""}
-              onChange={e => update({ [key]: Number(e.currentTarget.value) })} />)}
         </div>
+        <PackageFields context={fedex ? "fedex" : "ems"} types={invoice.packaging_types}
+          value={packageValue(parcel, invoice.packaging_type)} change={changePacking} demo={invoice.demo} />
       </section>
     </div>
     {fedex?.warning}
-    {packaging}
     <div className="shipment-goods">
       <h3>Товары и инвойс <span>· {parcel.items.length}</span></h3>
       {invoice.invoice_number && <span>Инвойс <b>{invoice.invoice_number}</b>
@@ -163,7 +164,7 @@ export function ShipmentForm({ invoice, parcel, update, countryEditable, address
           Сверить вес
         </button>}
         {tracking && <span>Трек · {tracking}</span>}
-        {sync === "conflict" && <strong role="alert">Сверьте трек с 1С</strong>}
+        {sync === "conflict" && <strong role="alert">Сверьте трек и посылку с 1С</strong>}
       </div>
       {actions}
     </div>

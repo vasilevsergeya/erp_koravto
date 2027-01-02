@@ -196,7 +196,7 @@ def goods_errors(
     if require_dimensions and not all([p.length, p.width, p.height]):
         problems.append("Размеры коробки в см")
     if not p.gross:
-        problems.append("В 1С не указан полный вес посылки")
+        problems.append("Укажите полный вес посылки в граммах")
     # A difference between two known weights is advisory for all carriers.
     # Preserve gross and each line's net weight in the request and documents.
     if not 1 <= len(p.items) <= MAX_ITEMS:

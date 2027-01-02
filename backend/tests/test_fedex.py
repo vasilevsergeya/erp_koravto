@@ -84,7 +84,7 @@ def case(monkeypatch):
     sender, p = ems.example()
     inv = SimpleNamespace(number="00НФ-001234", date="2026-11-30", channel="TEST", tracking="",
                           carrier="FedEx", currency="840", closed=False, returns=False, fedex_package_type="",
-                          fedex_street_lines=[],
+                          fedex_street_lines=[], tracking_package_write=True,
                           shipping=Decimal("8.15"), amount=Decimal("50.25"),
                           items=[SimpleNamespace(part=i.part, amount=Decimal(i.cents) / 100,
                                                  kind="000000001", kind_name="MOBS")
@@ -235,7 +235,7 @@ def test_fedex_packaging_ignores_1c_dimensions(case, code, label, mode, dimensio
     case.parcel.length, case.parcel.width, case.parcel.height = dimensions
     info = case.client.get(case.url.removesuffix("/documents")).json()
     assert info["packaging"]["name"] == label and "см" in info["packaging"]["sizes"]
-    assert all(info["parcel"][side] == 0 for side in ("length", "width", "height"))
+    assert tuple(info["parcel"][side] for side in ("length", "width", "height")) == dimensions
     assert (case.parcel.length, case.parcel.width, case.parcel.height) == dimensions
     with patch.object(Canvas, "drawString", autospec=True) as draw:
         result = case.client.post(case.url, json=case.body() | {"invoice": mode}).json()
@@ -522,7 +522,8 @@ def test_single_piece_charge_needs_currency_and_a_positive_amount():
 def test_reissue_only_after_confirmation(case):
     a = case.client.post(case.url, json=case.body()).json()
     case.inv.tracking = TRACK
-    retry = case.body() | dict(reissue_of=a["id"], shipment_purpose="SOLD")
+    retry = case.body() | dict(reissue_of=a["id"], shipment_purpose="SOLD", packaging_type="FEDEX_BOX")
+    retry["parcel"]["gross"] = 1730
     assert case.client.post(case.url, json=retry).status_code == 422
     retry["confirm_reissue"] = True
     case.provider.return_value = {"rejected": "BAD.ADDRESS"}
@@ -534,6 +535,8 @@ def test_reissue_only_after_confirmation(case):
     spec = case.provider.call_args.args[1]["shipment"]["labelSpecification"]
     assert spec["labelStockType"] == "PAPER_85X11_TOP_HALF_LABEL"
     assert case.write.call_args.args[3:] == (NEXT, TRACK)
+    assert case.write.call_args.kwargs["package"]["weight_kg"] == 1.73
+    assert case.write.call_args.kwargs["package"]["fedex_package_type"] == "FEDEX_BOX"
     assert case.client.post(case.url, json=retry).status_code == 409
     assert case.provider.call_count == 3 and all(c.args[0] == "fedex-ship" for c in case.provider.call_args_list)
     assert [c.args[1]["shipment"]["customsClearanceDetail"]["commercialInvoice"]["shipmentPurpose"]
@@ -800,3 +803,85 @@ def test_shipping_mismatch_stale_form_and_tampering(case):
     assert case.client.post(case.url, json=updated).json()["state"] == "ready"
     customs = case.provider.call_args.args[1]["shipment"]["customsClearanceDetail"]
     assert "freightCharge" not in customs["commercialInvoice"]
+
+
+@pytest.mark.parametrize("code,sides", [
+    ("YOUR_PACKAGING", (40, 25, 16)),
+    ("FEDEX_PAK", (40, 25, 16)),
+    ("FEDEX_PAK", (0, 0, 0)),
+])
+def test_measured_package_from_empty_invoice_survives_retry(case, monkeypatch, code, sides):
+    case.inv.fedex_package_type = "FEDEX_BOX"
+    case.inv.tracking_package_write = False
+    case.parcel.gross = case.parcel.length = case.parcel.width = case.parcel.height = 0
+    check = Mock(return_value=False)
+    monkeypatch.setattr(tracking, "check_replacement", check)
+    body = case.body() | {"packaging_type": code}
+    body["parcel"].update(gross=2375, length=sides[0], width=sides[1], height=sides[2])
+    doc = case.client.post(case.url, json=body).json()
+    assert doc["onec_sync"] == "pending" and check.call_args.kwargs["package"]
+    case.write.assert_not_called()
+    req = case.provider.call_args.args[1]["shipment"]
+    assert req["packagingType"] == code
+    line, = req["requestedPackageLineItems"]
+    assert line["weight"] == {"units": "KG", "value": 2.375}
+    if code == "YOUR_PACKAGING":
+        assert line["dimensions"] == dict(units="CM", length=40, width=25, height=16)
+    else:
+        assert "dimensions" not in line
+    expected = dict(weight_kg=2.375, fedex_package_type=code)
+    if any(sides):
+        expected.update(length=40, width=25, height=16)
+    case.inv.fedex_package_type = "FEDEX_TUBE"
+    case.parcel.gross = 3020
+    check.return_value = True
+    assert case.client.post("/api/fedex/documents/" + doc["id"] + "/sync-tracking").json()["onec_sync"] == "synced"
+    assert case.write.call_args.kwargs["package"] == expected
+    case.provider.assert_called_once()
+
+
+def test_no_package_edits_keep_legacy_tracking_compatible(case):
+    case.inv.tracking_package_write = False
+    result = case.client.post(case.url, json=case.body() | {"packaging_type": "YOUR_PACKAGING"})
+    assert result.json()["onec_sync"] == "synced"
+    assert case.write.call_args.kwargs["package"] is None
+
+
+def test_invalid_package_never_books_or_writes(case):
+    for code, changes in (
+        ("UNKNOWN", {}), ("", {}), ("YOUR_PACKAGING", {"length": 0}),
+        ("FEDEX_PAK", {"width": 0}), ("FEDEX_PAK", {"gross": 0}),
+        ("FEDEX_PAK", {"gross": 1.5}), ("YOUR_PACKAGING", {"height": 10000}),
+    ):
+        body = case.body() | {"packaging_type": code}
+        body["parcel"].update(changes)
+        assert case.client.post(case.url, json=body).status_code == 422
+    case.provider.assert_not_called()
+    case.write.assert_not_called()
+
+
+@pytest.mark.parametrize("fedex", [False, True])
+def test_tracking_needs_package_confirmation(fedex):
+    ident = str(uuid4())
+    track = NEXT if fedex else "EG000000019KR"
+    package = dict(weight_kg=1.003, fedex_package_type="YOUR_PACKAGING", length=10, width=20, height=30)
+    key = "fedex_tracking" if fedex else "tracking"
+    with patch("app.ems.tracking.httpx.Client") as http:
+        post = http.return_value.__enter__.return_value.post
+        def submit():
+            return write_tracking(("https://example.invalid/hs/koravto", "u", "p"), ident,
+                                  "ORDER", track, "PREV", mismatch=True, fedex=fedex, package=package)
+        post.return_value.status_code = 200
+        reply = {"id": ident, "tracking": track}
+        post.return_value.json.return_value = reply
+        assert submit() == "pending"
+        assert post.call_args.kwargs["json"] == {
+            "id": ident, "number": "ORDER", key: track, "previous_tracking": "PREV",
+            "confirm_mismatch": True, "package": package,
+        }
+        reply["package"] = package | {"weight_kg": 1.004}
+        assert submit() == "pending"
+        reply["package"] = package
+        assert submit() == "synced"
+        post.return_value.status_code = 409
+        assert submit() == "conflict"

@@ -69,6 +69,7 @@ class Invoice(Input):
     country: str
     weight_kg: Decimal | None = None
     fedex_package_type: str = ""
+    tracking_package_write: bool = Field(default=False, strict=True)
     fedex_street_lines: list[str] = Field(default_factory=list, max_length=3)
     length: int = 0
     width: int = 0
@@ -215,8 +216,6 @@ def load(db, ident):
 
 
 def check_lines(p: Parcel, original: Parcel, customs: Customs | None = None) -> bool:
-    if p.gross != original.gross:
-        raise HTTPException(409, "Полный вес должен совпадать с накладной 1С.")
     if customs is not None:
         return customs.check(p, original)
     # Older clients do not explicitly submit a declaration. Keep the 1C lock.

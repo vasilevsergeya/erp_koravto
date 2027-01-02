@@ -28,6 +28,7 @@ def confirmed_track(receipt: dict) -> str:
 
 def check_replacement(
     db, *, mismatch: bool = False, fedex: bool = False, carrier_mismatch: bool = False,
+    package: bool = False,
 ) -> bool:
     """Check 1C capabilities. Carrier support is checked only after issuance."""
     (base, username, password), _ = connection_settings(db)
@@ -49,13 +50,15 @@ def check_replacement(
             and obj.get("ems_tracking_replace") is True
             and (not mismatch or obj.get("ems_tracking_mismatch") is True)
             and (not carrier_mismatch or obj.get("carrier_independent_tracking") is True)
+            and (not package or obj.get("tracking_package_write") is True)
         )
     except (OneCError, httpx.HTTPError, ValueError):
         return False
 
 
 def write_tracking(
-    connection, invoice_id: str, number: str, track: str, previous: str = "", *, mismatch: bool = False, fedex: bool = False,
+    connection, invoice_id: str, number: str, track: str, previous: str = "", *,
+    mismatch: bool = False, fedex: bool = False, package: dict | None = None,
 ) -> str:
     if mismatch and not previous:
         return "conflict"
@@ -68,13 +71,15 @@ def write_tracking(
             auth=(username, password), trust_env=False, follow_redirects=False,
             timeout=httpx.Timeout(8, connect=3),
         ) as client:
-            payload = dict(id=invoice_id, number=number, tracking=track)
+            payload: dict = dict(id=invoice_id, number=number, tracking=track)
             if fedex:
                 payload["fedex_tracking"] = payload.pop("tracking")
             if previous:
                 payload["previous_tracking"] = previous
             if mismatch:
                 payload["confirm_mismatch"] = True
+            if package is not None:
+                payload["package"] = package
             response = client.post(url, json=payload)
         if response.status_code == 409:
             return "conflict"
@@ -87,6 +92,7 @@ def write_tracking(
             isinstance(result, dict)
             and UUID(str(result.get("id"))) == UUID(invoice_id)
             and result.get("tracking") == track
+            and (package is None or result.get("package") == package)
         ):
             return "synced"
     except (OneCError, httpx.HTTPError, ValueError):
@@ -114,17 +120,18 @@ def sync_tracking(db, record, actor=None):
     document_id, invoice_id = record.id, record.invoice_id
     db.commit()  # No pooled connection held during the request to 1C.
     previous = snapshot.get("previous_tracking", "")
-    args = (connection, invoice_id, snapshot["number"], track)
-    # Older extensions reject other carriers with the same 409 as a closed
-    # invoice. Keep this track pending for the normal retry after the upgrade.
-    if snapshot.get("carrier_mismatch") and not check_replacement(db, carrier_mismatch=True):
+    package = snapshot.get("onec_package")
+    carrier_mismatch = snapshot.get("carrier_mismatch", False)
+    # Never split an atomic update when 1C is offline or still runs the old service.
+    if (carrier_mismatch or package is not None) and not check_replacement(
+        db, carrier_mismatch=carrier_mismatch, package=package is not None,
+    ):
         status = "pending"
-    elif previous and snapshot.get("confirm_mismatch") is True:
-        status = write_tracking(*args, previous, mismatch=True)
-    elif previous:
-        status = write_tracking(*args, previous)
     else:
-        status = write_tracking(*args)
+        status = write_tracking(
+            connection, invoice_id, snapshot["number"], track, previous,
+            mismatch=bool(previous and snapshot.get("confirm_mismatch")), package=package,
+        )
     current = db.get(EmsDocument, document_id, populate_existing=True, with_for_update=True)
     if current.receipt.get("onec_sync") == "pending" and confirmed_track(current.receipt) == track:
         current.receipt = {**current.receipt, "onec_sync": status}

@@ -22,7 +22,8 @@ const invoice = {
     {id:"mail-1", channel:"email", label:"Email"},
     {id:"chat-1", channel:"whatsapp", label:"WhatsApp"},
   ],
-  currency_name: "USD", weight_kg: null,
+  currency_name: "USD", weight_kg: null, length: "0", width: "0", height: "0",
+  packaging_type: "UNSUPPORTED", packaging_types: [{code:"YOUR_PACKAGING", name:"Своя упаковка", sizes:""}],
   shipping: "12", refunded: "0", discount: "0", extra: "0",
 };
 const options = [
@@ -63,8 +64,9 @@ const options = [
         }
         if (p === "/api/onec-orders/" + invoice.id) { reads++; return send(invoice); }
         if (p === "/api/onec-orders/" + invoice.id + "/delivery") {
-          if (req.method() !== "POST" || req.postData()) errors.push("Unexpected payload");
-          if (++quotes === 1) return send({ order: invoice, options: [], missing: ["вес посылки, кг"] });
+          assert.equal(req.method(), "POST");
+          assert.deepEqual(req.postDataJSON(), { packaging_type: "YOUR_PACKAGING", gross: 1650, length: 20, width: 15, height: 7 });
+          if (++quotes === 1) return send({ order: invoice, options: [], missing: ["страна получателя"] });
           return send({ order: { ...invoice, weight_kg: "1.25" }, missing: [], options });
         }
         if (p.startsWith("/api/ems/") || p.startsWith("/api/fedex/") || p.startsWith("/api/onec-orders/")) errors.push(p);
@@ -115,8 +117,20 @@ const options = [
       assert.equal(await page.locator(".oc-extra").count(), 1);
       assert.equal(await page.locator(".oc-complete td").first().evaluate(
         el => getComputedStyle(el).backgroundColor), "rgb(237, 249, 243)");
-      await button("Рассчитать доставку").click();
-      await page.getByText(/Заполните .*вес посылки/).waitFor();
+      const packing = page.locator(".oc-packing");
+      const quote = button("Рассчитать доставку");
+      assert.ok(await quote.isDisabled());
+      assert.ok(await packing.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "parcel overflow");
+      const field = name => packing.getByLabel(name, { exact: true });
+      const gross = field("Вес брутто, г");
+      assert.equal(await gross.inputValue(), "");
+      await gross.fill("1650");
+      for (const [i, side] of ["Длина", "Ширина", "Высота"].entries())
+        await field(side + ", см").fill(["20", "15", "7"][i]);
+      assert.ok(await quote.isDisabled(), "unknown package needs an explicit choice");
+      await field("Тип упаковки").selectOption("YOUR_PACKAGING");
+      await quote.click();
+      await page.getByText(/Заполните .*страна получателя/).waitFor();
       assert.equal(await page.locator(".oc-delivery").count(), 0);
       await button("Повторить расчёт").click();
       const table = page.locator(".oc-delivery");
@@ -142,6 +156,11 @@ const options = [
       await button("Сформировать квитанцию EMS").waitFor();
       assert.ok(await table.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "rates overflow");
       await page.locator(".oc-detail dd").getByText("1,25", { exact: true }).waitFor();
+      assert.equal(await gross.inputValue(), "1650");
+      await gross.fill("1550");
+      assert.equal(await table.count(), 0, "discard stale rates after edits");
+      await button("Вернуть данные 1С").click();
+      assert.equal(await gross.inputValue(), "1250");
       await button("К диалогу").click();
       await page.waitForFunction(() => !history.state?.crmOrder);
       await button("Открыть заказ DUP").click();

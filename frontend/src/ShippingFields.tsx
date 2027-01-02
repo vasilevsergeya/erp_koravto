@@ -349,7 +349,7 @@ export function InvoiceLines({ items, original, gross, carrier, changeItems, val
         </Group>
         <Text size="xs" c="dimmed">
           Вес в граммах указан за всю строку с учётом количества.{" "}
-          {!gross ? "Укажите общий вес в 1С." :
+          {!gross ? "Укажите вес брутто в разделе «Посылка»." :
             gross < items.length ? "На каждую строку нужен хотя бы 1 г. Проверьте общий вес." :
             items.some(row => !row.qty) ? "Для распределения укажите количество в каждой строке." :
             !fitted ? "На пустые строки не хватает веса. Уточните вес каждой позиции вручную." :
@@ -357,7 +357,7 @@ export function InvoiceLines({ items, original, gross, carrier, changeItems, val
             "Подгонка распределит общий вес пропорционально текущим весам строк."}
         </Text>
         {modified && <Text size="xs" c="blue.9">
-          Проверьте вес товаров без упаковки. Правки действуют только для этих документов. Вес в 1С не изменится.
+          Проверьте вес товаров без упаковки. Вес строк в 1С останется прежним.
         </Text>}
       </Stack>}
       {!demo && <div className="shipment-customs">
@@ -385,7 +385,7 @@ export function InvoiceLines({ items, original, gross, carrier, changeItems, val
         <Text size="xs" c="#486179" mt={4}>
           {pending ? "Сначала выберите способ расчёта в USD." :
             "От 0,10 USD за штуку. При подгонке цена округляется до цента. Поправка идёт на самый дорогой товар."}
-          {" "}Правки не меняют 1С. «Обновить» вернёт исходные данные.
+          {" "}Товарные строки в 1С останутся прежними. «Обновить» вернёт исходные данные.
         </Text>
       </div>}
       <fieldset disabled={demo} className="ems-scroll">
@@ -530,7 +530,7 @@ export function InvoiceLines({ items, original, gross, carrier, changeItems, val
       </Alert>}
       {itemsBlocked && <Alert color="orange" title="Проверьте товары перед оформлением">
         {(!items.length || items.length > 30) && <div>Для {carrier} нужно от 1 до 30 позиций. Заявка не отправлена.</div>}
-        {!(gross > 0) && <div>Укажите полный вес посылки в 1С.</div>}
+        {!(gross > 0) && <div>Укажите вес брутто в разделе «Посылка».</div>}
         {!!invalidRows.length && <div>Заполните выделенные поля в строках {invalidRows.join(", ")}.</div>}
       </Alert>}
     </>

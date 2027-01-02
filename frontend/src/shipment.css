@@ -97,17 +97,6 @@
 .shipment-form .mantine-Alert-message, .shipment-dialog .mantine-Alert-message { font-size: 13px; }
 .shipment-form .mantine-Alert-title, .shipment-dialog .mantine-Alert-title { margin-bottom: 2px; }
 .shipment-form .mantine-Alert-root + .mantine-Alert-root { margin-top: 6px; }
-.shipment-packaging {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  padding: 6px 10px;
-  border-radius: 6px;
-  font-size: 12px;
-  color: #355570;
-  background: #edf5fb;
-  margin-bottom: 8px;
-}
 .shipment-valuation .mantine-InputWrapper-label { font-weight: 600; font-size: 13px; }
 .shipment-choices {
   display: grid;
@@ -163,7 +152,6 @@
 @container shipment (max-width: 860px) {
   .shipment-fields { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .shipment-fields > section + section { padding: 0; border: 0; }
-  .shipment-parcel { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .shipment-form .ems-lines { display: block; min-width: 0; }
   .shipment-form .ems-lines thead { display: none; }
   .shipment-form .ems-lines :is(tbody, tfoot) { display: grid; gap: 8px; }
@@ -229,3 +217,15 @@
 .fedex-warning { margin: 8px 0; overflow-wrap: anywhere; }
 .fedex-highlight { color: #423030; overflow-wrap: anywhere; white-space: pre-wrap; }
 .shipment-form mark { background-color: #ffd1d1; color: #980d17; font-weight: bold; border-radius: 2px; padding: 0 1px; }
+.package-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 8px;
+  margin-top: 4px;
+}
+.package-fields > * { min-width: 0; }
+.package-fields > :first-child { grid-column: span 2; }
+.package-fields .mantine-InputWrapper-label { color: #475b70; }
+.package-error, .package-info { font-size: 12px; margin-top: 5px; }
+.package-info { color: #53667b; }
+.package-error { color: #b42318; }

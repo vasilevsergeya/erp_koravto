@@ -9,7 +9,8 @@ import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, Calculator, ChevronDown, Ch
 import { api, type Conversation } from "./api";
 import { ChannelLink } from "./CustomerMarks";
 import type { DialogOrder } from "./OneCCustomerDetails";
-import { Fedex, type FedexPackaging } from "./Fedex";
+import { Fedex } from "./Fedex";
+import { checkPackage, PackageFields, type PackageCatalog, type Packaging, type Packing } from "./ShipmentPackage";
 import { Ems, emsLabelUrl, postageFreeTitle, postageTitle } from "./Ems";
 import { usd } from "./ShippingFields";
 import type { ShipmentOrder } from "./ShipmentForm";
@@ -114,6 +115,7 @@ type ShippingReceipt = {
   archived: "" | "cancelled" | "replaced";
   has_invoice: boolean;
   has_postage_free_label?: boolean;
+  package_summary?: string;
   fees: Record<string, string>;
   customs?: {
     total_cents: number;
@@ -123,7 +125,7 @@ type ShippingReceipt = {
     }[];
   } | null;
 };
-type Detail = Order & {
+type Detail = Order & PackageCatalog & {
   shipping_receipts?: ShippingReceipt[];
   posted: boolean;
   closed: boolean;
@@ -133,7 +135,7 @@ type Detail = Order & {
   length: string;
   width: string;
   height: string;
-  fedex_packaging?: FedexPackaging | null;
+  fedex_packaging?: Packaging | null;
   company: string;
   recipient: {
     name: string;
@@ -216,8 +218,8 @@ function EstimateTable({ estimate, selected, onSelect, onIssue }: {
   const service = selected?.service;
   const carrier = service === "31" ? "EMS" : service === "32" ? "EMS Premium" : "FedEx";
   if (estimate.missing.length) return (
-    <Alert color="orange" role="alert" mt="sm" title="Недостаточно данных в 1С">
-      Заполните в накладной следующие поля и повторите расчёт — {estimate.missing.join(", ")}.
+    <Alert color="orange" role="alert" mt="sm" title="Недостаточно данных для расчёта">
+      Заполните недостающие поля и повторите расчёт — {estimate.missing.join(", ")}.
     </Alert>
   );
   return (
@@ -255,7 +257,7 @@ function EstimateTable({ estimate, selected, onSelect, onIssue }: {
           {service ? "Сформировать квитанцию " + carrier : "Сформировать квитанцию"}
         </Button>
       </div>
-      <p>Одна посылка по данным 1С. Тарифы FedEx по договору, EMS по калькулятору Korea Post.
+      <p>Расчёт на одну посылку. Тарифы FedEx по договору, EMS по калькулятору Korea Post.
         Без наценки и пошлин. Даты ориентировочные.
         {estimate.options.some(rate => rate.calculated_date) &&
           " Если перевозчик указал срок в днях, берём максимальный срок от даты расчёта в Корее, пропуская субботу и воскресенье. Праздники и таможенные задержки не учтены."}</p>
@@ -377,6 +379,7 @@ function ShippingReceipts({ receipts, open }: {
           <TrackingNumber value={doc.tracking} delivery={doc.delivery} showUnavailable />
         </div>
         {doc.archived && <small>{doc.archived === "cancelled" ? "Отменена только в ERP" : "Заменена при перевыпуске"}</small>}
+        {doc.package_summary && <small>{doc.package_summary}</small>}
         <div className="oc-receipt-fee">
           {Object.entries(doc.fees).map(([code, value]) => <span key={code}>{receiptPrice(code, value)}</span>)}
           {!Object.keys(doc.fees).length && <small>Тариф не сохранён</small>}
@@ -414,10 +417,15 @@ function ShippingReceipts({ receipts, open }: {
 function OrderDetails({ order: o, source }: { order: Detail; source: ShipmentOrder }) {
   const [panel, setPanel] = useState<ShippingPanel>();
   const [selectedRate, setSelectedRate] = useState<Rate>();
+  const [draft, setDraft] = useState<Packing>();
+  const packing = draft ?? {
+    packaging_type: o.packaging_type, gross: Math.round(Number(o.weight_kg) * 1000),
+    length: Number(o.length), width: Number(o.width), height: Number(o.height),
+  };
   const client = useQueryClient();
   const quote = useMutation({
     mutationFn: async () => {
-      const estimate = await api<Estimate>(endpoint + "/" + o.id + "/delivery", "POST");
+      const estimate = await api<Estimate>(endpoint + "/" + o.id + "/delivery", "POST", draft);
       return { ...estimate, options: [...estimate.options].sort(compareRates) };
     },
     retry: false, gcTime: 0,
@@ -426,12 +434,18 @@ function OrderDetails({ order: o, source }: { order: Detail; source: ShipmentOrd
       client.setQueryData(["onec-order", o.id], data.order);
     },
   });
+  const changePacking = (value?: Packing) => {
+    setDraft(value);
+    quote.reset();
+    setSelectedRate(undefined);
+  };
   if (panel) {
+    const shipment = { ...source, packing: draft, changePacking };
     const back = () => setPanel(undefined);
     return panel.carrier === "ems"
-      ? <Ems admin={false} invoiceId={o.id} source={source} editHs={panel.editHs} selectedService={panel.service}
+      ? <Ems admin={false} invoiceId={o.id} source={shipment} editHs={panel.editHs} selectedService={panel.service}
           historyOnly={!panel.service && !panel.editHs} back={back} />
-      : <Fedex id={o.id} source={source} service={panel.service} back={back} />;
+      : <Fedex id={o.id} source={shipment} service={panel.service} back={back} />;
   }
   const r = o.recipient;
   const extras = o.extra_received ?? [];
@@ -454,7 +468,17 @@ function OrderDetails({ order: o, source }: { order: Detail; source: ShipmentOrd
         </div>
         <div className="oc-grand"><span>Итого</span><strong>{total(o)}</strong></div>
         <OrderSupplement orderId={o.id} number={o.number} refresh={source.refresh} />
+      </div>
+      <div className="oc-packing">
+        <div>
+          <PackageFields value={packing} types={o.packaging_types} context="quote"
+            disabled={quote.isPending} change={changePacking} />
+          <small>Параметры посылки попадут в 1С только вместе с трек-номером.</small>
+          {draft && <Button variant="subtle" color="teal.9" size="compact-xs" disabled={quote.isPending}
+            onClick={() => changePacking()}>Вернуть данные 1С</Button>}
+        </div>
         <Button size="sm" variant="default" leftSection={<Calculator size={17} />}
+          disabled={!!checkPackage(packing, o.packaging_types, "quote").error}
           loading={quote.isPending} onClick={() => quote.mutate()}>
           {quote.isSuccess || quote.isError ? "Повторить расчёт" : "Рассчитать доставку"}
         </Button>
@@ -512,9 +536,8 @@ function OrderDetails({ order: o, source }: { order: Detail; source: ShipmentOrd
               <dt>Упаковка FedEx</dt><dd>{o.fedex_packaging.name} · из 1С
                 {o.fedex_packaging.sizes &&
                   <small>Внутренние размеры по справочнику FedEx · {o.fedex_packaging.sizes}</small>}</dd>
-            </> : <>
-              <dt>Д × Ш × В, см</dt><dd>{[o.length, o.width, o.height].map(measure).join(" × ")}</dd>
-            </>}
+            </> : null}
+            <dt>Д × Ш × В, см</dt><dd>{[o.length, o.width, o.height].map(measure).join(" × ")}</dd>
           </dl>
         </section>
       </div>

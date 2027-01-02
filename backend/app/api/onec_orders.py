@@ -22,7 +22,13 @@ from app.ems.money import amounts, converted_charge
 from app.ems.parcel import Line
 from app.ems.tracking import confirmed_track
 from app.fedex.model import FedexDocument
-from app.fedex.packaging import FedexPackaging, standard_packaging
+from app.fedex.packaging import (
+    PACKAGING_TYPES,
+    FedexPackaging,
+    packaging_code,
+    selected_packaging,
+    standard_packaging,
+)
 from app.fedex.shipment import SERVICES as FEDEX_SERVICES
 from app.integrations.onec import OneCError, customer_endpoint
 from app.models import EmsDocument
@@ -163,6 +169,7 @@ class ShippingReceipt(BaseModel):
     has_invoice: bool
     has_postage_free_label: bool = False
     fees: dict[str, str] = Field(default_factory=dict)
+    package_summary: str = ""
     customs: Declaration | None = None
 
 
@@ -198,6 +205,14 @@ class Detail(Summary):
     def fedex_packaging(self) -> FedexPackaging | None:
         return standard_packaging(self.fedex_package_type)
 
+    @computed_field
+    def packaging_type(self) -> str:
+        return packaging_code(self.fedex_package_type)
+
+    @computed_field
+    def packaging_types(self) -> list[FedexPackaging]:
+        return list(PACKAGING_TYPES)
+
 
 def receipt_data(snapshot: str, document_id: str) -> dict:
     try:
@@ -210,6 +225,22 @@ def receipt_data(snapshot: str, document_id: str) -> dict:
 
 def fedex_charge(snapshot: str, document_id: str) -> dict[str, str]:
     return receipt_data(snapshot, document_id).get("carrier_charge", {})
+
+
+def package_summary(data: dict) -> str:
+    """Show the confirmed measurements even while a tracking update is pending."""
+    package = data.get("onec_package")
+    if not isinstance(package, dict):
+        return ""
+    name = next((p.name for p in PACKAGING_TYPES if p.code == package.get("fedex_package_type")), "")
+    gross = data.get("parcel", {}).get("gross")
+    if not name or type(gross) is not int or gross <= 0:
+        return ""
+    parts = [name, f"{gross} г"]
+    sides = [package.get(key) for key in ("length", "width", "height")]
+    if all(type(side) is int and side > 0 for side in sides):
+        parts.append(" × ".join(map(str, sides)) + " см")
+    return " · ".join(parts)
 
 
 def declaration(data: dict, *, ems: bool = False) -> Declaration | None:
@@ -289,7 +320,7 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
                 id=doc.id, carrier="fedex", created=doc.created_at, tracking=track,
                 archived="cancelled" if doc.state == "cancelled" else "",
                 has_invoice=doc.has_invoice, fees=saved.get("carrier_charge", {}),
-                customs=declaration(saved),
+                package_summary=package_summary(saved), customs=declaration(saved),
             ))
         if row.fedex_tracking or doc.state == "cancelled":
             continue
@@ -321,11 +352,12 @@ def attach_ems_tracking(db: Session, rows: list[Summary]) -> None:
         prices = {currency: fees[key] for currency, key in (("USD", "fee_usd"), ("KRW", "fee_krw"))
                   if fees.get(key)}
         if invoice_id in details:
+            saved = receipt_data(snapshot_values[0], document_id)
             details[invoice_id].shipping_receipts.append(ShippingReceipt(
                 id=document_id, carrier="ems", created=created_at, tracking=track,
                 archived="replaced" if replaced else "", has_invoice=True,
                 has_postage_free_label=receipt.get("has_postage_free_label") is True,
-                fees=prices, customs=declaration(receipt_data(snapshot_values[0], document_id), ems=True),
+                fees=prices, package_summary=package_summary(saved), customs=declaration(saved, ems=True),
             ))
         if replaced or order.ems_tracking:
             continue
@@ -574,23 +606,38 @@ class DeliveryEstimate(BaseModel):
     options: list[DeliveryOption]
 
 
+class DeliveryPackage(BaseModel, extra="forbid", strict=True):
+    packaging_type: str = Field(min_length=1, max_length=50)
+    gross: int = Field(ge=1, le=9999999)
+    length: int = Field(ge=0, le=9999)
+    width: int = Field(ge=0, le=9999)
+    height: int = Field(ge=0, le=9999)
+
+
 @router.post("/{order_id}/delivery")
-def delivery(order_id: UUID, db: DB) -> DeliveryEstimate:
-    """Quote a fresh 1C invoice. Never accept parcel data or prices from the browser."""
+def delivery(order_id: UUID, db: DB, body: DeliveryPackage | None = None) -> DeliveryEstimate:
+    """Use optional measurements for this quote only. Keep route and amounts from 1C."""
     from iso3166 import countries_by_alpha2
 
     from app.shop.orders import provider
 
     order = detail(order_id, db)
     db.commit()  # Release the connection used for tracking before contacting carriers.
+    weight_kg = order.weight_kg
+    dimensions = (order.length, order.width, order.height)
+    packaging = order.fedex_packaging
+    if body is not None:
+        packaging = selected_packaging(body.packaging_type)
+        weight_kg = Decimal(body.gross) / 1000
+        dimensions = (Decimal(body.length), Decimal(body.width), Decimal(body.height))
+        if not all(dimensions) and (not packaging or any(dimensions)):
+            raise HTTPException(422, "Укажите длину, ширину и высоту посылки в сантиметрах.")
     country = order.country.strip().upper()
     missing = []
     if country not in countries_by_alpha2:
         missing.append("страна получателя (двухбуквенный код)")
-    if order.weight_kg is None or order.weight_kg <= 0:
+    if weight_kg is None or weight_kg <= 0:
         missing.append("вес посылки, кг")
-    dimensions = (order.length, order.width, order.height)
-    packaging = order.fedex_packaging
     if not packaging:
         for value, label in zip(dimensions, ("длина", "ширина", "высота"), strict=True):
             if value <= 0:
@@ -611,7 +658,7 @@ def delivery(order_id: UUID, db: DB) -> DeliveryEstimate:
         "city": recipient.city.strip(),
         "postal": recipient.postal.strip(),
         "region": recipient.region.strip(),
-        "kg": str(order.weight_kg),
+        "kg": str(weight_kg),
         "quantity": int(quantity) if all(
             item.qty > 0 and item.qty == int(item.qty) for item in order.items
         ) else 0,
@@ -628,6 +675,8 @@ def delivery(order_id: UUID, db: DB) -> DeliveryEstimate:
         rates = provider("order-rates", parcel)
         result.options = [DeliveryOption.model_validate(option) for option in rates]
         for rate in result.options:
+            if "cm" not in parcel and rate.name in ("EMS", "EMS Premium"):
+                rate.error = "Для расчёта укажите длину, ширину и высоту посылки."
             # Keep quote-only rates visible without offering an unsupported shipment.
             if rate.error or not rate.amount or (
                 rate.service not in FEDEX_SERVICES and rate.service not in ("31", "32")

@@ -134,6 +134,10 @@ def test_detail_independent_of_ems_restrictions(client):
         assert fetch.call_args.args[1] == {"id": record["id"]}
         assert len(data["items"]) == 101 and data["items"][0]["qty"] == "1.5"
         assert data["currency_name"] == "EUR" and data["shipping"] == "0.41"
+        assert data["packaging_type"] == "YOUR_PACKAGING"
+        codes = {entry["code"] for entry in data["packaging_types"]}
+        assert {"YOUR_PACKAGING", "FEDEX_PAK", "FEDEX_TUBE"} <= codes
+        assert "UNSUPPORTED" not in codes
         assert client.get(f"{url}/{uuid4()}").status_code == 502
 
 
@@ -462,7 +466,9 @@ def test_order_declared_goods_per_tracking_number(client, tracking_session):
     saved = {"parcel": {"items": [item], "recipient": {"email": "hidden@test.invalid"}},
              "itemized": True, "shipping_cents": 555}
     old = encrypt(saved, first)  # Existing itemized receipt, without explicit unit prices.
-    new = encrypt({**saved, "parcel": {"items": [item | {"qty": 2, "cents": 245}]},
+    new = encrypt({**saved, "parcel": {"items": [item | {"qty": 2, "cents": 245}], "gross": 2375},
+                   "onec_package": {"weight_kg": 2.375, "fedex_package_type": "FEDEX_PAK",
+                                    "length": 40, "width": 25, "height": 16},
                    "customs_cents": 245, "unit_usd": ["1.225000"],
                    "product_ids": [{"mpid": "001-NEW_MOBS"}]}, second)
     with tracking_session.begin() as db:
@@ -478,6 +484,8 @@ def test_order_declared_goods_per_tracking_number(client, tracking_session):
     assert response.status_code == 200 and "hidden@test.invalid" not in response.text
     assert response.json()["items"][0]["part"] == "A"
     current, previous = response.json()["shipping_receipts"]
+    assert current["package_summary"] == "FedEx Pak · 2375 г · 40 × 25 × 16 см"
+    assert previous["package_summary"] == ""
     assert current["customs"] == {"total_cents": 245, "items": [
         item | {"qty": 2, "cents": 245, "unit_usd": "1.225000", "sku": "001-NEW_MOBS"}
     ]}
@@ -520,9 +528,11 @@ def test_quote_with_standard_1c_packaging(client, code):
         "app.shop.orders.provider", return_value=[{"name": "FedEx", "amount": "35", "currency": "USD"}]
     ) as provider:
         path = f"{url}/{order['id']}/delivery"
-        result = client.post(path, json={"fedex_package_type": "INJECTED"}).json()
+        assert client.post(path, json={"fedex_package_type": "INJECTED"}).status_code == 422
+        result = client.post(path).json()
         expected = code.upper().replace(" ", "_")
         assert not result["missing"] and result["order"]["fedex_packaging"]["code"] == expected
+        assert result["order"]["packaging_type"] == expected
         parcel = provider.call_args.args[1]
         assert parcel["fedex_package_type"] == expected and "cm" not in parcel
         order["length"] = 20
@@ -539,6 +549,64 @@ def test_quote_with_standard_1c_packaging(client, code):
         assert parcel["cm"] == ["20", "15", "10"] and "fedex_package_type" not in parcel
 
 
+@pytest.mark.parametrize("packaging_type", ["YOUR_PACKAGING", "FEDEX_TUBE"])
+def test_quote_uses_erp_measurements_without_changing_order(client, packaging_type):
+    order = detail() | dict(fedex_package_type="FEDEX_BOX", currency="USD")
+    order["items"] = [dict(order["items"][0], qty=2)]
+    package = dict(packaging_type=packaging_type, gross=1234, length=34, width=21, height=9)
+    with patch.object(orders, "fetch", return_value=order) as read, patch(
+        "app.shop.orders.provider", return_value=[{"name": "EMS", "amount": "25000", "service": "31"}]
+    ) as provider:
+        response = client.post(f"{url}/{order['id']}/delivery", json=package)
+        assert response.status_code == 200
+        result = response.json()
+        assert not result["missing"] and result["options"][0]["service"] == "31"
+        assert result["order"]["packaging_type"] == "FEDEX_BOX"
+        assert result["order"]["weight_kg"] is None and result["order"]["length"] == "0"
+        assert read.call_count == 1 and read.call_args.args[1] == {"id": order["id"]}
+        expected = {
+            "country": "DE", "city": "", "region": "", "postal": "", "kg": "1.234",
+            "cm": ["34", "21", "9"], "value": "3.00", "quantity": 2, "currency": "USD",
+        }
+        if packaging_type != "YOUR_PACKAGING":
+            expected["fedex_package_type"] = packaging_type
+        provider.assert_called_once_with("order-rates", expected)
+
+
+def test_quote_branded_package_can_omit_all_sides_for_fedex_only(client):
+    order = detail() | dict(weight_kg="0.5", length=20, width=15, height=10)
+    rates = [
+        {"name": "FedEx", "amount": "35", "service": "FEDEX_INTERNATIONAL_PRIORITY"},
+        {"name": "EMS", "error": "Для расчёта укажите длину, ширину и высоту в 1С."},
+    ]
+    with patch.object(orders, "fetch", return_value=order), patch(
+        "app.shop.orders.provider", return_value=rates
+    ) as provider:
+        package = dict(packaging_type="FEDEX_PAK", gross=1, length=0, width=0, height=0)
+        result = client.post(f"{url}/{order['id']}/delivery", json=package).json()
+        assert not result["missing"] and result["order"]["weight_kg"] == "0.5"
+        assert result["options"][0]["service"] == "FEDEX_INTERNATIONAL_PRIORITY"
+        assert "длину" in result["options"][1]["error"] and "1С" not in result["options"][1]["error"]
+        parcel = provider.call_args.args[1]
+        assert parcel["fedex_package_type"] == "FEDEX_PAK" and "cm" not in parcel
+        assert parcel["kg"] == "0.001"
+
+
+@pytest.mark.parametrize("patch_data", [
+    {"gross": 0}, {"gross": True}, {"gross": 10000000}, {"length": 1.1}, {"width": -1},
+    {"height": 10000}, {"length": 0}, {"length": 0, "width": 0, "height": 0},
+    {"packaging_type": "FEDEX_BOX", "height": 0}, {"packaging_type": "UNSUPPORTED"},
+    {"packaging_type": "INVALID"}, {"country": "US"}, {"currency": "EUR"}, {"value": "1"},
+])
+def test_quote_rejects_bad_package_and_extra_order_fields(client, patch_data):
+    order = detail()
+    package = dict(packaging_type="YOUR_PACKAGING", gross=2000, length=12, width=8, height=7)
+    with patch.object(orders, "fetch", return_value=order), patch("app.shop.orders.provider") as provider:
+        result = client.post(f"{url}/{order['id']}/delivery", json=package | patch_data)
+        assert result.status_code == 422
+        provider.assert_not_called()
+
+
 def test_quote_rereads_header_after_missing_values_and_sends_only_totals(client):
     order = detail()
     order["country"] = ""
@@ -553,7 +621,8 @@ def test_quote_rereads_header_after_missing_values_and_sends_only_totals(client)
     with patch.object(orders, "fetch", return_value=order) as read, patch(
         "app.shop.orders.provider", return_value=rates
     ) as provider:
-        response = client.post(path, json={"weight_kg": 100, "country": "US"})
+        assert client.post(path, json={"weight_kg": 100, "country": "US"}).status_code == 422
+        response = client.post(path)
         assert response.status_code == 200
         assert len(response.json()["missing"]) == 5
         assert response.json()["options"] == []
@@ -590,7 +659,9 @@ def test_quote_is_independent_of_invoice_currency(client, code, label):
     with patch.object(orders, "fetch", return_value=order), patch(
         "app.shop.orders.provider", return_value=rates
     ) as provider:
-        result = client.post(f"{url}/{order['id']}/delivery", json={"currency": "EUR", "value": "1"})
+        path = f"{url}/{order['id']}/delivery"
+        assert client.post(path, json={"currency": "EUR", "value": "1"}).status_code == 422
+        result = client.post(path)
     assert result.status_code == 200
     data = result.json()
     assert data["order"]["currency"] == code and data["order"]["currency_name"] == label

@@ -20,15 +20,17 @@ def sync(db, doc, actor=None):
     source = decrypt(doc.snapshot, doc.id)
     previous = source["current_tracking"]
     mismatch = source["confirm_mismatch"]
+    package = source.get("onec_package")
     connection, _ = connection_settings(db)
     db.commit()
     status = "pending"
     if check_replacement(
         db, mismatch=mismatch, fedex=True, carrier_mismatch=source.get("carrier_mismatch", False),
+        package=package is not None,
     ):
         status = write_tracking(
             connection, doc.invoice_id, source["number"], doc.tracking,
-            previous, mismatch=mismatch, fedex=True,
+            previous, mismatch=mismatch, fedex=True, package=package,
         )
     current = db.get(FedexDocument, doc.id, populate_existing=True, with_for_update=True)
     if current.onec_sync == "pending" and current.state in ("ready", "saving"):

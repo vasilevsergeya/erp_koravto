@@ -61,12 +61,12 @@
 .oc-summary { background: #eff8f6; border: 1px solid #d5ebe7; border-radius: 10px; padding: 14px 16px; }
 .oc-summary > div:first-child { flex: 1 1 190px; min-width: 0; overflow-wrap: anywhere; }
 .oc-summary strong { display: block; font-size: 18px; font-weight: 650; }
-:is(.oc-summary, .oc-issue-action) > .mantine-Button-root:not(:disabled) {
+:is(.oc-summary, .oc-packing, .oc-issue-action) > .mantine-Button-root:not(:disabled) {
   color: #233750;
   background-color: #fff;
   border-color: #b6c4cf;
 }
-:is(.oc-summary, .oc-issue-action) > .mantine-Button-root:not(:disabled):hover {
+:is(.oc-summary, .oc-packing, .oc-issue-action) > .mantine-Button-root:not(:disabled):hover {
   background-color: #edf2f7;
   border-color: #8498ab;
 }
@@ -228,3 +228,21 @@
 .oc-items tr.oc-complete td:first-child { box-shadow: inset 3px 0 #46aa84; }
 .oc-items tr.oc-complete td.oc-received { color: #08684d; }
 .oc-items tr.oc-extra td small { color: #935417; }
+
+.oc-packing {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 6px 0 10px;
+  border-bottom: 1px solid #dfe8ef;
+}
+.oc-packing > div { flex: 1 1 535px; min-width: 0; container-type: inline-size; }
+.oc-packing > button { margin-top: 21px; }
+.oc-packing small { display: inline-block; font-size: 12px; color: #53667b; margin: 6px 5px 0 0; }
+@container (min-width: 535px) {
+  .oc-packing .package-fields { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+@media (max-width: 840px) {
+  .oc-packing > button { margin-top: 0; width: 100%; }
+}
