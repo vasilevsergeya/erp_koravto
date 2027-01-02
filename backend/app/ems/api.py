@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import logging
 import re
 from typing import Annotated, Literal
 from uuid import UUID
@@ -24,6 +25,7 @@ from app.core.settings import direct_secret, put_setting
 from app.ems import hs_codes, invoices, koreapost, money, regions, registration_mode, valuation
 from app.ems.customs import Customs, customs_snapshot
 from app.ems.documents import render
+from app.ems.failures import save_failure, technical_error
 from app.ems.hs_codes import rejected_hs
 from app.ems.label import LabelFormat
 from app.ems.parcel import (
@@ -128,6 +130,7 @@ def hs_directory(heading: str, user=Depends(writer)):
 
 def describe(record, db=None):
     delivery = None
+    failure = record.receipt.get("failure", {})
     if db is not None and record.mode == "production" and record.state in ("ready", "saving"):
         track = confirmed_track(record.receipt)
         delivery = DeliveryLookup(db, [track]).get(record.invoice_id, track, issued=record.id)
@@ -144,7 +147,10 @@ def describe(record, db=None):
         **money.amounts(record.receipt),
         "onec_sync": record.receipt.get("onec_sync", ""),
         "reference": order_reference(record.id) if record.mode == "production" else "",
-        "error": record.error,
+        "error": failure.get("summary", record.error),
+        "error_code": failure.get("code"),
+        "error_stage": failure.get("stage"),
+        "error_http_status": failure.get("http_status"),
         "rejected_hs": rejected_hs(record),
         "printable": record.state in ("saving", "ready"),
         "has_postage_free_label": record.receipt.get("has_postage_free_label") is True,
@@ -472,6 +478,11 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
         ):
             raise HTTPException(422, "В демо доступны только параметры отправки без номера декларации.")
         if problems := source["blocked"] + validation + creds.missing():
+            # These are generated labels only. Do not log the submitted parcel.
+            logging.getLogger("crm").warning(
+                "ems.validation", extra={"status": 422, "event_id": str(ident),
+                                         "error_type": " · ".join(problems)}
+            )
             raise HTTPException(422, "Проверьте поля. " + " · ".join(problems[:15]))
     data = dict(
         itemized=True, product_ids=True, number=source["number"],
@@ -554,6 +565,7 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             return dict(describe(old, db), issues=validation)
         old.state = "requesting"
         old.error = ""
+        old.receipt = {}
         record_id = old.id
         snapshot = decrypt(old.snapshot, old.id)
         reference = snapshot["reference"]
@@ -575,27 +587,17 @@ def issue(ident: UUID, body: Issue, db: DB, user=Depends(writer)):
             if production and (previous_id or current_tracking) and (
                 not confirmed_track(receipt) or receipt["tracking"] in (current_tracking, erp_tracking)
             ):
-                raise ValueError("No new EMS tracking number")
-        except (koreapost.Rejection, koreapost.ContractError) as exc:
-            record = db.get(EmsDocument, record_id)
-            record.state = "rejected"
-            if production:
-                # Preserve the rejected snapshot. A corrected application gets a new reference.
-                record.fingerprint = signature(["rejected", record_id])
-            record.error = (
-                f"Заявка не отправлена. {exc}" if isinstance(exc, koreapost.ContractError)
-                else "Korea Post отклонила заявку. Код " + str(exc)
-            )[:100]
-            db.commit()
-            return describe(record, db)
+                raise koreapost.PostalError(
+                    "NO_NEW_TRACK", "EMS не вернула новый подтверждённый трек."
+                )
         except Exception as exc:
             record = db.get(EmsDocument, record_id)
-            record.state = "uncertain"
-            record.error = (
-                "В ответе EMS не подтверждена постоплата 요금후납. Повтор отключён."
-                if isinstance(exc, koreapost.PaymentMismatch)
-                else "Ответ EMS не подтверждён. Сверьте заявку с Korea Post. Повтор отключён."
-            )
+            rejected = isinstance(exc, (koreapost.Rejection, koreapost.ContractError))
+            record.state = "rejected" if rejected else "uncertain"
+            if rejected and production:
+                # Only a definitive refusal releases the lock for a corrected request.
+                record.fingerprint = signature(["rejected", record_id])
+            save_failure(record, technical_error(exc), creds)
             db.commit()
             return describe(record, db)
         record = db.get(EmsDocument, record_id)

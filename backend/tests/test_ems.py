@@ -621,6 +621,7 @@ def test_api_duplicate_storage_and_auth():
         for _ in range(2):
             result = client.post(url + "/documents", json=body).json()
             assert result["tracking"] == "MG000000001KR" and result["id"] == rejected["id"]
+        assert rejected["error_code"] == "ERR-122" and result["error_code"] is None
         assert dev.call_count == 2 and len(s3.items) == 2
         ref = dev.call_args.args[-1]
         assert ref == api.order_reference(result["id"])
@@ -976,7 +977,7 @@ def test_production_receipts_require_matching_postpaid_response(parcel, service,
                 render(p, sender, "ref", "2026-01-01", receipt | invalid if invalid else {}, production=True)
 
 
-def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
+def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch, caplog):
     monkeypatch.setattr(money, "delivery_rate", lambda: "0.00075")
     engine = create_engine(
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
@@ -1034,6 +1035,12 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
             items[0] = items[0] | {key: value}
             invalid = body | {"parcel": body["parcel"] | {"items": items}}
             assert submit(invalid).status_code == 422
+        recipient = body["parcel"]["recipient"] | {"region": "", "name": "Private Name"}
+        invalid = body | {"parcel": body["parcel"] | {"recipient": recipient}}
+        assert submit(invalid).status_code == 422
+        event = next(r for r in reversed(caplog.records) if r.msg == "ems.validation")
+        assert event.event_id == url.rsplit("/", 1)[1] and event.status == 422
+        assert "Получатель · регион" in event.error_type and "Private Name" not in event.error_type
         source["blocked"] = ["closed"]
         assert submit(body | {"revision": api.signature(source)}).status_code == 422
         source["blocked"] = []
@@ -1090,6 +1097,7 @@ def test_production_guard_duplicate_rejection_and_uncertain(monkeypatch):
         unknown = submit(body, other_url).json()
         assert unknown["state"] == "uncertain" and not unknown["printable"]
         assert submit(changed, other_url).json()["id"] == unknown["id"]
+        assert unknown["error_code"] == "TIMEOUT"
         assert send.call_count == 3 and sync.call_count == 2
         for d in (unknown, rejected):
             assert client.post("/api/ems/documents/" + d["id"] + "/sync-tracking").status_code == 409
@@ -1481,3 +1489,114 @@ def test_shipping_prints_once_after_all_pages(parcel):
         assert printed.count("Shipping") == printed.count("INVOICE TOTAL") == 1
         assert printed.count("8.15") == printed.count("344.95") == 1
         assert printed.index("Shipping") > max(i for i, t in enumerate(printed) if t == "Air filter")
+
+
+@pytest.mark.parametrize(("http_status", "xml", "code", "state"), [
+    (200, "<error_code>ERR-999</error_code>", "ERR-999", "uncertain"),
+    (200, "<error_code>ERR-223</error_code><reqno>123</reqno>", "ERR-223", "uncertain"),
+    (200, "<error_code>ERR-111</error_code>", "ERR-111", "rejected"),
+    (200, "<error_code>ERR-223</error_code>", "ERR-223", "rejected"),
+    (503, "<error_code>ERR-111</error_code>", "ERR-111", "uncertain"),
+    (502, "<broken", "HTTP_ERROR", "uncertain"),
+    (200, "<broken", "INVALID_XML", "uncertain"),
+    (200, "<orderno>other</orderno>", "ORDER_MISMATCH", "uncertain"),
+    (200, "<orderno>ref</orderno>", "MISSING_TRACK", "uncertain"),
+    (200, "<orderno>ref</orderno><regino>other</regino>", "INVALID_TRACK", "uncertain"),
+    (200, "<orderno>ref</orderno><regino>EG000000001KR</regino>", "PAYMENT_MISMATCH", "uncertain"),
+    (200, "<error_code>ERR-223</error_code><reqno>123</reqno><reqno/>",
+     "DUPLICATE_FIELD", "uncertain"),
+    (200, "<error_code>ERR-223</error_code><receiveseq>abc</receiveseq><receiveseq/>",
+     "DUPLICATE_FIELD", "uncertain"),
+    (200, "<error_code>ERR-111</error_code><error_code>ERR-223</error_code>",
+     "DUPLICATE_FIELD", "uncertain"),
+])
+def test_ems_failure_history(monkeypatch, http_status, xml, code, state):
+    """Use a real ORM transaction and a simulated postal response, never the network."""
+    engine = create_engine("sqlite://")
+    for model in (User, AuditEvent, EmsDocument):
+        model.__table__.create(engine)
+    session = sessionmaker(bind=engine, expire_on_commit=False)
+    ident = uuid4()
+    user = SimpleNamespace(role="manager", id=str(uuid4()))
+    source = api.order(None, api.DEMO) | {"demo": False, "number": "INV"}
+    creds = koreapost.Credentials(
+        key="test-key", customer="0011223344", security="0123456789ABCDEF", approval="TEST"
+    )
+    body = api.Issue(mode="production", confirm=True, revision=api.signature(source),
+                     parcel=source["parcel"])
+    monkeypatch.setenv("EMS_PRODUCTION", "1")
+    monkeypatch.setattr(money, "delivery_rate", lambda: "0.00075")
+    monkeypatch.setattr(api, "settings", lambda db: api.Settings(credentials=creds))
+    monkeypatch.setattr(api, "order", lambda db, invoice_id: source)
+    monkeypatch.setattr(api, "order_reference", lambda _: "ref")
+    message = "receiveaddr1 누락 private@example.com key=test-key HSCODE : 8421311000"
+    reply = f"<xsync>{xml}<message>{message}</message></xsync>"
+    with (
+        patch.object(koreapost, "require_postpaid"),
+        patch("httpx.Client.post", return_value=httpx.Response(http_status, text=reply)) as send,
+        patch.object(api, "sync_tracking") as write,
+        session() as db,
+    ):
+        result = api.issue(ident, body, db, user)
+        assert result["state"] == state and not result["printable"] and not result["tracking"]
+        assert result["error_code"] == code and result["error_stage"] == "R01-01"
+        assert result["error_http_status"] == http_status and code in result["error"]
+        if state == "uncertain":
+            assert "Повтор отключён" in result["error"]
+            assert api.issue(ident, body, db, user)["existing"]
+        if code == "ERR-111":
+            assert "регион получателя" in result["error"]
+        expected_hs = "8421311000" if code == "ERR-223" and state == "rejected" else None
+        assert result["rejected_hs"] == expected_hs
+        send.assert_called_once()
+        write.assert_not_called()
+    with session() as db:
+        doc = db.get(EmsDocument, result["id"])
+        history = api.recent(db, user, ident)
+        assert len(history) == 1 and history[0]["error"] == result["error"]
+        assert len(doc.error) <= 100
+        assert "protected" not in str(history) and "protected" not in str(result)
+        for text in (str(doc.receipt), doc.error, str(result), str(history)):
+            assert "private@example.com" not in text and "test-key" not in text
+        if "<broken" not in xml:
+            reason = api.decrypt(doc.receipt["failure"]["protected"], "ems.failure:" + doc.id)
+            assert reason["message"].startswith("receiveaddr1 누락")
+            assert "test-key" not in str(reason) and "<xsync>" not in str(reason)
+
+
+def test_contract_diagnostic_and_transport(parcel):
+    sender, p = parcel
+    creds = koreapost.Credentials(
+        key="test", customer="0011223344", security="0123456789ABCDEF", approval="TEST"
+    )
+    with patch.object(koreapost, "HTTPSConnection") as https, patch("httpx.Client.post") as post:
+        response = https.return_value.getresponse.return_value
+        response.status = 200
+        response.read.return_value = (
+            b"<xsync><error_code>ERR-123</error_code><message>apprno private</message></xsync>"
+        )
+        with pytest.raises(koreapost.ContractError) as err:
+            koreapost.apply_production(creds, p, sender, "ref")
+        assert err.value.code == "ERR-123" and "номер договора" in str(err.value)
+        assert "private" not in str(err.value)
+        response.read.return_value = (
+            b"<xsync><error_code>ERR-111</error_code><error_code/>"
+            b"<contractinfo><apprno>TEST</apprno><prcpaymethcd>12</prcpaymethcd>"
+            b"</contractinfo></xsync>"
+        )
+        with pytest.raises(koreapost.ContractError) as err:
+            koreapost.apply_production(creds, p, sender, "ref")
+        assert err.value.code == "DUPLICATE_FIELD"
+        https.return_value.request.side_effect = TimeoutError("private")
+        with pytest.raises(koreapost.ContractError) as err:
+            koreapost.apply_production(creds, p, sender, "ref")
+        assert err.value.code == "TIMEOUT" and "private" not in str(err.value)
+        post.assert_not_called()
+    for exc, code in (
+        (httpx.ReadTimeout("private"), "READ_TIMEOUT"),
+        (httpx.ConnectTimeout("private"), "CONNECT_TIMEOUT"),
+        (httpx.ConnectError("private"), "CONNECTION_ERROR"),
+        (RuntimeError("private"), "INTERNAL_ERROR"),
+    ):
+        diagnosis = api.technical_error(exc)
+        assert diagnosis.code == code and "private" not in str(diagnosis)

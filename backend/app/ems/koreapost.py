@@ -10,6 +10,14 @@ from cryptography.hazmat.decrepit.ciphers.algorithms import SEED
 from cryptography.hazmat.primitives.ciphers import Cipher, modes
 from cryptography.hazmat.primitives.padding import PKCS7
 
+from app.ems.failures import (
+    ContractError,
+    PaymentMismatch,
+    PostalError,
+    Rejection,
+    postal_reason,
+    technical_error,
+)
 from app.ems.parcel import Input, Parcel, Sender, fields
 
 DEV_URL = "https://eship.epost.go.kr/api.EmsApplyInsertReceiveTempCmdNewDEV.ems"
@@ -34,10 +42,6 @@ class Credentials(Input):
             )
             if not re.fullmatch(pattern, value)
         ]
-
-
-class Rejection(Exception):
-    """The endpoint explicitly rejected the request."""
 
 
 def encrypt_request(credentials: Credentials, values: dict[str, str], *, lookup=False):
@@ -65,8 +69,39 @@ def values_of(elements):
     return {el.tag.split("}")[-1].lower(): (el.text or "").strip() for el in elements}
 
 
-class ContractError(Exception):
-    """No registration was attempted. It is safe to retry after fixing the contract."""
+def _response(raw, status, *, contract=False, production=False):
+    """Read only error fields even if a non-2xx response contains an EMS error."""
+    kind = ContractError if contract else PostalError
+    try:
+        root = xml(raw)
+    except (ValueError, ElementTree.ParseError, LookupError):
+        if not 200 <= status < 300:
+            raise kind("HTTP_ERROR", "Почтовый сервис вернул ошибку HTTP.", status=status) from None
+        raise kind("INVALID_XML", "Некорректный ответ XML от EMS.", status=status) from None
+    values = values_of(root.iter())
+    # Preserve all error codes/messages in ambiguous replies, never the whole XML.
+    details = {}
+    for i, el in enumerate(root.iter()):
+        name = el.tag.split("}")[-1].lower()
+        if name in ("error_code", "message"):
+            details[name if name not in details else f"{name}_{i}"] = (el.text or "").strip()
+    unique = ("error_code",) if contract else (
+        "orderno", "regino", "prcpaymethcd", "error_code", "reqno", "receiveseq",
+    )
+    if contract or production:
+        for field in unique:
+            if sum(el.tag.split("}")[-1].lower() == field for el in root.iter()) > 1:
+                raise kind("DUPLICATE_FIELD", f"Поле {field} повторяется в ответе EMS.",
+                           status=status, details=details)
+    raw_code = values.get("error_code", "")
+    code = raw_code if re.fullmatch(r"ERR-[0-9]{3}", raw_code) else ""
+    if not 200 <= status < 300 or (contract and status != 200):
+        raise kind(code or "HTTP_ERROR", postal_reason(code, values.get("message", "")),
+                   status=status, details=details)
+    if contract and raw_code:
+        raise ContractError(code or "CONTRACT_ERROR", postal_reason(code, values.get("message", "")),
+                            status=status, details=details)
+    return root, values, details, code
 
 
 def require_postpaid(credentials: Credentials):
@@ -76,12 +111,12 @@ def require_postpaid(credentials: Credentials):
         "regData": encrypt_request(credentials, {}, lookup=True),
     })
     conn = HTTPSConnection("eship.epost.go.kr", timeout=10)
+    status = None
     try:
         conn.request("GET", "/api.EmsPrcPayMethodList.ems?" + params)
         response = conn.getresponse()
-        if response.status != 200:
-            raise ValueError
-        root = xml(response.read(64001))
+        status = response.status
+        root, _, details, _ = _response(response.read(64001), status, contract=True)
         contracts = [
             values_of(row) for row in root.iter()
             if row.tag.split("}")[-1].lower() == "contractinfo"
@@ -90,17 +125,19 @@ def require_postpaid(credentials: Credentials):
             row.get("prcpaymethcd") for row in contracts
             if row.get("apprno") == credentials.approval
         }
-        if methods == {POSTPAID} and not values_of(root.iter()).get("error_code"):
-            return
-    except Exception:
-        raise ContractError("Не удалось проверить договор Korea Post. Повторите проверку позже.") from None
+        if methods != {POSTPAID}:
+            raise ContractError(
+                "POSTPAID_UNCONFIRMED" if methods else "CONTRACT_NOT_FOUND",
+                "Korea Post не подтвердила постоплату 요금후납 по выбранному договору."
+                if methods else "В ответе EMS нет выбранного договора.",
+                status=status, details=details,
+            )
+    except ContractError:
+        raise
+    except Exception as exc:
+        raise technical_error(exc, contract=True, status=status) from None
     finally:
         conn.close()
-    raise ContractError("Korea Post не подтвердила постоплату 요금후납 по выбранному договору.")
-
-
-class PaymentMismatch(Exception):
-    """Do not retry automatically when the postal receipt is already issued."""
 
 
 def valid_track(service: str, tracking: str, *, production: bool) -> bool:
@@ -127,34 +164,35 @@ def _apply(credentials: Credentials, p: Parcel, sender: Sender, reference: str, 
             PRODUCTION_URL if production else DEV_URL,
             data={"key": credentials.key, "option": "001", "regData": payload},
         )
-        response.raise_for_status()
-        raw = response.content
-    root = xml(raw)
-    if production:
-        for field in ("orderno", "regino", "prcpaymethcd", "error_code"):
-            if sum(el.tag.split("}")[-1].lower() == field for el in root.iter()) > 1:
-                raise ValueError("Ambiguous postal response")
-    values = values_of(root.iter())
-    if code := values.get("error_code"):
+        status = response.status_code
+        _, values, details, code = _response(response.content, status, production=production)
+    if values.get("error_code"):
+        code = code or "API"
+        message = values.get("message", "")
+        reason = postal_reason(code, message)
+        conflict = any(values.get(k) for k in ("regino", "receiveseq", "reqno"))
         if production and (
-            any(values.get(k) for k in ("regino", "receiveseq", "reqno"))
-            or code not in {"ERR-004", "ERR-006", "ERR-111", "ERR-122", "ERR-123",
+            conflict or code not in {"ERR-004", "ERR-006", "ERR-111", "ERR-122", "ERR-123",
                             "ERR-222", "ERR-223", "ERR-322", "ERR-423"}
         ):
-            raise ValueError("Registration cannot be ruled out")
-        # ERR-223 covers unrelated errors. Never expose the raw message with shipment data.
+            why = ("В ответе есть и ошибка, и номер регистрации." if conflict
+                   else "Код не подтверждает отказ в регистрации.")
+            raise PostalError(code, (reason + " " + why).strip(), status=status, details=details)
         if code == "ERR-223":
-            hs = re.search(r"HSCODE\s*:\s*([0-9]{6,10})\b", values.get("message", ""))
+            hs = re.search(r"HSCODE\s*:\s*([0-9]{6,10})\b", message)
             if hs and any(hs[1] == row.hs for row in p.items):
-                raise Rejection(f"{code}. Проверьте HS-код {hs[1]} в таблице товаров EMS.")
-        raise Rejection(code if re.fullmatch(r"ERR-[0-9]{3}", code) else "API")
+                reason = f"Проверьте HS-код {hs[1]} в таблице товаров EMS."
+        raise Rejection(code, reason, status=status, details=details)
     tracking = values.get("regino", "")
-    if values.get("orderno") != reference or not valid_track(
-        p.service, tracking, production=production
-    ):
-        raise ValueError("Unexpected postal receipt")
+    if values.get("orderno") != reference:
+        raise PostalError("ORDER_MISMATCH", "Номер заявки в ответе не совпал с отправленным.",
+                          status=status, details=details)
+    if not valid_track(p.service, tracking, production=production):
+        raise PostalError("INVALID_TRACK" if tracking else "MISSING_TRACK",
+                          "Некорректный трек для выбранного сервиса." if tracking
+                          else "EMS не вернула трек.", status=status, details=details)
     if values.get("prcpaymethcd") != POSTPAID:
-        raise PaymentMismatch
+        raise PaymentMismatch(status=status, details=details)
     return {
         "tracking": tracking,
         "prcpaymethcd": POSTPAID,
